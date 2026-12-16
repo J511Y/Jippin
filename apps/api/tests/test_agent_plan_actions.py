@@ -102,6 +102,8 @@ async def test_plan_buttons_are_durable_and_do_not_call_model_or_submit_a_lead(
     sid = args["session_id"]
     _, answers = await submit(args, START)
     assert len(answers) == 1
+    assert "지역과 아파트 이름" in answers[0]["content"]
+    assert len(answers[0]["content"]) < 65
     fp = answers[0]["ui_components"][0]["elements"]["fp"]
     assert fp["props"]["work_address_revision"] == "needs_address"
     assert not fake.session_addresses
@@ -116,10 +118,14 @@ async def test_plan_buttons_are_durable_and_do_not_call_model_or_submit_a_lead(
         address
     )
     assert ROAD not in str(answers)
+    assert "좌우 방향" in answers[0]["content"]
+    assert len(answers[0]["content"]) < 65
     assert fake.agent_runs[rid]["pending_ui"] == []
     assert fake.agent_runs[rid]["current_step"] == "plan_action"
     _, answers = await submit(args, CONSULT)
     assert len(answers) == 1
+    assert "직접 신청해야" in answers[0]["content"]
+    assert len(answers[0]["content"]) < 65
     assert len(answers[0]["ui_components"]) == 1
     assert (
         answers[0]["ui_components"][0]["elements"]["ch"]["type"]

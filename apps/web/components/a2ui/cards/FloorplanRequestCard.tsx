@@ -85,15 +85,15 @@ export function isFloorplanRequestPayload(
 }
 
 const DEFAULT_REASON =
-  '벽 구조를 살펴볼 수 있도록 우리 집 전체가 보이는 평면도를 올려 주세요.';
+  '벽 두께와 집 전체가 보이는 도면이 필요해요.';
 
 /** 업로드 실패 시 raw 에러 대신 보여 줄 친화적 문구(원인 추정으로 분기). */
 function friendlyUploadError(err: unknown): string {
   // fetch 네트워크 실패는 보통 TypeError("Failed to fetch").
   if (err instanceof TypeError) {
-    return '네트워크 문제로 도면을 올리지 못했어요. 연결을 확인하고 다시 시도해 주세요.';
+    return '인터넷 연결을 확인한 뒤 도면을 다시 올려 주세요.';
   }
-  return '도면을 올리지 못했어요. 잠시 후 다시 시도하거나 다른 이미지로 올려 주세요.';
+  return '도면을 올리지 못했어요. 다시 시도해 주세요.';
 }
 
 export function FloorplanRequestCard({
@@ -276,8 +276,7 @@ export function FloorplanRequestCard({
             <IconPhotoUp size={17} aria-hidden />
           )
         }
-        eyebrow={attached ? '첨부 완료' : '도면 검토'}
-        title={attached ? '평면도를 받았어요' : search ? '우리 집 평면도를 확인해 주세요' : '평면도를 올려 주세요'}
+        title={attached ? '평면도를 받았어요' : search ? '우리 집 평면도 찾기' : '평면도를 올려 주세요'}
         titleId={titleId}
       />
 
@@ -294,7 +293,7 @@ export function FloorplanRequestCard({
             </Stack>
           ) : (
             <Text size="sm" c="var(--jippin-brand-copy)" style={{ lineHeight: 1.55 }}>
-              도면을 첨부했어요. 이어서 벽 구조를 분석할게요.
+                벽 구조를 분석할게요.
             </Text>
           )}
           {/* 재제출 — 첨부 완료로 잠긴 카드에서도 폼을 되열어 다른 도면을 올릴 수 있다.
@@ -322,35 +321,34 @@ export function FloorplanRequestCard({
           ) : null}
         </Stack>
       ) : (
-        <Stack gap="sm">
+        <div className="chat-plan">
           {search ? (
-            <>
-              <WorkFloorplans
-                key={sessionId + revision}
-                sessionId={sessionId}
-                revision={revision}
-                disabled={disabled || !!file}
-                selecting={selecting}
-                onConfirm={handleConfirm}
-              />
-              <CardRule />
-              <Text fw={600} size="sm">직접 올리기</Text>
-              <details>
-                <summary style={{ minHeight: 44, cursor: 'pointer' }}>어떤 평면도를 올리면 되나요?</summary>
-                <FloorplanSampleGuide />
-              </details>
-            </>
+            <WorkFloorplans
+              key={sessionId + revision}
+              sessionId={sessionId}
+              revision={revision}
+              disabled={disabled || !!file}
+              selecting={selecting}
+              onConfirm={handleConfirm}
+            />
           ) : (
-            <>
-              <Text size="sm" c="var(--jippin-brand-copy)" style={{ lineHeight: 1.55 }}>
-                {reason}
-              </Text>
+            <Stack gap="sm">
+              <Text c="var(--jippin-brand-copy)">{reason}</Text>
               <FloorplanSampleGuide />
-            </>
+            </Stack>
           )}
 
           {interactive ? (
-            <Stack gap="xs">
+            <Stack gap="xs" className="chat-plan__upload">
+              {search && (
+                <>
+                  <Text fw={600}>직접 올리기</Text>
+                  <details>
+                    <summary>어떤 평면도를 올리면 되나요?</summary>
+                    <FloorplanSampleGuide />
+                  </details>
+                </>
+              )}
               {/* 드래그앤드롭 + 클릭/키보드 + 모바일 카메라 한 표면. 검증 거절 사유는
                   아래 error 블록으로 보여 준다. */}
               <FloorplanDropInput
@@ -358,6 +356,7 @@ export function FloorplanRequestCard({
                 onChange={handlePick}
                 onReject={handleReject}
                 maxBytes={MAX_UPLOAD_BYTES}
+                prompt="평면도 이미지를 끌어 놓거나 선택하세요"
                 disabled={disabled}
                 size="sm"
               />
@@ -406,37 +405,39 @@ export function FloorplanRequestCard({
                   {/* 진행 표시는 상태 신호 — coral(전환 CTA 전용)이 아니라 브랜드색. */}
                   <Loader size={14} color="jippin" />
                   <Text size="xs" c="var(--jippin-brand-copy)">
-                    도면을 올리고 있어요… 잠시만 기다려 주세요.
+                    도면을 올리고 있어요…
                   </Text>
                 </Group>
               ) : null}
               {/* 로딩 중에도 라벨이 보이도록 Mantine loading(라벨 가림) 대신 직접 분기.
                   1차 액션(제품 기능: 도면 제출) — jippin filled. coral 은 전환 CTA 전용. */}
-              <Button
-                color="jippin"
-                size="md"
-                radius="md"
-                leftSection={
-                  busy ? (
-                    <Loader size={16} color="white" />
-                  ) : (
-                    <IconUpload size={16} />
-                  )
-                }
-                disabled={!file || disabled}
-                mih={44}
-                onClick={handleSubmit}
-                fullWidth
-              >
-                {busy ? '업로드 중…' : '도면 첨부하고 분석'}
-              </Button>
+              {file && (
+                <Button
+                  color="jippin"
+                  size="md"
+                  radius="md"
+                  leftSection={
+                    busy ? (
+                      <Loader size={16} color="white" />
+                    ) : (
+                      <IconUpload size={16} />
+                    )
+                  }
+                  disabled={!file || disabled}
+                  mih={44}
+                  onClick={handleSubmit}
+                  fullWidth
+                >
+                  {busy ? '업로드 중…' : '도면 첨부하고 분석'}
+                </Button>
+              )}
             </Stack>
           ) : (
             <Text className="a2ui-meta">
               대화 화면에서 도면 이미지를 첨부할 수 있어요.
             </Text>
           )}
-        </Stack>
+        </div>
       )}
     </CardShell>
   );

@@ -138,30 +138,18 @@ export default async function FaqDetailPage({ params }: FaqDetailPageProps) {
         </Text>
       </Group>
 
-      {/* 본문(QnA) · 더 궁금한 점 · 관련 질문 세 블록은 40px 간격으로 띄운다.
-          구분선 없이 여백만으로 리듬을 준다. */}
-      <Stack gap={40}>
-        {/* 본문 카드 — 흰 표면으로 페이지 배경과 구분한다. */}
-        <Box
-          p={{ base: 'lg', sm: 'xl' }}
-          style={{
-            background: 'var(--jippin-brand-surface-alt)',
-            border: '1px solid var(--jippin-brand-border)',
-            borderRadius: 'var(--mantine-radius-lg)'
-          }}
-        >
-          <Stack gap="md">
-            <Title
-              order={1}
-              c="var(--jippin-brand-ink)"
-              style={{ wordBreak: 'keep-all' }}
-            >
-              {item.question}
-            </Title>
-            <Divider color="var(--jippin-brand-border)" />
-            <FaqAnswer markdown={item.answer} />
-          </Stack>
-        </Box>
+      <Stack gap="xl">
+        <Stack gap="md">
+          <Title
+            order={1}
+            c="var(--jippin-brand-ink)"
+            style={{ wordBreak: 'keep-all' }}
+          >
+            {item.question}
+          </Title>
+          <Divider color="var(--jippin-brand-border)" />
+          <FaqAnswer markdown={item.answer} />
+        </Stack>
 
         {/* 상담 유도 — 카드 없이 본문 흐름에 둔다. 버튼 위계: 사전검토 진입은
             1차 액션(jippin filled), 전문가 상담은 이 화면 유일한 전환 CTA(coral).
@@ -170,14 +158,6 @@ export default async function FaqDetailPage({ params }: FaqDetailPageProps) {
           <Title order={2} size="h3" c="var(--jippin-brand-ink)">
             더 궁금한 점이 있으신가요?
           </Title>
-          <Text
-            size="sm"
-            c="var(--jippin-brand-copy)"
-            style={{ wordBreak: 'keep-all' }}
-          >
-            평면도 한 장이면 1분 안에 철거·확장 가능성을 무료로 확인할 수 있어요.
-            자세한 내용은 전문가 상담으로 이어가세요.
-          </Text>
           <Group gap="sm">
             <Button component="a" href="/sessions" color="jippin" size="md">
               무료로 사전검토 시작
@@ -195,35 +175,20 @@ export default async function FaqDetailPage({ params }: FaqDetailPageProps) {
             <Title order={2} size="h3" c="var(--jippin-brand-ink)">
               관련 질문
             </Title>
-            <Stack
-              gap={0}
-              style={{
-                background: 'var(--jippin-brand-surface-alt)',
-                border: '1px solid var(--jippin-brand-border)',
-                borderRadius: 'var(--mantine-radius-lg)',
-                overflow: 'hidden'
-              }}
-            >
-              {related.map((other, index) => (
+            <Stack gap={0} className="faq-rows">
+              {related.map((other) => (
                 <Box
                   key={other.id}
                   component="a"
                   href={`/faq/${other.id}`}
                   data-faq-row
-                  px="lg"
+                  px="sm"
                   py="sm"
-                  style={{
-                    display: 'block',
-                    textDecoration: 'none',
-                    borderTop:
-                      index === 0
-                        ? undefined
-                        : '1px solid var(--jippin-brand-border)'
-                  }}
+                  mih={44}
                 >
                   <Group gap="sm" wrap="nowrap" justify="space-between" align="center">
                     <Text
-                      fz="sm"
+                      size="md"
                       fw={500}
                       c="var(--jippin-brand-ink)"
                       style={{ wordBreak: 'keep-all' }}

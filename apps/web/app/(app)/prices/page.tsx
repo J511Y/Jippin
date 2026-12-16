@@ -57,7 +57,7 @@ const PLANS: Plan[] = [
   {
     name: 'AI 사전검토',
     price: '무료',
-    description: '도면과 주소만으로 받는 AI 행위허가 가능성 사전검토.',
+    description: '평면도로 철거·확장 가능성을 검토해요.',
     features: [
       '도면 자동 분석',
       '법령 및 사례 기반 평가',
@@ -69,12 +69,12 @@ const PLANS: Plan[] = [
   {
     name: '전문가 단건 상담',
     price: '문의',
-    description: '담당 전문가가 맞춤형 1:1 상담을 진행해요.',
+    description: '우리 집에 필요한 절차를 안내해요.',
     features: [
       'AI 사전검토 전체 포함',
       '전문가 1:1 도면 검토',
       '현장 리스크 피드백',
-      '1일 이내 회신'
+      '영업일 기준 1일 이내 회신'
     ],
     cta: { leadCta: 'prices_consult', label: '상담 신청하기', color: 'coral', variant: 'filled' },
     highlighted: true
@@ -82,7 +82,7 @@ const PLANS: Plan[] = [
   {
     name: '행위허가 대행',
     price: '문의',
-    description: '입주민 동의서부터 행위허가 신청·승인까지 전 과정을 함께해요.',
+    description: '동의서부터 허가 신청까지 맡아 드려요.',
     features: [
       '단건 상담 전체 포함',
       '입주민 동의서 대행',
@@ -122,11 +122,8 @@ export default function PricesPage() {
                 letterSpacing: '-0.02em'
               }}
             >
-              사전검토는 무료, 상담은 필요한 만큼
+              서비스별 비용과 포함 항목
             </Title>
-            <Text c="dimmed" maw={480} style={{ wordBreak: 'keep-all' }}>
-              AI 사전검토로 가능성부터 확인하고, 더 자세한 내용은 전문가 상담으로 이어가세요.
-            </Text>
           </Stack>
         </Container>
       </Box>
@@ -234,7 +231,7 @@ export default function PricesPage() {
         </SimpleGrid>
 
         <Text size="xs" c="dimmed" ta="center" mt="xl">
-          상담 상품과 가격은 대상 규모와 진행 범위에 따라 안내해 드립니다.
+          상담·대행 비용은 규모와 진행 범위에 따라 달라져요.
         </Text>
 
         {/* 가격 앵커가 '문의' 중심이라, 비용 관련 FAQ 로 바로 이어주는 보조 동선을 둔다. */}

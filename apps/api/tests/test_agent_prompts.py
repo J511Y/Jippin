@@ -50,6 +50,16 @@ def test_no_plan_and_privacy_followup_guidance_is_scoped() -> None:
     assert "확인 전 철거를 권하지" in disabled
 
 
+@pytest.mark.parametrize("work_enabled", [False, True])
+def test_answer_leads_with_one_next_step_and_retains_safety(work_enabled: bool) -> None:
+    prompt = system_prompt(work_enabled=work_enabled)
+    assert "기본 답변은 짧은 한두 문장" in prompt
+    assert "지금 할 일 하나" in prompt
+    assert "필수 확인사항은 분량 때문에 누락하지" in prompt
+    assert "카드가 없으면 본문으로 전합니다" in prompt
+    assert "같은 내용을 반복하지 마세요" in prompt
+
+
 def test_build_tools_does_not_register_internal_floorplan_lookup() -> None:
     # 실제 langchain 래핑 결과에서도 빠져 있어야 한다(TOOL_KINDS 와 등록 목록의 정합).
     pytest.importorskip("langchain_core")

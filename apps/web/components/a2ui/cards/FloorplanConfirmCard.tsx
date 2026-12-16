@@ -53,9 +53,9 @@ function confidenceColor(value: number): 'success' | 'warning' | 'danger' {
 
 /** 신뢰도 구간별 한 줄 해설 — 숫자만 던지지 않고 의미를 생활어로 보탠다. */
 function confidenceLabel(value: number): string {
-  if (value >= 0.75) return '높음 · 후보 영역이 비교적 또렷합니다';
-  if (value >= 0.5) return '보통 · 추가 확인이 도움이 됩니다';
-  return '낮음 · 도면을 한 장 더 올리면 정확해집니다';
+  if (value >= 0.75) return '높음 · 실제 구조를 확인해 주세요';
+  if (value >= 0.5) return '보통 · 추가 확인이 필요해요';
+  return '낮음 · 더 선명한 도면을 올려 주세요';
 }
 
 export function isFloorplanConfirmPayload(payload: unknown): payload is FloorplanConfirmPayload {
@@ -81,8 +81,7 @@ export function FloorplanConfirmCard({ payload }: { payload: FloorplanConfirmPay
     <CardShell accent={color} labelledBy={titleId}>
       <CardHeader
         icon={<IconLayoutDashboard size={17} aria-hidden />}
-        eyebrow="도면 분석"
-        title="후보 영역을 확인했어요"
+        title="도면 분석 결과"
         titleId={titleId}
       />
 
@@ -103,7 +102,7 @@ export function FloorplanConfirmCard({ payload }: { payload: FloorplanConfirmPay
       ) : null}
 
       {confidence !== null ? (
-        <Stack gap={6}>
+        <Stack gap={6} maw={460}>
           <Group gap="xs" justify="space-between" align="baseline" wrap="nowrap">
             <Text size="sm" c="var(--jippin-brand-copy)">
               분석 신뢰도

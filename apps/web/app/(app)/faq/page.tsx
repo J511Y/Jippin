@@ -47,10 +47,7 @@ export default async function FaqPage() {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: safeJsonLd(jsonLd) }}
       />
-      <PageHeader
-        title="자주묻는질문"
-        subtitle="집핀 이용 전 가장 많이 묻는 질문을 모았습니다. 더 궁금한 점은 전문가 상담으로 문의해 주세요."
-      />
+      <PageHeader title="자주 묻는 질문" />
       {/* SSR 은 기본 상태(전체/1페이지)로 렌더해 질문 링크가 HTML 에 포함된다.
           URL 쿼리 상태는 FaqBrowser 가 마운트 후 적용한다(SEO — useSearchParams 회피). */}
       <FaqBrowser items={items} />

@@ -103,7 +103,7 @@ const KNOWN_DECISIONS: readonly JudgmentDecision[] = [
 ];
 
 type DecisionStyle = {
-  /** 카드 강조색 축(CardShell accent) — 좌측 레일·헤더 아이콘 칩 색. */
+  /** 카드 강조색과 제목 아이콘. */
   accent: CardAccent;
   /** 결론 라벨(생활어·보조적 안내 톤). */
   label: string;
@@ -113,16 +113,12 @@ type DecisionStyle = {
 };
 
 type VerdictVars = CSSProperties & {
-  '--a2ui-verdict-surface': string;
-  '--a2ui-verdict-border': string;
   '--a2ui-verdict-fg': string;
 };
 
-/** 상태별 verdict 배너 색 묶음 — surface(옅은 면)/border/foreground(라벨·아이콘). */
+/** 상태별 결론 라벨과 아이콘의 글자색. */
 function verdictVars(tone: 'success' | 'warning' | 'danger' | 'blueprint'): VerdictVars {
   return {
-    '--a2ui-verdict-surface': `var(--mantine-color-${tone}-0)`,
-    '--a2ui-verdict-border': `var(--mantine-color-${tone}-2)`,
     '--a2ui-verdict-fg': `var(--mantine-color-${tone}-${tone === 'blueprint' ? 6 : 7})`
   };
 }
@@ -200,7 +196,7 @@ export function JudgmentSummaryCard({
   const decision = normalizeDecision(payload.decision);
   const style = DECISION_STYLES[decision];
   const router = useRouter();
-  const risks = (payload.risks ?? []).filter((r) => r.trim().length > 0);
+  const risks = [...new Set((payload.risks ?? []).map((r) => r.trim()).filter(Boolean))];
   const titleId = useId();
   const [showConsult, setShowConsult] = useState(false);
   const [consultSubmitted, setConsultSubmitted] = useState(false);
@@ -368,53 +364,31 @@ export function JudgmentSummaryCard({
     <CardShell accent={style.accent} labelledBy={titleId}>
       <CardHeader
         icon={<IconScale size={17} aria-hidden />}
-        eyebrow="사전검토 결과"
         title={payload.title}
         titleId={titleId}
       />
 
-      {/* 결론 배너 — 1차 정보. 색 + 라벨 + 아이콘 셋으로 동시에 전달(WCAG·DESIGN §2.4). */}
-      <div
-        className="a2ui-verdict"
-        role="status"
-        style={{ ...style.verdictVars, marginTop: '0.75rem' }}
-      >
+      <div className="a2ui-verdict" role="status" style={style.verdictVars}>
         <span className="a2ui-verdict__icon">{style.icon}</span>
         <span className="a2ui-verdict__label">{style.label}</span>
+        <Text size="sm" c="var(--jippin-brand-copy)">
+          {staleFloorplan
+            ? '이전에 올렸던 도면 기준'
+            : staleSelection
+              ? '이전에 고른 벽·창호 기준'
+              : payload.rule_backed
+                ? '법령 기준 사전검토'
+                : '자동 분석만 거친 예비 결과예요.'}
+        </Text>
       </div>
 
-      {/* 판정 근거 투명성 — 법령 기준 검토를 거친 결과인지, 그 전 예비 관찰인지 한 줄로
-          밝힌다. B2C 카피라 '룰엔진' 등 내부 용어는 노출하지 않는다. 도면이 교체됐으면
-          어느 쪽이든 '이전 도면 기준'임을 우선해 밝힌다. */}
-      <Text size="11px" c="dimmed" mt={6} style={{ lineHeight: 1.4 }}>
-        {staleFloorplan
-          ? '※ 이 결과는 이전에 올렸던 도면 기준이에요. 새 도면으로 다시 검토하면 결과가 달라질 수 있어요.'
-          : staleSelection
-            ? '※ 이 결과는 이전에 고른 벽·창호 기준이에요. 바뀐 선택으로 다시 검토하면 결과가 달라질 수 있어요.'
-            : payload.rule_backed
-            ? '※ 법령 기준으로 검토한 결과예요.'
-            : '※ 자동 분석 기반 예비 관찰이에요. 검토에 필요한 정보가 모이면 더 정확히 봐 드려요.'}
-      </Text>
-
-      <Text
-        size="sm"
-        c="var(--jippin-brand-copy)"
-        mt="sm"
-        style={{ lineHeight: 1.6 }}
-      >
+      <Text size="md" mt="xs" c="var(--jippin-brand-ink)">
         {payload.summary}
       </Text>
 
       {risks.length > 0 ? (
         <Stack gap={6} mt="sm">
-          <Text
-            size="xs"
-            fw={600}
-            c="var(--jippin-brand-ink)"
-            style={{ letterSpacing: '0.01em' }}
-          >
-            확인이 필요한 점
-          </Text>
+          <Text size="sm" fw={600}>확인할 점</Text>
           <ul className="a2ui-risks">
             {risks.map((risk, index) => (
               <li key={index} className="a2ui-risks__item">
@@ -430,88 +404,85 @@ export function JudgmentSummaryCard({
       {/* 1차 액션 = 리포트 보기(jippin filled). 결과 카드의 다음 행동은 '리포트' 다 —
           판정·근거·도면·견적을 한 화면에서 보고 PDF 로 받는 곳. 상담은 리포트 화면이
           코랄 CTA 로 이어받으므로(한 화면 코랄 1회) 여기서는 2차(light)로 둔다. */}
-      {reportHref ? (
-        <Button
-          component={Link}
-          href={reportHref}
-          onClick={(e: React.MouseEvent<HTMLAnchorElement>) => void handleReportClick(e)}
-          loading={checkingReport}
-          fullWidth
-          mih={44}
-          color="jippin"
-          radius="md"
-          mb="xs"
-          leftSection={<IconReportAnalytics size={18} aria-hidden />}
-          rightSection={<IconArrowRight size={16} aria-hidden />}
-        >
-          사전검토 리포트 보기
-        </Button>
-      ) : null}
+      <div className="a2ui-actions">
+        {reportHref ? (
+          <Button
+            component={Link}
+            href={reportHref}
+            data-inline-report
+            onClick={(e: React.MouseEvent<HTMLAnchorElement>) => void handleReportClick(e)}
+            loading={checkingReport}
+            mih={44}
+            color="jippin"
+            radius="md"
+            leftSection={<IconReportAnalytics size={18} aria-hidden />}
+            rightSection={<IconArrowRight size={16} aria-hidden />}
+          >
+            사전검토 리포트 보기
+          </Button>
+        ) : null}
 
-      {/* 상담 인입 — 결과를 본 직후 전문가 상담으로 자연스럽게 잇는다. 클릭하면 같은
-          대화 화면에서 빠른 상담폼이 펼쳐지고, 주소 등은 이미 세션이 알고 있어 바로 제출.
-          도면이 교체된 옛 결과 카드에서는 CTA 를 막는다 — 상담 lead 에는 세션의 **현재**
-          도면이 자동 첨부되므로, 옛 결론 + 새 도면이 섞여 나가는 인입을 차단한다
-          (#judgment-asset-stamp). 새 검토를 마친 최신 결과 카드가 CTA 를 잇는다. */}
-      {stale ? (
-        <Text size="sm" c="dimmed" mb="sm" style={{ lineHeight: 1.55 }}>
-          {staleFloorplan
-            ? '새 도면 기준 검토를 마치면, 새 결과 카드에서 상담을 신청할 수 있어요.'
-            : '바뀐 선택 기준 검토를 마치면, 새 결과 카드에서 상담을 신청할 수 있어요.'}
-        </Text>
-      ) : consultSubmitted ? (
-        <Text size="sm" c="var(--jippin-brand-copy)" mb="sm" style={{ lineHeight: 1.55 }}>
-          상담 신청이 접수되었어요. 담당자가 영업일 기준 1일 이내에 연락드릴게요.
-        </Text>
-      ) : showConsult ? (
-        <Stack gap="xs" mb="sm">
-          <Text size="sm" fw={600} c="var(--jippin-brand-ink)">
-            전문가 상담 신청
+        {/* 상담 인입 — 결과를 본 직후 전문가 상담으로 자연스럽게 잇는다. 클릭하면 같은
+            대화 화면에서 빠른 상담폼이 펼쳐지고, 주소 등은 이미 세션이 알고 있어 바로 제출.
+            도면이 교체된 옛 결과 카드에서는 CTA 를 막는다 — 상담 lead 에는 세션의 **현재**
+            도면이 자동 첨부되므로, 옛 결론 + 새 도면이 섞여 나가는 인입을 차단한다
+            (#judgment-asset-stamp). 새 검토를 마친 최신 결과 카드가 CTA 를 잇는다. */}
+        {stale ? (
+          <Text size="sm" c="dimmed" mb="sm" style={{ lineHeight: 1.55 }}>
+            {staleFloorplan
+              ? '새 도면 검토 후 상담을 신청해 주세요.'
+              : '바뀐 선택으로 다시 검토한 뒤 상담을 신청해 주세요.'}
           </Text>
-          <QuickPrecheckConsultForm
-            prefillAddress={prefillAddress}
-            fromSession={
-              typeof payload.session_id === 'string' ? payload.session_id : undefined
-            }
-            expectedFloorplanAssetId={
-              typeof payload.asset_id === 'string'
-                ? payload.asset_id
-                : legacyExpectedAssetId
-            }
-            expectedSelectionKey={stampedSelectionKey}
-            ctaId="precheck_report"
-            onSubmitted={() => setConsultSubmitted(true)}
-          />
-        </Stack>
-      ) : reportHref ? (
-        // 리포트가 있으면 상담은 2차(light) — 코랄 전환 CTA 는 리포트 화면 하단 1회로 모은다.
-        <Button
-          fullWidth
-          mih={44}
-          mb="sm"
-          variant="light"
-          color="jippin"
-          radius="md"
-          leftSection={<IconHeadset size={18} aria-hidden />}
-          onClick={() => void handleConsultClick()}
-          disabled={checkingConsult}
-        >
-          전문가 상담 신청하기
-        </Button>
-      ) : (
-        // 리포트가 아직 없는 예비 결과에서는 상담이 이 화면의 유일한 전환 액션 —
-        // 공용 CtaButton(coral, 화면당 1회) 위계를 그대로 쓴다(AGENTS §4.8.1).
-        <CtaButton
-          fullWidth
-          mih={44}
-          mb="sm"
-          leftSection={<IconHeadset size={18} aria-hidden />}
-          onClick={() => void handleConsultClick()}
-          disabled={checkingConsult}
-        >
-          전문가 상담 신청하기
-        </CtaButton>
-      )}
+        ) : consultSubmitted ? (
+          <Text size="sm" c="var(--jippin-brand-copy)" mb="sm" style={{ lineHeight: 1.55 }}>
+            상담이 접수됐어요. 영업일 기준 1일 안에 연락드릴게요.
+          </Text>
+        ) : showConsult ? (
+          <Stack gap="xs" mb="sm">
+            <Text size="sm" fw={600} c="var(--jippin-brand-ink)">
+              전문가 상담 신청
+            </Text>
+            <QuickPrecheckConsultForm
+              prefillAddress={prefillAddress}
+              fromSession={
+                typeof payload.session_id === 'string' ? payload.session_id : undefined
+              }
+              expectedFloorplanAssetId={
+                typeof payload.asset_id === 'string'
+                  ? payload.asset_id
+                  : legacyExpectedAssetId
+              }
+              expectedSelectionKey={stampedSelectionKey}
+              ctaId="precheck_report"
+              onSubmitted={() => setConsultSubmitted(true)}
+            />
+          </Stack>
+        ) : reportHref ? (
+          // 리포트가 있으면 상담은 2차(light) — 코랄 전환 CTA 는 리포트 화면 하단 1회로 모은다.
+          <Button
+            mih={44}
+            variant="light"
+            color="jippin"
+            radius="md"
+            leftSection={<IconHeadset size={18} aria-hidden />}
+            onClick={() => void handleConsultClick()}
+            disabled={checkingConsult}
+          >
+            전문가 상담 신청하기
+          </Button>
+        ) : (
+          // 리포트가 아직 없는 예비 결과에서는 상담이 이 화면의 유일한 전환 액션 —
+          // 공용 CtaButton(coral, 화면당 1회) 위계를 그대로 쓴다(AGENTS §4.8.1).
+          <CtaButton
+            mih={44}
+            leftSection={<IconHeadset size={18} aria-hidden />}
+            onClick={() => void handleConsultClick()}
+            disabled={checkingConsult}
+          >
+            전문가 상담 신청하기
+          </CtaButton>
+        )}
+      </div>
 
       {/* 결과 화면 법적 고지 — 봉인된 SSOT 문구 그대로(TYPOGRAPHY §4.5/BRAND §6, 단축 금지). */}
       <Text className="a2ui-legal">{LEGAL_NOTICE_TEXT}</Text>

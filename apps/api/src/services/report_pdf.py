@@ -190,16 +190,19 @@ def _build_context(
         for b in (rule_eval_result.get("legal_basis") or [])
         if isinstance(b, dict) and (b.get("statute") or b.get("summary"))
     ]
-    additional_checks = [
-        c
-        for c in (rule_eval_result.get("additional_checks") or [])
-        if isinstance(c, str) and c
-    ]
+    checks = rule_eval_result.get("additional_checks")
+    additional_checks = list(checks) if isinstance(checks, list) else []
     # 건축물대장 확인 사실(위반 여부·행위허가 이력)을 같은 목록에 잇는다 — 대화에서
     # 확인된 대장 사실이 PDF 에도 도달하게(#register-supplement-persist). 주소 지문
     # (내용 기반)이 다르면(주소 변경) 옛 건물 이력은 붙이지 않는다.
     additional_checks += report_content.register_check_notes(
         judgment_schema, current_address=address
+    )
+    # 웹 리포트처럼 공백과 중복만 제거하고 확인할 항목의 순서는 유지한다.
+    additional_checks = list(
+        dict.fromkeys(
+            c.strip() for c in additional_checks if isinstance(c, str) and c.strip()
+        )
     )
     ruleset_version = rule_eval_result.get("ruleset_version")
     verdict = report_content.verdict_view(rule_eval_result)

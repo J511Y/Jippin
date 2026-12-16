@@ -13,9 +13,9 @@ import { ActionIcon, Alert, Box, Button, Group, Loader, Stack, Text } from '@man
 import {
   IconAlertTriangle,
   IconArrowDown,
+  IconArrowLeft,
   IconArrowRight,
   IconCheck,
-  IconChevronRight,
   IconExternalLink,
   IconReportAnalytics
 } from '@tabler/icons-react';
@@ -37,7 +37,8 @@ import { PlanPanel } from './PlanPanel';
 
 const AGENT_ENABLED = process.env.NEXT_PUBLIC_AGENT_ENABLED === 'true';
 
-type FirstMessage = { text: string; choice?: WorkAddressChoice };
+/** draft는 화면에만 복원하며 주소 선택 메시지나 분석 요청에는 포함하지 않는다. */
+type FirstMessage = { text: string; choice?: WorkAddressChoice; draft?: string };
 type Entry = 'example' | 'typed' | 'address';
 
 const EXAMPLE_QUESTIONS = [
@@ -58,9 +59,8 @@ function SessionSteps({ hasAddress, hasFloorplan }: { hasAddress: boolean; hasFl
           const complete = (i === 0 && hasAddress) || (i === 1 && hasFloorplan);
           return (
             <li key={label} aria-current={i === current ? 'step' : undefined}>
-              {i > 0 ? <IconChevronRight size={14} aria-hidden /> : null}
               <span className="chat-steps__number" data-complete={complete}>
-                {complete ? <IconCheck size={15} aria-label="완료" /> : i + 1}
+                {complete ? <IconCheck size={18} aria-label="완료" /> : String(i + 1).padStart(2, '0')}
               </span>
               {label}
             </li>
@@ -102,18 +102,26 @@ function Conversation({
   const busy = status === 'streaming';
   const hasPlan = plan.length > 0;
 
-  // 스크롤이 최하단이 아닐 때만 "맨 아래로" 플로팅 버튼을 노출한다(모바일/PC 공통).
+  // 스크롤 위치와 입력창 높이에 맞춰 하단 이동 버튼과 리포트 바로가기를 갱신한다.
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const columnRef = useRef<HTMLDivElement | null>(null);
   const following = useRef(true);
   const lastId = useRef<string | undefined>(undefined);
   const [atBottom, setAtBottom] = useState(true);
+  const [inlineReportVisible, setInlineReportVisible] = useState(false);
   const recomputeAtBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     // 임계값 80px — 거의 바닥이면 버튼을 숨겨 깜빡임을 막는다.
     following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     setAtBottom(following.current);
+    // 본문에서 바로 열 수 있을 때는 고정 영역에 같은 버튼을 반복하지 않는다.
+    const links = el.querySelectorAll<HTMLElement>('[data-inline-report]');
+    const bounds = el.getBoundingClientRect();
+    setInlineReportVisible(Array.from(links).some((link) => {
+      const rect = link.getBoundingClientRect();
+      return rect.height > 0 && rect.top >= bounds.top && rect.bottom <= bounds.bottom;
+    }));
   }, []);
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
@@ -128,7 +136,18 @@ function Conversation({
   const last = messages.at(-1);
   const followThread = useCallback(() => {
     const el = scrollRef.current;
-    if (el && following.current) el.scrollTop = el.scrollHeight;
+    if (el && following.current) {
+      // 긴 도구가 나타날 때 마지막 업로드 버튼까지 따라가면, 정작 맨 위의
+      // 검색 결과나 도면이 잘린다. 최신 답변의 도구 시작점까지만 자동 이동한다.
+      const tools = columnRef.current?.querySelector<HTMLElement>('[data-current-tools]');
+      if (tools && tools.offsetHeight > el.clientHeight) {
+        if (!tools.contains(document.activeElement)) {
+          el.scrollTop += tools.getBoundingClientRect().top - el.getBoundingClientRect().top;
+        }
+      } else {
+        el.scrollTop = el.scrollHeight;
+      }
+    }
     recomputeAtBottom();
   }, [recomputeAtBottom]);
   useLayoutEffect(() => {
@@ -236,28 +255,21 @@ function Conversation({
       <Box className="chat-shell">
         <Box className="chat-main">
           {hasReport === true ? (
-            // 리포트 준비 배너 — 판정이 영속되는 순간 사용자가 알아채야 하는 1순위 신호
-            // (2026-09 감사: 우상단 14px 텍스트 링크는 아무도 못 봤다). role=status 로
-            // 보조기기에도 즉시 알리고, 결과 카드 안의 '리포트 보기' 버튼과 짝을 이룬다.
-            <Box className="chat-report-banner" role="status" aria-live="polite">
+            <Box className="chat-report-banner chat-column" role="status" aria-live="polite">
               <span className="chat-report-banner__icon" aria-hidden>
                 <IconReportAnalytics size={18} />
               </span>
-              <Box className="chat-report-banner__text">
-                <Text size="sm" fw={600} c="var(--jippin-brand-ink)">
-                  사전검토 리포트가 준비됐어요
-                </Text>
-                <Text size="xs" c="dimmed" className="chat-report-banner__sub">
-                  {/* 판정별로 섹션이 달라(DENY 는 견적 없음) 중립 문구로 둔다. */}
-                  판정과 근거를 한 화면에서 보고 PDF 로 받을 수 있어요.
-                </Text>
-              </Box>
-              {/* 내부 내비게이션은 next/link — 클라이언트 컴포넌트라 RSC 제약 없음. */}
+              <Text size="sm" fw={600} c="var(--jippin-brand-ink)" style={{ flex: 1 }}>
+                리포트가 준비됐어요
+              </Text>
               <Button
+                className="chat-report-banner__action"
+                data-redundant={inlineReportVisible || undefined}
                 component={Link}
                 href={`/sessions/${sessionId}/report`}
                 color="jippin"
                 size="sm"
+                px="sm"
                 mih={44}
                 radius="md"
                 rightSection={<IconArrowRight size={16} aria-hidden />}
@@ -307,35 +319,37 @@ function Conversation({
           </Box>
 
           <Box className="chat-dock">
-            {!atBottom ? (
-              <ActionIcon
-                className="chat-scroll-btn"
-                onClick={scrollToBottom}
-                radius="xl"
-                size={44}
-                variant="default"
-                aria-label="맨 아래로 이동"
-              >
-                <IconArrowDown size={18} />
-              </ActionIcon>
-            ) : null}
             <Box className="chat-column">
               <MessageComposer
                 onSend={send}
                 busy={busy}
                 variant="dock"
+                initialValue={pendingFirstMessage?.draft}
                 recoverText={error && last?.role === 'user' ? last.content : undefined}
                 placeholder={
                   busy
                     ? '다음 질문을 미리 적어 두세요'
                     : hasAddress === false
-                      ? '주소나 아파트 이름을 입력하세요'
-                      : '답변이나 궁금한 점을 적어 주세요'
+                      ? '주소나 아파트 이름을 적어 주세요'
+                      : '궁금한 점을 적어 주세요'
                 }
               />
-              <Text size="xs" c="dimmed" ta="center" mt={6}>
-                집핀은 참고용 정보를 제공해요. 실제 시공 전 전문가 확인이 필요합니다.
-              </Text>
+              <div className="chat-dock__foot">
+                <Text size="xs" c="var(--jippin-brand-copy)">
+                  시공 전에는 전문가 확인이 필요해요.
+                </Text>
+                {!atBottom && (
+                  <ActionIcon
+                    className="chat-scroll-btn"
+                    onClick={scrollToBottom}
+                    size={44}
+                    variant="subtle"
+                    aria-label="맨 아래로 이동"
+                  >
+                    <IconArrowDown size={18} />
+                  </ActionIcon>
+                )}
+              </div>
             </Box>
           </Box>
         </Box>
@@ -344,70 +358,65 @@ function Conversation({
   );
 }
 
-/** 비활성(compose) 단계 — 중앙 인사말 + 큰 입력창 + 예시 칩. */
+/** 첫 질문과 주소 검색. 선택 전에는 세션을 만들지 않는다. */
 function Compose({
+  initialQuestion,
   onFirstSend,
   starting,
   startError
 }: {
-  onFirstSend: (text: string, entry: Entry, choice?: WorkAddressChoice) => void | Promise<void>;
+  initialQuestion?: string;
+  onFirstSend: (text: string, entry: Entry, choice?: WorkAddressChoice, draft?: string) => void | Promise<void>;
   starting: boolean;
   startError: string | null;
 }) {
   // 검색 중에는 키워드만 주소 서비스로 보낸다. 선택하기 전에는 대화를 만들지 않는다.
   const [mode, setMode] = useState<'initial' | 'address' | 'back'>('initial');
+  const [draft, setDraft] = useState(initialQuestion ?? '');
   const searching = mode === 'address';
   return (
     <Box className="chat-shell">
       <Box className="chat-compose">
-        <Stack className="chat-column" gap="xl" align="center">
-          <Stack gap="xs" align="center">
-            {/* 이용가이드 진입 — 예전 브랜드 마크(로고 원형) 자리를 대신한다(2026-09-17
-                운영자 지시). PDF 를 새 탭으로 열어 compose 상태를 잃지 않게 한다.
-                radius="xl"(pill) 은 같은 지시의 명시 요구 — 기본 radius 규칙의 예외.
-                2026-10-14 운영자 지시로 outline(2차 위계)으로 전환. */}
+        <section className="chat-column chat-intro" aria-labelledby="chat-intro-title">
+          <div className="chat-intro__header">
+            <h1 id="chat-intro-title">
+              {searching ? '어느 아파트인가요?' : '어떤 공사를 생각하고 계세요?'}
+            </h1>
             <Button
               component="a"
               href={USAGE_GUIDE_URLS.precheck}
               target="_blank"
               rel="noopener noreferrer"
-              variant="outline"
+              variant="subtle"
               color="jippin"
-              radius="xl"
               mih={44}
-              rightSection={<IconExternalLink size={16} />}
-              mb={4}
+              rightSection={<IconExternalLink size={16} aria-hidden />}
             >
               사용 가이드
             </Button>
-            {/* 원-퀘스천 헤딩 — display 토큰(판정·대화형 헤딩 전용 단계)만 쓴다. */}
-            <Text
-              component="h1"
-              fz="var(--jippin-fz-display)"
-              fw={700}
-              ta="center"
-              style={{ wordBreak: 'keep-all' }}
-            >
-              {searching ? '어느 아파트인가요?' : '어떤 공사를 생각하고 계세요?'}
-            </Text>
-            <Text c="dimmed" ta="center" style={{ wordBreak: 'keep-all' }}>
-              {searching ? (
-                <>동·호수는 입력하지 않아도 돼요.<br />주소를 고르면 새 대화에서 평면도를 찾아봐요.</>
-              ) : (
-                <>주소와 도면을 확인한 뒤 공사 가능성을 살펴봐요.<br />도면이 없어도 질문부터 시작할 수 있어요.</>
-              )}
-            </Text>
-          </Stack>
+          </div>
+          <Text className="chat-intro__description">
+            {searching
+              ? '지역과 아파트 이름만 적어 주세요. 동·호수는 필요 없어요.'
+              : '도면이 없어도 궁금한 점부터 물어보세요.'}
+          </Text>
 
-          <Box style={{ width: '100%' }}>
+          <Box>
             {searching ? (
               <Stack gap="sm">
                 <PlanAddressLookup
                   disabled={starting}
-                  onPick={(text, choice) => onFirstSend(text, 'address', choice)}
+                  onPick={(text, choice) => onFirstSend(text, 'address', choice, draft)}
                   firstScreen
                 />
-                <Button variant="subtle" mih={44} disabled={starting} onClick={() => setMode('back')}>
+                <Button
+                  variant="subtle"
+                  leftSection={<IconArrowLeft size={18} aria-hidden />}
+                  mih={44}
+                  style={{ alignSelf: 'flex-start' }}
+                  disabled={starting}
+                  onClick={() => setMode('back')}
+                >
                   질문으로 돌아가기
                 </Button>
               </Stack>
@@ -415,11 +424,15 @@ function Compose({
               <MessageComposer
                 onSend={(text) => onFirstSend(text, 'typed')}
                 onExample={(text) => onFirstSend(text, 'example')}
-                onFindAddress={() => setMode('address')}
-                focusOnMount={mode === 'back'}
+                onFindAddress={(value) => {
+                  setDraft(value);
+                  setMode('address');
+                }}
+                initialValue={draft}
+                focusOnMount={mode === 'back' || Boolean(initialQuestion)}
                 busy={starting}
                 variant="compose"
-                placeholder="예) 거실 벽을 허물고 싶어요"
+                placeholder="예) 거실 벽을 허물어도 될까요?"
                 examples={EXAMPLE_QUESTIONS}
               />
             )}
@@ -434,13 +447,19 @@ function Compose({
               </Text>
             ) : null}
           </Box>
-        </Stack>
+        </section>
       </Box>
     </Box>
   );
 }
 
-export function SessionChat({ sessionId }: { sessionId?: string }) {
+export function SessionChat({
+  sessionId,
+  initialQuestion
+}: {
+  sessionId?: string;
+  initialQuestion?: string;
+}) {
   const [activeId, setActiveId] = useState<string | null>(sessionId ?? null);
   const [pendingFirstMessage, setPendingFirstMessage] = useState<FirstMessage | null>(null);
   const [starting, setStarting] = useState(false);
@@ -470,13 +489,13 @@ export function SessionChat({ sessionId }: { sessionId?: string }) {
 
   // 첫 전송: 익명 세션 보장 → 세션 생성 → URL 교체(리마운트 없음) → 대화 전환.
   const handleFirstSend = useCallback(
-    async (text: string, entry: Entry = 'typed', choice?: WorkAddressChoice) => {
+    async (text: string, entry: Entry = 'typed', choice?: WorkAddressChoice, draft?: string) => {
       if (startingRef.current) return;
       startingRef.current = true;
       setStarting(true);
       setStartError(null);
       try {
-        // 퍼널: 사전검토 세션 시작(예시칩/직접입력/주소 선택). createSession 직전에 발화.
+        // 퍼널: 사전검토 세션 시작(예시/직접입력/주소 선택). createSession 직전에 발화.
         trackPrecheckSessionStart(entry);
         await ensureAnonymousSession();
         const session = await createSession();
@@ -484,7 +503,7 @@ export function SessionChat({ sessionId }: { sessionId?: string }) {
         if (typeof window !== 'undefined') {
           window.history.replaceState(null, '', `/sessions/${session.id}`);
         }
-        setPendingFirstMessage({ text, choice });
+        setPendingFirstMessage({ text, choice, draft });
         setActiveId(session.id);
       } catch {
         setStartError('일시적으로 대화를 시작하지 못했어요. 잠시 후 다시 보내 주세요.');
@@ -518,7 +537,12 @@ export function SessionChat({ sessionId }: { sessionId?: string }) {
       data-mode={activeId == null ? 'compose' : 'conversation'}
     >
       {activeId == null ? (
-        <Compose onFirstSend={handleFirstSend} starting={starting} startError={startError} />
+        <Compose
+          initialQuestion={initialQuestion}
+          onFirstSend={handleFirstSend}
+          starting={starting}
+          startError={startError}
+        />
       ) : (
         <Conversation
           key={activeId}
