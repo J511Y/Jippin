@@ -72,9 +72,9 @@ async def test_agent_to_work(env, monkeypatch):  # noqa: F811
             assert search()["status"] == "unverified"
             add(env)
             add(env, quality=90)
-            add(env, x=416, name="변경전-모형.jpg")
+            add(env, x=416, name="변경전-모형.jpg", approve=False)
             plans = search()["candidates"]
-            assert [p["kind"] for p in plans] == ["as_built", "before"]
+            assert [p["kind"] for p in plans] == ["as_built"]
             assert not db.floorplan_assets
             selected = client.post(path + "select", json={"token": plans[0]["token"]})
             assert selected.status_code == 201
