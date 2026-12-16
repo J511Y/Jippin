@@ -160,6 +160,7 @@ def test_refine_only_repeated_numeric_labels():
             ],
             [{"text": "400", "box": [120, 440, 164, 460]}],
             [],
+            [],
         ]
     )
     boxes = asbuilt.privacy_boxes(frame, reader, numbers=numbers)
@@ -228,9 +229,9 @@ def test_residual_number_can_only_remove_ink_inside_it(tmp_path, monkeypatch):
     original = b.getvalue()
     monkeypatch.setattr(asbuilt, "locate", lambda *_: [0, 0, 1300, 1024])
     landmark = {"text": "300", "box": [614, 475, 674, 502]}
-    reader = Mock(side_effect=[[landmark], [], [], [landmark], [], [], [], [], []])
+    reader = Mock(side_effect=([[landmark], [], [], []] * 2 + [[]] * 12))
     recipe = asbuilt.prepare_original(None, original, reader=reader)
-    assert reader.call_count == 9 and recipe["masks"]
+    assert reader.call_count == 20 and recipe["masks"]
     assert all(
         610 <= x < r <= 678 and 471 <= y < t <= 506 for x, y, r, t in recipe["masks"]
     )
@@ -244,3 +245,81 @@ def test_residual_number_can_only_remove_ink_inside_it(tmp_path, monkeypatch):
     assert masked.getpixel((620, 486))[0] > 235
     assert max(masked.getpixel((x, 500))[0] for x in range(590, 696)) < 40
     assert max(masked.getpixel((600, y))[0] for y in range(469, 510)) < 40
+
+
+def test_upside_down_box_on_non_square_sheet():
+    sheet = Image.new("RGB", (1200, 800), "white")
+    label = {"text": "3100", "box": [36, 120, 108, 140]}
+    reader = Mock(side_effect=[[], [], [], [label]])
+    numbers = set()
+    assert asbuilt.privacy_boxes(sheet, reader, numbers=numbers) == [
+        [1089, 657, 1167, 683]
+    ]
+    assert numbers == {(1089, 657, 1167, 683)}
+    assert asbuilt.map_box((1, 2, 13, 17), (1440, 960), (1080, 720)) == (1, 2, 18, 23)
+
+
+def test_check_actual_preview_including_180_degrees(tmp_path, monkeypatch):
+    pytest.importorskip("cv2")
+    sheet = Image.new("RGB", (1440, 960), "white")
+    pen = ImageDraw.Draw(sheet)
+    pen.line((0, 500, 1439, 500), width=8, fill="black")
+    pen.rectangle((1260, 770, 1290, 790), fill="black")
+    stream = io.BytesIO()
+    sheet.save(stream, "PNG")
+    raw = stream.getvalue()
+    monkeypatch.setattr(asbuilt, "locate", lambda *_: [0, 0, 1440, 960])
+    label = {"text": "4700", "box": [108, 124, 140, 146], "confidence": 0.25}
+    sizes = []
+
+    def reader(frame):
+        sizes.append(frame.size)
+        if len(sizes) == 12:
+            assert frame.size == (1080, 720)
+            assert frame.getpixel((124, 135))[0] < 45
+            return [label]
+        return []
+
+    recipe = asbuilt.prepare_original(None, raw, reader=reader)
+    assert sizes[:4] == [(1440, 960), (960, 1440), (960, 1440), (1440, 960)]
+    assert (
+        sizes[4:12]
+        == sizes[12:]
+        == sizes[:4] + [(1080, 720), (720, 1080), (720, 1080), (1080, 720)]
+    )
+    key = digest(raw)
+    import json
+
+    path = tmp_path / (key + ".json")
+    stored = dict(recipe, source_sha256=key, version=asbuilt.VERSION)
+    path.write_text(json.dumps(stored))
+    full, small = asbuilt.read_delivery(tmp_path, recipe, raw)
+    assert digest(small) == recipe["preview"] and digest(full) == recipe["output"]
+    assert image(full).getpixel((1275, 780))[0] > 235
+    assert image(small).getpixel((956, 585))[0] > 235
+    assert image(full).getpixel((1275, 500))[0] < 40
+    with pytest.raises(ValueError, match="stale preview"):
+        asbuilt.read_delivery(tmp_path, dict(recipe, preview=digest(full)), raw)
+    del stored["preview"]
+    path.write_text(json.dumps(stored))
+    with pytest.raises(ValueError, match="stale preview"):
+        asbuilt.read_delivery(tmp_path, recipe, raw)
+    reader = Mock(side_effect=[[]] * 11 + [[dict(label, text="소유자")]])
+    with pytest.raises(ValueError, match="^title block$"):
+        asbuilt.prepare_original(None, raw, reader=reader)
+
+
+@pytest.mark.parametrize("vertical", [True, False])
+def test_refuse_even_a_small_gap_across_a_long_line(monkeypatch, vertical):
+    pytest.importorskip("cv2")
+    sheet = Image.new("RGB", (1200, 800), "white")
+    line = (500, 0, 500, 799) if vertical else (0, 500, 1199, 500)
+    ImageDraw.Draw(sheet).line(line, width=3, fill="black")
+    box = [482, 482, 518, 518]
+
+    def unsafe_cut(connected, _box):
+        connected[494:506, 494:506] = 0
+
+    monkeypatch.setattr(asbuilt, "detach_number", unsafe_cut)
+    with pytest.raises(ValueError, match="overlapping linework"):
+        asbuilt.protected_masks(sheet, [box], attached=[box])

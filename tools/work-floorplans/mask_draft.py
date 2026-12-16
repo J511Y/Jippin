@@ -72,6 +72,8 @@ def detect(img, reader, *, angles=(0, 90, 270), all_text=False, on_box=None):
                 box = (w - b, left, w - t, r)
             elif angle == 270:
                 box = (t, h - r, b, h - left)
+            elif angle == 180:
+                box = (w - r, h - b, w - left, h - t)
             elif angle == 0:
                 box = (left, t, r, b)
             else:
