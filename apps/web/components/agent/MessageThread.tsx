@@ -24,6 +24,7 @@ import { maskStreamingJson } from '@/lib/agent/streaming-text';
 import type { ToolActivityStep } from '@/lib/agent/useAgentStream';
 
 import { ChatMarkdown } from './ChatMarkdown';
+import { CurrentAssistantTurn } from './chat-actions';
 
 function Avatar() {
   return (
@@ -173,17 +174,21 @@ export function MessageThread({ messages, streamingText, activity, streaming, er
 
   return (
     <Stack gap="md" style={{ width: '100%' }}>
-      {messages.map((message) =>
+      {messages.map((message, index) =>
         message.role === 'user' ? (
           <UserBubble key={message.id} message={message} />
         ) : (
-          <AssistantTurn
+          <CurrentAssistantTurn.Provider
             key={message.id}
-            bubbleKey={message.id}
-            activity={message.activity}
-            content={message.content}
-            dynamics={message.dynamics ?? (message.dynamic ? [message.dynamic] : [])}
-          />
+            value={index === messages.length - 1 && message.role === 'assistant'}
+          >
+            <AssistantTurn
+              bubbleKey={message.id}
+              activity={message.activity}
+              content={message.content}
+              dynamics={message.dynamics ?? (message.dynamic ? [message.dynamic] : [])}
+            />
+          </CurrentAssistantTurn.Provider>
         )
       )}
 

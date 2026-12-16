@@ -1,0 +1,52 @@
+import { isAxiosError } from 'axios';
+import { z } from 'zod';
+
+import { apiClient } from '@/lib/api-client';
+import type { FloorplanAssetResponse } from './api';
+
+// 이 응답은 메모리에서만 쓴다. 주소·도면·선택 토큰은 메시지나 URL로 보내지 않는다.
+const searchResult = z.object({
+  status: z.enum(['disabled', 'found', 'no_match', 'unverified', 'needs_address', 'unavailable']),
+  candidates: z.array(z.object({
+    kind: z.enum(['as_built', 'before']),
+    token: z.string().min(1),
+    preview_base64: z.string().min(1)
+  })).max(4)
+});
+
+export type WorkSearchResult = z.infer<typeof searchResult>;
+
+export function isStaleFloorplan(error: unknown) {
+  return isAxiosError(error) && error.response?.status === 409;
+}
+
+export async function searchWorkFloorplans(
+  sessionId: string,
+  revision: string,
+  signal: AbortSignal
+): Promise<WorkSearchResult> {
+  const { data } = await apiClient.post<unknown>(
+    `/sessions/${sessionId}/work-floorplans/search`,
+    { address_revision: revision },
+    { signal }
+  );
+  const result = searchResult.parse(data);
+  if (result.status !== 'found') return { status: result.status, candidates: [] };
+
+  // 서버의 원본 중복 제거에 더해 완전히 같은 미리보기·토큰은 한 번만 노출한다.
+  const candidates = result.candidates.filter((candidate, i, all) =>
+    all.findIndex((other) => other.token === candidate.token ||
+      other.preview_base64 === candidate.preview_base64) === i
+  );
+  return { status: candidates.length ? 'found' : 'unverified', candidates };
+}
+
+export async function selectWorkFloorplan(sessionId: string, token: string) {
+  const { data } = await apiClient.post<FloorplanAssetResponse>(
+    `/sessions/${sessionId}/work-floorplans/select`,
+    { token },
+    // 파일 버전 재확인과 세션 저장소 업로드가 끝날 때까지 기다린다.
+    { timeout: 55_000 }
+  );
+  return data;
+}
