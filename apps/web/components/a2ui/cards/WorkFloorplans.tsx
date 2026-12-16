@@ -1,10 +1,10 @@
 'use client';
 
-import { Alert, Button, Group, Loader, Modal, Stack, Text, TextInput, UnstyledButton } from '@mantine/core';
+import { Alert, Button, Group, Loader, Modal, Stack, Text } from '@mantine/core';
 import { IconAlertCircle, IconZoomIn, IconZoomOut } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import { useChatActions } from '@/components/agent/chat-actions';
-import { searchAddress, type AddressItem } from '@/lib/leads/api';
+import { PlanAddressLookup } from '@/components/agent/PlanAddressLookup';
 
 import {
   isStaleFloorplan,
@@ -32,76 +32,15 @@ type Props = {
   onConfirm: (token: string) => Promise<void>;
 };
 
-function AddressLookup({ disabled }: { disabled: boolean }) {
-  const actions = useChatActions();
-  const [keyword, setKeyword] = useState('');
-  const [items, setItems] = useState<AddressItem[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [notice, setNotice] = useState('');
-  const locked = !actions || disabled || loading;
-  async function lookup() {
-    const query = keyword.trim();
-    if (locked || query.length < 2) return;
-    setLoading(true);
-    setItems([]);
-    setNotice('');
-    try {
-      const result = await searchAddress(query);
-      const valid = result.items.filter((item) => item.road_addr_part1?.trim());
-      setItems(valid.slice(0, 5));
-      if (!valid.length) setNotice('검색 결과가 없어요. 지역과 아파트 이름을 함께 적어 주세요.');
-      else if (result.total_count > 5) setNotice('처음 5곳을 보여 드려요. 동네 이름을 더하면 결과를 좁힐 수 있어요.');
-    } catch {
-      setNotice('지금은 주소 검색이 어려워요. 채팅에 주소를 직접 적어 주세요.');
-    } finally {
-      setLoading(false);
-    }
-  }
-  return (
-    <Stack gap="xs">
-      <form onSubmit={(event) => { event.preventDefault(); void lookup(); }}>
-        <Group wrap="nowrap" align="flex-end" gap="xs">
-          <TextInput
-            label="지역과 아파트 이름"
-            placeholder="예) 송파구 파크리오"
-            autoComplete="off"
-            value={keyword}
-            size="md"
-            style={{ flex: 1, minWidth: 0 }}
-            styles={{ input: { minHeight: 44 } }}
-            disabled={locked}
-            onChange={(event) => {
-              setKeyword(event.currentTarget.value);
-              setItems([]);
-              setNotice('');
-            }}
-          />
-          <Button type="submit" variant="light" mih={44} loading={loading}
-            disabled={locked || keyword.trim().length < 2}>주소 찾기</Button>
-        </Group>
-      </form>
-      {notice && <Text size="sm" role="status">{notice}</Text>}
-      {items.map((item, i) => (
-        <UnstyledButton key={i} type="button" className="a2ui-option" mih={44}
-          disabled={locked}
-          onClick={() => {
-            const road = item.road_addr_part1.trim();
-            const name = item.bd_nm?.trim();
-            const label = name ? ` (${name})` : '';
-            void actions?.sendMessage(`이 주소로 평면도를 찾아 주세요. ${road}${label}`, undefined, {
-              road_address: road,
-              ...(name ? { apartment_name: name } : {})
-            });
-          }}>
-          <span>{item.road_addr_part1}{item.bd_nm ? ` (${item.bd_nm})` : ''}</span>
-        </UnstyledButton>
-      ))}
-    </Stack>
-  );
-}
-
 /** 서버가 제공한 미리보기끼리 비교한다. 실제 도면은 사용자가 구조를 확인한 뒤에만 연결한다. */
 export function WorkFloorplans({ sessionId, revision, disabled, selecting, onConfirm }: Props) {
+  const actions = useChatActions();
+  const [changeAddress, setChangeAddress] = useState(false);
+  const lookup = (
+    <PlanAddressLookup disabled={!actions || disabled} onPick={(text, choice) => {
+      void actions?.sendMessage(text, undefined, choice);
+    }} />
+  );
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{
     status: SearchStatus;
@@ -173,7 +112,7 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
           </Button>
         )}
       </Alert>
-      {['needs_address', 'no_match', 'not_indexed', 'unverified', 'stale'].includes(status) && <AddressLookup disabled={disabled} />}
+      {['needs_address', 'no_match', 'not_indexed', 'unverified', 'stale'].includes(status) && lookup}
       </Stack>
     );
   }
@@ -229,6 +168,11 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
       <Text size="xs" c="var(--jippin-brand-copy)">
         우리 집과 다르거나 잘 모르겠다면 아래에서 직접 올려 주세요.
       </Text>
+      <Button variant="subtle" mih={44} disabled={disabled} aria-expanded={changeAddress}
+        onClick={() => setChangeAddress((open) => !open)}>
+        {changeAddress ? '주소 찾기 닫기' : '다른 주소로 찾기'}
+      </Button>
+      {changeAddress && lookup}
       <Modal
         opened={!!current}
         onClose={() => { if (!selecting) setIndex(null); }}
