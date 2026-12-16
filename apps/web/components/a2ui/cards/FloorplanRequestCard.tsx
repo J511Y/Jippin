@@ -109,6 +109,7 @@ export function FloorplanRequestCard({
   const [busy, setBusy] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [resumeFailed, setResumeFailed] = useState(false);
+  const [recoveredAssetId, setRecoveredAssetId] = useState<string>();
   const [error, setError] = useState<string | null>(null);
   // 이 카드에서 방금 업로드에 성공했는지(세션 재조회가 돌아오기 전의 낙관 상태).
   const [locallyAttached, setLocallyAttached] = useState(false);
@@ -192,6 +193,7 @@ export function FloorplanRequestCard({
 
   async function requestAnalysis() {
     if (!actions) return;
+    setRecoveredAssetId(undefined);
     setResumeFailed(false);
     try {
       await actions.refreshSession?.();
@@ -219,6 +221,22 @@ export function FloorplanRequestCard({
     } finally {
       setSelecting(false);
     }
+  }
+
+  async function checkAttachment(): Promise<'attached' | 'empty' | 'changed'> {
+    if (!sessionId || !actions || !search || !revision) return 'changed';
+    const row = await getSession(sessionId);
+    if (row.id !== sessionId || row.work_detail_revision !== revision || !row.work_can_search ||
+        (row.selected_floorplan_asset_id && !row.work_attached)) {
+      await actions.refreshSession?.();
+      return 'changed';
+    }
+    if (!row.selected_floorplan_asset_id) return 'empty';
+    // 다른 탭에서 첨부했을 수도 있다. 새 선택이나 분석을 자동 전송하지 않는다.
+    setLocallyAttached(true);
+    setRecoveredAssetId(row.selected_floorplan_asset_id);
+    await actions.refreshSession?.();
+    return 'attached';
   }
 
   // 이미지 MIME·용량 검증은 드롭 입력이 한 번만 한다 — 통과한 파일만 여기로 온다.
@@ -278,6 +296,9 @@ export function FloorplanRequestCard({
     return null;
   }
   const allowUpload = !search || missingRevision === revision;
+  // 워크 첨부 직후 이전 세션 정보가 남아 있어도 업로드로 우회시키지 않는다.
+  const mayReplace = !revision || missingRevision === revision ||
+    (fulfilledByServer && !locallyAttached && session?.work_attached === false);
 
   return (
     <CardShell accent={attached ? 'success' : 'blueprint'} labelledBy={titleId}>
@@ -299,6 +320,13 @@ export function FloorplanRequestCard({
 
       {attached ? (
         <Stack gap="xs">
+          {currentTurn && recoveredAssetId && !session?.has_report &&
+            (!session?.work_detail_revision || session.work_detail_revision === revision) &&
+            (!currentAssetId || recoveredAssetId === currentAssetId) && (
+              <Button size="md" mih={44} disabled={streaming || busy || selecting} onClick={requestAnalysis}>
+                첨부된 도면 분석하기
+              </Button>
+            )}
           {resumeFailed ? (
             <Stack gap="xs">
               <Text size="sm" role="alert">평면도는 첨부됐지만 분석을 마치지 못했어요.</Text>
@@ -310,7 +338,7 @@ export function FloorplanRequestCard({
           {/* 재제출 — 첨부 완료로 잠긴 카드에서도 폼을 되열어 다른 도면을 올릴 수 있다.
               기존 도면은 삭제되지 않고 새 도면이 대체한다(분석도 새 도면 기준으로 재실행).
               3차 액션이라 subtle, 단 모바일 터치 타깃 ≥44px(AGENTS.md)는 minHeight 로 보장. */}
-          {interactive && !session?.work_attached && (!revision || missingRevision === revision || session?.work_attached === false) ? (
+          {interactive && !recoveredAssetId && !session?.work_attached && mayReplace ? (
             <Button
               variant="subtle"
               color="jippin"
@@ -341,6 +369,7 @@ export function FloorplanRequestCard({
               disabled={disabled || !!file}
               selecting={selecting}
               onConfirm={handleConfirm}
+              onCheckAttachment={checkAttachment}
               onMissing={setMissingRevision}
             />
           ) : (
@@ -352,15 +381,6 @@ export function FloorplanRequestCard({
 
           {interactive && allowUpload ? (
             <Stack gap="xs" className="chat-plan__upload">
-              {search && (
-                <>
-                  <Text fw={600}>직접 올리기</Text>
-                  <details>
-                    <summary>어떤 평면도를 올리면 되나요?</summary>
-                    <FloorplanSampleGuide />
-                  </details>
-                </>
-              )}
               {/* 드래그앤드롭 + 클릭/키보드 + 모바일 카메라 한 표면. 검증 거절 사유는
                   아래 error 블록으로 보여 준다. */}
               <FloorplanDropInput
@@ -368,14 +388,20 @@ export function FloorplanRequestCard({
                 onChange={handlePick}
                 onReject={handleReject}
                 maxBytes={MAX_UPLOAD_BYTES}
-                prompt="평면도 이미지를 끌어 놓거나 선택하세요"
+                prompt={search ? '우리 집 평면도 올리기' : '평면도 이미지를 끌어 놓거나 선택하세요'}
                 disabled={disabled}
                 size="sm"
               />
+              {search && !file && (
+                <details>
+                  <summary>어떤 평면도를 올리면 되나요?</summary>
+                  <FloorplanSampleGuide />
+                </details>
+              )}
               {currentTurn && !file && !hasPriorFloorplan && !actions?.simulateUploads && (
                 <Button variant="subtle" mih={44} disabled={disabled}
                   onClick={() => void actions?.sendMessage('직접 올릴 평면도가 없어요. 도면 없이 상담하는 방법을 알려 주세요.')}>
-                  도면 없이 상담하는 방법 보기
+                  도면 없이 상담하기
                 </Button>
               )}
               {/* 재제출 안내 — 세션에 도면이 이미 있으면, 새 업로드가 기존 도면을

@@ -38,6 +38,10 @@ export async function searchWorkFloorplans(
     { signal }
   );
   const result = searchResult.parse(data);
+  if (result.status !== 'found' && result.candidates.length > 0) {
+    // 보유 도면과 미보유 신호가 충돌하면 업로드를 열지 않는다.
+    return { status: 'unavailable', candidates: [] };
+  }
   if (result.status !== 'found') return { status: result.status, candidates: [] };
 
   // 서버의 원본 중복 제거에 더해 완전히 같은 미리보기·토큰은 한 번만 노출한다.

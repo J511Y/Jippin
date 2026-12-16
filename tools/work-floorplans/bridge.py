@@ -3,6 +3,7 @@
 import base64
 import hmac
 import json
+import time
 from pathlib import Path
 
 import os
@@ -163,7 +164,16 @@ def candidates(address: Address) -> tuple[str, list[Plan]]:
         elif folder and record.get("case") == str(row["case_id"]):
             key = record["sha"]
         else:
-            if folder and file_id not in deferred and not preparing:
+            failure = deferred.get(file_id)
+            if failure:
+                from processor import can_prepare, version
+
+                if failure["version"] == version(row) and not can_prepare(
+                    failure, time.time(), requested=True
+                ):
+                    inaccessible |= failure.get("reason") != "DrawingHeld"
+                    continue
+            if folder and not preparing:
                 prioritize(folder, file_id)
                 preparing = True
             continue
@@ -198,10 +208,10 @@ def candidates(address: Address) -> tuple[str, list[Plan]]:
             break
     if plans:
         return "found", plans
-    if inaccessible:
-        return "unavailable", []
     if preparing:
         return "preparing", []
+    if inaccessible:
+        return "unavailable", []
     if pending:
         return "unverified", []
     if no_index:
