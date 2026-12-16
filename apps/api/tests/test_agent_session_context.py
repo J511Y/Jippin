@@ -14,6 +14,16 @@ def test_none_when_empty() -> None:
     assert build_session_state_context({"judgment_schema": {}}, None) is None
 
 
+def test_consultation_offer_is_not_a_receipt() -> None:
+    session = {"completion_decision": "HOLD_OR_HANDOFF"}
+    ctx = build_session_state_context(session, None)
+    assert ctx and "접수 여부를 알 수 없음" in ctx and "접수된 기록" not in ctx
+
+    ctx = build_session_state_context({**session, "status": "handoff"}, None)
+    assert ctx and "접수된 기록" in ctx and "알 수 없음" not in ctx
+    assert "HOLD_OR_HANDOFF" not in ctx
+
+
 def test_includes_address_and_floor() -> None:
     ctx = build_session_state_context(
         {"judgment_schema": {}},
