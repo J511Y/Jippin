@@ -13,7 +13,7 @@
  */
 
 import { ActionIcon, Box, Button, Group, Stack, Text, Textarea, UnstyledButton } from '@mantine/core';
-import { IconArrowUp } from '@tabler/icons-react';
+import { IconArrowUp, IconMapSearch } from '@tabler/icons-react';
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 
 export const AGENT_MESSAGE_MAX_CHARS = 8000;
@@ -31,6 +31,8 @@ type Props = {
   examples?: string[];
   /** 예시 칩 클릭 시 콜백(없으면 onSend 로 바로 전송). */
   onExample?: (text: string) => void;
+  onFindAddress?: () => void;
+  focusOnMount?: boolean;
   /** 실패한 마지막 질문을 자동 재전송하지 않고 직접 검토하도록 한다. */
   recoverText?: string;
 };
@@ -43,6 +45,8 @@ export function MessageComposer({
   placeholder = '메시지를 입력하세요',
   examples,
   onExample,
+  onFindAddress,
+  focusOnMount = false,
   recoverText
 }: Props) {
   const [value, setValue] = useState('');
@@ -134,6 +138,7 @@ export function MessageComposer({
     >
       <Textarea
         ref={attachTextarea}
+        autoFocus={focusOnMount}
         aria-label="메시지 입력"
         autosize={false}
         disabled={disabled}
@@ -181,6 +186,14 @@ export function MessageComposer({
     return (
       <Stack gap="md">
         {field}
+        {onFindAddress && !value.trim() && (
+          <Group justify="center">
+            <Button variant="light" leftSection={<IconMapSearch size={18} aria-hidden />}
+              mih={44} disabled={exampleDisabled} onClick={onFindAddress}>
+              주소로 평면도 찾기
+            </Button>
+          </Group>
+        )}
         {examples && examples.length > 0 ? (
           <>
             <Text size="xs" c="dimmed" ta="center">

@@ -27,13 +27,18 @@ import { trackPrecheckSessionStart } from '@/lib/analytics/sessions-funnel';
 import { ensureAnonymousSession } from '@/lib/leads/ensure-anonymous-session';
 import { useAgentStream } from '@/lib/agent/useAgentStream';
 import { createSession, getSession, warmupSegmentation } from '@/lib/sessions/api';
+import type { WorkAddressChoice } from '@/lib/sessions/work-floorplans';
 import { USAGE_GUIDE_URLS } from '@/lib/site';
 
 import { MessageComposer } from './MessageComposer';
 import { MessageThread } from './MessageThread';
+import { PlanAddressLookup } from './PlanAddressLookup';
 import { PlanPanel } from './PlanPanel';
 
 const AGENT_ENABLED = process.env.NEXT_PUBLIC_AGENT_ENABLED === 'true';
+
+type FirstMessage = { text: string; choice?: WorkAddressChoice };
+type Entry = 'example' | 'typed' | 'address';
 
 const EXAMPLE_QUESTIONS = [
   '발코니를 확장하고 싶어요',
@@ -77,7 +82,7 @@ function Conversation({
   onConsumePending
 }: {
   sessionId: string;
-  pendingFirstMessage?: string | null;
+  pendingFirstMessage?: FirstMessage | null;
   onConsumePending?: () => void;
 }) {
   const { messages, streamingText, activity, plan, status, error, send, historyState } =
@@ -148,7 +153,8 @@ function Conversation({
     if (!pendingFirstMessage) return;
     const msg = pendingFirstMessage;
     const timer = window.setTimeout(() => {
-      void send(msg);
+      if (msg.choice) void send(msg.text, undefined, msg.choice);
+      else void send(msg.text);
       onConsumePending?.();
     }, 0);
     return () => window.clearTimeout(timer);
@@ -341,10 +347,13 @@ function Compose({
   starting,
   startError
 }: {
-  onFirstSend: (text: string, entry: 'example' | 'typed') => void | Promise<void>;
+  onFirstSend: (text: string, entry: Entry, choice?: WorkAddressChoice) => void | Promise<void>;
   starting: boolean;
   startError: string | null;
 }) {
+  // 검색 중에는 키워드만 주소 서비스로 보낸다. 선택하기 전에는 대화를 만들지 않는다.
+  const [mode, setMode] = useState<'initial' | 'address' | 'back'>('initial');
+  const searching = mode === 'address';
   return (
     <Box className="chat-shell">
       <Box className="chat-compose">
@@ -376,24 +385,41 @@ function Compose({
               ta="center"
               style={{ wordBreak: 'keep-all' }}
             >
-              어떤 공사를 생각하고 계세요?
+              {searching ? '어느 아파트인가요?' : '어떤 공사를 생각하고 계세요?'}
             </Text>
             <Text c="dimmed" ta="center" style={{ wordBreak: 'keep-all' }}>
-              주소와 도면을 확인한 뒤 공사 가능성을 살펴봐요.
-              <br />
-              도면이 없어도 질문부터 시작할 수 있어요.
+              {searching ? (
+                <>동·호수는 입력하지 않아도 돼요.<br />주소를 고르면 새 대화에서 평면도를 찾아봐요.</>
+              ) : (
+                <>주소와 도면을 확인한 뒤 공사 가능성을 살펴봐요.<br />도면이 없어도 질문부터 시작할 수 있어요.</>
+              )}
             </Text>
           </Stack>
 
           <Box style={{ width: '100%' }}>
-            <MessageComposer
-              onSend={(text) => onFirstSend(text, 'typed')}
-              onExample={(text) => onFirstSend(text, 'example')}
-              busy={starting}
-              variant="compose"
-              placeholder="예) 거실 벽을 허물고 싶어요"
-              examples={EXAMPLE_QUESTIONS}
-            />
+            {searching ? (
+              <Stack gap="sm">
+                <PlanAddressLookup
+                  disabled={starting}
+                  onPick={(text, choice) => onFirstSend(text, 'address', choice)}
+                  firstScreen
+                />
+                <Button variant="subtle" mih={44} disabled={starting} onClick={() => setMode('back')}>
+                  질문으로 돌아가기
+                </Button>
+              </Stack>
+            ) : (
+              <MessageComposer
+                onSend={(text) => onFirstSend(text, 'typed')}
+                onExample={(text) => onFirstSend(text, 'example')}
+                onFindAddress={() => setMode('address')}
+                focusOnMount={mode === 'back'}
+                busy={starting}
+                variant="compose"
+                placeholder="예) 거실 벽을 허물고 싶어요"
+                examples={EXAMPLE_QUESTIONS}
+              />
+            )}
             {startError ? (
               <Alert color="danger" icon={<IconAlertTriangle aria-hidden />} mt="sm">
                 {startError}
@@ -413,7 +439,7 @@ function Compose({
 
 export function SessionChat({ sessionId }: { sessionId?: string }) {
   const [activeId, setActiveId] = useState<string | null>(sessionId ?? null);
-  const [pendingFirstMessage, setPendingFirstMessage] = useState<string | null>(null);
+  const [pendingFirstMessage, setPendingFirstMessage] = useState<FirstMessage | null>(null);
   const [starting, setStarting] = useState(false);
   const startingRef = useRef(false);
   const [startError, setStartError] = useState<string | null>(null);
@@ -441,13 +467,13 @@ export function SessionChat({ sessionId }: { sessionId?: string }) {
 
   // 첫 전송: 익명 세션 보장 → 세션 생성 → URL 교체(리마운트 없음) → 대화 전환.
   const handleFirstSend = useCallback(
-    async (text: string, entry: 'example' | 'typed' = 'typed') => {
+    async (text: string, entry: Entry = 'typed', choice?: WorkAddressChoice) => {
       if (startingRef.current) return;
       startingRef.current = true;
       setStarting(true);
       setStartError(null);
       try {
-        // 퍼널: 사전검토 세션 시작(예시칩/직접입력). createSession 직전에 발화.
+        // 퍼널: 사전검토 세션 시작(예시칩/직접입력/주소 선택). createSession 직전에 발화.
         trackPrecheckSessionStart(entry);
         await ensureAnonymousSession();
         const session = await createSession();
@@ -455,7 +481,7 @@ export function SessionChat({ sessionId }: { sessionId?: string }) {
         if (typeof window !== 'undefined') {
           window.history.replaceState(null, '', `/sessions/${session.id}`);
         }
-        setPendingFirstMessage(text);
+        setPendingFirstMessage({ text, choice });
         setActiveId(session.id);
       } catch {
         setStartError('일시적으로 대화를 시작하지 못했어요. 잠시 후 다시 보내 주세요.');
