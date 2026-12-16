@@ -33,10 +33,20 @@ export type ThreadCard = {
   consultation?: { id: string; duplicate: boolean };
 };
 
+/** 첨부 전 단독 검색 요청만 묶는다. 다른 카드와 재첨부 요청은 별도 단계다. */
+function planRevision(turn: ThreadCard[]): string | null {
+  if (turn.length !== 1) return null;
+  const spec = toSpec(turn[0]?.component);
+  const root = spec?.elements[spec.root];
+  const revision = root?.props?.work_address_revision;
+  return root?.type === 'FloorplanRequest' && root.props?.prior_asset_id === null &&
+    typeof revision === 'string' && revision.length > 0 ? revision : null;
+}
+
 /** 첫 신청서를 유지해 작성 중인 입력과 성공 안내를 보존한다. 주소는 DOM에 쓰지 않는다. */
 export function presentThreadCards(messages: ChatMessage[], prefix: string): ThreadCard[][] {
   const forms = new Map<string, string>();
-  return messages.map((message) => {
+  const rows = messages.map((message) => {
     if (message.role === 'user') return [];
     const visible = presentTurnDynamics(message.dynamics ?? (message.dynamic ? [message.dynamic] : []));
     const inTurn = new Set<string>();
@@ -63,6 +73,23 @@ export function presentThreadCards(messages: ChatMessage[], prefix: string): Thr
     }
     return cards;
   });
+
+  // 같은 검색을 다시 제안해도 첫 검색창의 단지명·후보와 첨부 대기 파일을 유지한다.
+  // 주소가 바뀐 경우에는 이전 폼을 닫는다. 기록 자체와 답변 본문은 보존한다.
+  let pending: { index: number; revision: string } | undefined;
+  for (const [index, turn] of rows.entries()) {
+    if (!turn.length) continue;
+    const revision = planRevision(turn);
+    if (revision === null) {
+      pending = undefined;
+    } else if (pending?.revision === revision) {
+      rows[index] = [];
+    } else {
+      if (pending) rows[pending.index] = [];
+      pending = { index, revision };
+    }
+  }
+  return rows;
 }
 
 /** 중간에 글로만 질문했다면 마지막 도면 요청으로 이어 갈 수 있다. 이후 다른 카드는 우선한다. */
@@ -70,15 +97,7 @@ export function latestPlanRequest(cards: ThreadCard[][]): number {
   for (let index = cards.length - 1; index >= 0; index--) {
     const turn = cards[index];
     if (!turn?.length) continue;
-    if (turn.length !== 1) return -1;
-    const spec = toSpec(turn[0]?.component);
-    const root = spec?.elements[spec.root];
-    const revision = root?.props?.work_address_revision;
-    if (
-      root?.type === 'FloorplanRequest' && root.props?.prior_asset_id === null &&
-      typeof revision === 'string' && revision.length > 0
-    ) return index;
-    return -1;
+    return planRevision(turn) === null ? -1 : index;
   }
   return -1;
 }
