@@ -75,7 +75,25 @@ def build_tools(
     @tool
     async def search_address(keyword: str) -> dict[str, Any]:
         """도로명주소 API로 주소 후보를 검색한다. 사용자가 정확한 주소를 모를 때 사용."""
-        return await search_address_impl(keyword=keyword)
+        result = await search_address_impl(keyword=keyword)
+        # 검색 결과가 없어도 고객은 주소를 고치거나 곧바로 파일을 올릴 수 있다.
+        if (
+            work_enabled
+            and not result.get("items")
+            and not run_context.handoff_requested
+            and not run_context.floorplan_requests
+        ):
+            run_context.address_unresolved = True
+            card = await emit_floorplan_request_impl(
+                run_context=run_context,
+                run_id=run_id,
+                session_id=session_id,
+                work_enabled=True,
+                only_if_unattached=True,
+            )
+            if card.get("floorplan_card"):
+                result.update(floorplan_card=True, await_attachment=True)
+        return result
 
     @tool
     async def confirm_address(
@@ -103,13 +121,14 @@ def build_tools(
             exclusive_area_m2=exclusive_area_m2,
         )
         if work_enabled and result["ok"]:
+            run_context.address_unresolved = False
             # 카드 요청을 모델의 추가 도구 호출에 의존하지 않는다.
             card = await emit_floorplan_request_impl(
                 run_context=run_context,
                 run_id=run_id,
                 session_id=session_id,
                 work_enabled=True,
-                after_address_confirmation=True,
+                only_if_unattached=True,
             )
             if card.get("floorplan_card"):
                 result.update(floorplan_card=True, await_attachment=True)
