@@ -12,19 +12,25 @@
 import { Alert, Box, Button, Group, Loader, Stack, Text } from '@mantine/core';
 import { IconAlertTriangle, IconCheck } from '@tabler/icons-react';
 import Image from 'next/image';
-import { useId } from 'react';
+import { useId, useState } from 'react';
 
 import {
   A2uiSurface,
   type ChatActivityStep,
   type ChatMessage
 } from '@/components/a2ui';
-import { presentThreadCards, type ThreadCard } from '@/components/a2ui/presentation';
+import { latestPlanRequest, presentThreadCards, type ThreadCard } from '@/components/a2ui/presentation';
 import { maskStreamingJson } from '@/lib/agent/streaming-text';
 import type { ToolActivityStep } from '@/lib/agent/useAgentStream';
 
 import { ChatMarkdown } from './ChatMarkdown';
-import { CurrentAssistantTurn } from './chat-actions';
+import { CurrentAssistantTurn, useChatActions } from './chat-actions';
+
+function focusCard(id: string) {
+  const target = document.getElementById(id);
+  target?.focus({ preventScroll: true });
+  target?.scrollIntoView?.({ block: 'start' });
+}
 
 function Avatar() {
   return (
@@ -94,15 +100,25 @@ function AssistantTurn({
   activity,
   content,
   cards = [],
+  current = false,
+  planAnchor,
+  resumed = false,
   typing,
   bubbleKey
 }: {
   activity?: ChatActivityStep[];
   content?: string;
   cards?: ThreadCard[];
+  current?: boolean;
+  planAnchor?: string;
+  resumed?: boolean;
   typing?: boolean;
   bubbleKey: string;
 }) {
+  // 방금 화면에 띄운 검색은 글로만 질문하는 동안 그대로 둔다. 과거 이력으로
+  // 처음 마운트한 카드는 사용자가 이어가기를 누르기 전까지 자동으로 조회하지 않는다.
+  const [openedHere] = useState(current);
+  const allowLookup = current || (Boolean(planAnchor) && (openedHere || resumed));
   const hasActivity = activity != null && activity.length > 0;
   const hasContent = content != null && content.length > 0;
   const hasDynamics = cards.length > 0;
@@ -116,32 +132,30 @@ function AssistantTurn({
         {/* A2UI 카드(오버레이 등)는 본문 유무와 무관하게 렌더한다 — UI-only 메시지(빈 본문 +
             카드)가 새로고침 시 사라지던 문제 해소(#ui-only-render). */}
         {hasDynamics ? (
-          <Stack gap="xs" mt={2}>
-            {cards.map(({ component, consultation }, index) => {
-              const key = `${bubbleKey}-dyn-${index}`;
-              if (!consultation) return <A2uiSurface key={key} component={component} />;
-              const { id, duplicate } = consultation;
-              return duplicate ? (
-                <Button
-                  key={key}
-                  variant="light"
-                  mih={44}
-                  aria-controls={id}
-                  onClick={() => {
-                    const target = document.getElementById(id);
-                    target?.focus({ preventScroll: true });
-                    target?.scrollIntoView?.({ block: 'start' });
-                  }}
-                >
-                  기존 상담 신청서 보기
-                </Button>
-              ) : (
-                <div key={key} id={id} tabIndex={-1}>
-                  <A2uiSurface component={component} />
-                </div>
-              );
-            })}
-          </Stack>
+          <CurrentAssistantTurn.Provider value={allowLookup}>
+            <Stack gap="xs" mt={2} id={planAnchor} tabIndex={planAnchor ? -1 : undefined}>
+              {cards.map(({ component, consultation }, index) => {
+                const key = `${bubbleKey}-dyn-${index}`;
+                if (!consultation) return <A2uiSurface key={key} component={component} />;
+                const { id, duplicate } = consultation;
+                return duplicate ? (
+                  <Button
+                    key={key}
+                    variant="light"
+                    mih={44}
+                    aria-controls={id}
+                    onClick={() => focusCard(id)}
+                  >
+                    기존 상담 신청서 보기
+                  </Button>
+                ) : (
+                  <div key={key} id={id} tabIndex={-1}>
+                    <A2uiSurface component={component} />
+                  </div>
+                );
+              })}
+            </Stack>
+          </CurrentAssistantTurn.Provider>
         ) : null}
         {!hasContent && !hasDynamics && typing ? <TypingDots /> : null}
       </Stack>
@@ -186,7 +200,15 @@ export function MessageThread({ messages, streamingText, activity, streaming, er
   // 스트리밍 프리뷰는 JSON 덤프(내부 LLM 누수/모델 오동작)를 가린 표시용 텍스트를 쓴다 —
   // 카드는 완료 message 의 ui_components 채널로만 렌더한다(#raw-json-mask).
   const displayText = maskStreamingJson(streamingText);
-  const cards = presentThreadCards(messages, useId());
+  const prefix = useId();
+  const cards = presentThreadCards(messages, prefix);
+  const actions = useChatActions();
+  const [resumedId, setResumedId] = useState<string>();
+  const planIndex = actions?.selectedFloorplanAssetId === null && !actions.simulateUploads
+    ? latestPlanRequest(cards)
+    : -1;
+  const plan = messages[planIndex];
+  const anchor = prefix + '-plan';
   // 진행 중(스트리밍) 턴을 보여 줄지: 임시 활동이 있거나 스트리밍 텍스트가 있거나,
   // 아직 둘 다 없지만 응답 대기 중일 때. 메시지가 커밋되면 활동은 메시지로 귀속되고
   // 임시 활동/스트리밍 텍스트가 비워져 이 블록은 사라진다(아바타 중복 방지).
@@ -199,19 +221,33 @@ export function MessageThread({ messages, streamingText, activity, streaming, er
         message.role === 'user' ? (
           <UserBubble key={message.id} message={message} />
         ) : (
-          <CurrentAssistantTurn.Provider
+          <AssistantTurn
             key={message.id}
-            value={index === messages.length - 1 && message.role === 'assistant'}
-          >
-            <AssistantTurn
-              bubbleKey={message.id}
-              activity={message.activity}
-              content={message.content}
-              cards={cards[index]}
-            />
-          </CurrentAssistantTurn.Provider>
+            bubbleKey={message.id}
+            current={index === messages.length - 1 && message.role === 'assistant'}
+            planAnchor={index === planIndex ? anchor : undefined}
+            resumed={resumedId === message.id}
+            activity={message.activity}
+            content={message.content}
+            cards={cards[index]}
+          />
         )
       )}
+
+      {plan?.role === 'assistant' && planIndex < messages.length - 1 &&
+        messages.at(-1)?.role === 'assistant' && !showInProgress && !streaming && !error ? (
+        <Button
+          variant="light"
+          mih={44}
+          aria-controls={anchor}
+          onClick={() => {
+            setResumedId(plan.id);
+            focusCard(anchor);
+          }}
+        >
+          평면도 찾기 이어가기
+        </Button>
+      ) : null}
 
       {showInProgress ? (
         <AssistantTurn
