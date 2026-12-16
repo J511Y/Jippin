@@ -8,7 +8,7 @@
 
 - **기본 방향: Urban Teal (`#147A73`)** — 신뢰감 + 생활 친화 + 상담 전환을 동시에 만족하는 청록계.
 - **전문 보조 축: Blueprint Navy (`#153B5C`)** — 리포트·도면 분석·관리자·전문 영역의 강조 색.
-- **CTA(전환) 색: Coral (`#F26B4F`)** — 상담·견적·다운로드 등 전환 액션에만 제한적으로 사용. 작은 흰 글자 버튼 조합 시 대비 재검토 필수.
+- **CTA(전환) 색**은 코랄 계열로 제한한다. 작은 흰 글자가 올라가는 전환 버튼에는 `coral.8`을 쓴다.
 - **상태 색은 브랜드와 분리** — 가능/불가/보류/정보는 별도의 `status.*` 토큰을 사용한다.
 - 모든 색은 [`DESIGN.md §2.4`](DESIGN.md) 에 따라 **색 + 라벨 + 아이콘** 세 가지로 동시에 의미를 전달한다.
 
@@ -27,8 +27,8 @@
 | `brand.surface` | `#F7FBFA` | 페이지/카드 표면 색 | 배경, 카드, 모달 면 |
 | `brand.surfaceAlt` | `#FFFFFF` | 대비가 필요한 카드·시트 표면 | 카드 강조, 시트, 입력 필드 배경 |
 | `brand.border` | `#D9E3E1` | 일반 경계선·구분선 | 카드 테두리, 구분선, 입력 필드 외곽 |
-| `brand.cta` | `#F26B4F` | 전환 액션(상담·견적·다운로드) 전용 강조 | 상담 신청 버튼, 견적 요청 CTA |
-| `brand.ctaFg` | `#FFFFFF` | `brand.cta` 위 텍스트 | CTA 버튼의 라벨 텍스트 (운영자 결정으로 흰 라벨 — `§6.1` 대비 예외 참조) |
+| `brand.cta` | `#F26B4F` | 전환 액션 전용 기준색 | 코랄 램프의 6단계 |
+| `brand.ctaFg` | `#FFFFFF` | 전환 버튼의 라벨 | `coral.8` 배경, 호버 시 `coral.9` |
 | `brand.professional` | `#153B5C` | Blueprint Navy 보조 축 — 리포트·도면·관리자·전문 영역 | 리포트 헤더, 도면 분석 UI 의 강조, 관리자 메뉴 활성 |
 | `brand.professionalFg` | `#FFFFFF` | `brand.professional` 위 텍스트 | 리포트 헤더 텍스트 |
 | `brand.canvas` | `#FFFFFF` | **페이지 캔버스**(body 배경) — 흰 바탕 + 제도 격자 | `--mantine-color-body`, `globals.css` body 격자 배경 |
@@ -39,7 +39,7 @@
 >
 > **코랄 렌더 정정(2026-07)**: coral 팔레트의 `primaryShade`(6) 칸이 `#D85338` 이어서 `color="coral"` filled 가 정본 `brand.cta` 와 다른 색으로 렌더되던 것을 교정했다(6번 칸 = `#F26B4F`). 전환 CTA 는 `CtaButton` 컴포넌트만 쓴다.
 >
-> **CTA 라벨 색 결정(2026-07, 운영자)**: `brand.ctaFg` 를 흰색(`#FFFFFF`)으로 확정했다. 코랄 위 어두운 라벨(`#1A0F0B`)이 채도 높은 배경에 묻혀 가독성이 떨어진다는 운영자 판단. 흰 on `coral6` 대비는 **3.0:1 로 WCAG AA(4.5:1) 미달**임을 인지한 예외 결정이다(`§6.1`). 대비까지 만족시키려면 코랄 배경을 `coral8`(#B8422B) 수준으로 낮춰야 하는데 이는 브랜드 코랄 톤 변경이라 별도 결정 사항. 구현은 테마의 `autoContrast` 를 끄고 Mantine 기본(흰 라벨)을 따른다.
+> **전환 버튼 대비 개선(2026-12)**. 기존 흰색 라벨은 유지한다. 일반 크기 글씨와 `coral.6`의 대비는 3.0:1이어서 채운 전환 버튼(`CtaButton`) 배경은 같은 램프의 `coral.8`을 쓴다. 호버도 `coral.9`로 더 진하게 한다. 상태색·기본 팔레트·전환 버튼 사용 횟수는 그대로다.
 
 > 토큰 명명 규칙: `brand.<역할>` 은 의미(역할)를 가리키고, `brand.<역할>Fg` 는 해당 면 위의 텍스트 색을 가리킨다. HEX 가 아니라 토큰 이름으로 참조한다.
 
@@ -176,6 +176,7 @@
 | `brand.copy #48606A` on `brand.surface #F7FBFA` | ~6.5:1 | 부가 텍스트 |
 | `content.onPrimary #FFFFFF` on `brand.primary #147A73` | ~4.6:1 | 1차 버튼 |
 | `content.onProfessional #FFFFFF` on `brand.professional #153B5C` | ~10:1 | 리포트 헤더 |
+| `brand.ctaFg #FFFFFF` on `coral.8 #B8422B` | 5.45:1 | 전환 버튼 라벨 |
 | `status.successFg #FFFFFF` on `status.success #1B7F46` | ~5.0:1 | 가능 칩 |
 | `status.dangerFg #FFFFFF` on `status.danger #C0392B` | ~5.5:1 | 불가 칩 |
 | `status.warningFg #FFFFFF` on `status.warning #995D00` | ~5.3:1 | 보류 칩 |
@@ -274,7 +275,7 @@ colors: {
 - **메인: Urban Teal** — 청록은 신뢰(파랑) 과 생활 친화(녹) 의 교집합. 행정·법령을 다루지만 사용자가 비전문가라는 집핀의 양면성을 한 축에서 응답한다.
 - **전문 보조 축: Blueprint Navy** — 리포트·도면·관리자 등 "전문 영역" 에서는 짙은 네이비가 권위와 차분함을 강화한다. 단, 메인 화면에 적용하면 사용자가 위축된다 → 보조 축으로만.
 - **온보딩·문체 친화 축: Home Sage 톤 차용** — 색 메인으로 채택하지 않는다. Sage 의 친화 톤은 컬러 대신 **문체·온보딩 안내·생활어 사용** 으로 흡수한다 ([`BRAND.md`](BRAND.md), [`TYPOGRAPHY.md`](TYPOGRAPHY.md)).
-- **CTA: Coral (`#F26B4F`)** — 청록 메인과 보색 가까운 따뜻한 코랄. 상담·견적 전환에 한 화면 1회 사용.
+- **CTA**는 상담·견적 전환에 한 화면 1회 사용한다. 흰 라벨 배경은 `coral.8`을 따른다.
 - **상태 색은 브랜드와 분리** — 가능/불가/보류는 기능 색상이며 브랜드 정체성과 무관하게 사용자가 즉시 판정을 식별할 수 있어야 한다.
 
 ### 8.3 채택하지 않은 선택지

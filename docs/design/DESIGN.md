@@ -126,7 +126,7 @@
 
 | 위계 | 사양 | 규칙 |
 |---|---|---|
-| 전환 CTA | `CtaButton`(coral filled, 어두운 라벨) | 상담·견적·다운로드 등 **전환에만**, 한 화면 1회 (`COLOR_SYSTEM.md §2.1`) |
+| 전환 CTA | `CtaButton`(coral.8 filled, 흰 라벨) | 상담·견적·다운로드 등 **전환에만**, 한 화면 1회 (`COLOR_SYSTEM.md §2.1`) |
 | 1차 액션 | `Button color="jippin" variant="filled" size="md"` | 제품 기능 진입(사전검토 시작, 폼 제출 등) |
 | 2차 액션 | `variant="light"` 또는 `outline` | 보조 진행(다시 검색, 취소 아닌 대안) |
 | 3차 | `variant="subtle"` | 최소 강조. 파괴적 액션만 `color="danger"` |
