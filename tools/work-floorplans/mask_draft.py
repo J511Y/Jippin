@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -54,18 +55,31 @@ def numeric(text):
     )
 
 
-def detect(img, reader, *, angles=(0, 90, 270), all_text=False, on_box=None):
+def detect(
+    img, reader, *, angles=(0, 90, 270), all_text=False, on_box=None, parallel=False
+):
     """Return only image-space rectangles, never text. Coords use half-open ends."""
     w, h = img.size
     boxes = set()
-    for angle in angles:
+
+    def scan(angle):
         frame = img if angle == 0 else img.rotate(angle, expand=True)
-        for word in reader(frame):
+        return angle, frame.size, list(reader(frame))
+
+    if parallel:
+        # Same one-shot reader and angle order. Do not share an OCR session
+        # between rotations or keep the rotated image in the result.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            scans = list(pool.map(scan, angles))
+    else:
+        scans = map(scan, angles)
+    for angle, (width, height), words in scans:
+        for word in words:
             if not word["text"].strip() or not (all_text or numeric(word["text"])):
                 continue
             left, t, r, b = word["box"]
             if not all(type(v) is int for v in (left, t, r, b)) or not (
-                0 <= left < r <= frame.width and 0 <= t < b <= frame.height
+                0 <= left < r <= width and 0 <= t < b <= height
             ):
                 raise ValueError("invalid OCR bounds")
             if angle == 90:
