@@ -139,6 +139,77 @@ def test_mount_paths_use_stdin_only_and_reject_traversal(monkeypatch):
         mounted.mounted_bytes(name)
 
 
+def _mounted_reader(listings, opens):
+    # Exercise the actual isolated reader without depending on Docker or the
+    # filesystem's Unicode normalization behavior on this test machine.
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import mounted
+
+    namespace = {}
+    exec(mounted.READ.split("def read(parts):", 1)[0], namespace)
+    fs = SimpleNamespace(
+        O_NOFOLLOW=8, open=Mock(side_effect=opens), listdir=Mock(side_effect=listings)
+    )
+    namespace["os"] = fs
+    return namespace["exact"], fs
+
+
+def test_mount_retry_keeps_exact_spelling_and_no_follow():
+    import unicodedata
+    from unittest.mock import call
+
+    name = "준공 자료"
+    listed = unicodedata.normalize("NFD", name)
+    read, fs = _mounted_reader(
+        [[listed, "other"], [listed]],
+        [FileNotFoundError(), FileNotFoundError(), 77],
+    )
+    assert read(51, name, 2) == 77
+    assert fs.open.call_args_list == [
+        call(name, 10, dir_fd=51),
+        call(listed, 10, dir_fd=51),
+        call(listed, 10, dir_fd=51),
+    ]
+    assert fs.listdir.call_args_list == [call(51), call(51)]
+
+
+@pytest.mark.parametrize(
+    "change", ["gone", "ambiguous", "moved", "case", "still_absent"]
+)
+def test_mount_never_follows_uncertain_matches(change):
+    import unicodedata
+
+    name = "A준공도면.jpg"
+    listed = unicodedata.normalize("NFD", name)
+    first = [listed]
+    second = [listed]
+    if change == "gone":
+        second = []
+    if change == "ambiguous":
+        second = [listed, name]
+    if change == "moved":
+        second = [name]
+    if change == "case":
+        first = [listed.lower()]
+    read, fs = _mounted_reader([first, second], [FileNotFoundError() for _ in range(3)])
+    with pytest.raises(FileNotFoundError):
+        read(21, name, 1)
+    assert fs.open.call_count == {"case": 1, "still_absent": 3}.get(change, 2)
+
+
+def test_mount_does_not_retry_denied_or_same_spelling():
+    for listings, failure in (
+        ([["도면"]], FileNotFoundError()),
+        ([["도면"]], PermissionError()),
+    ):
+        read, fs = _mounted_reader(listings, [FileNotFoundError(), failure])
+        with pytest.raises(type(failure)):
+            read(10, "도면", 2)
+        assert fs.listdir.call_count == 1 and fs.open.call_count == 2
+
+
 def test_connector_health_is_aggregate_only(monkeypatch, tmp_path):
     import connector
 
