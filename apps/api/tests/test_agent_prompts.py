@@ -40,6 +40,16 @@ def test_work_lookup_is_card_only() -> None:
     assert "검색을 약속하거나" in system_prompt(work_enabled=False)
 
 
+def test_no_plan_and_privacy_followup_guidance_is_scoped() -> None:
+    enabled = system_prompt(work_enabled=True)
+    disabled = system_prompt(work_enabled=False)
+    assert "다시 업로드로 돌려보내지" in enabled
+    assert "첫 구조 비교에는 필요 없다고" in enabled
+    assert "이 질문만으로 도구를 다시 호출하지" in enabled
+    assert "평면도 찾기와 첫 구조 비교" not in disabled
+    assert "확인 전 철거를 권하지" in disabled
+
+
 def test_build_tools_does_not_register_internal_floorplan_lookup() -> None:
     # 실제 langchain 래핑 결과에서도 빠져 있어야 한다(TOOL_KINDS 와 등록 목록의 정합).
     pytest.importorskip("langchain_core")
