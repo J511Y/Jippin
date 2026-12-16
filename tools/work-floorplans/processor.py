@@ -7,7 +7,7 @@ import time
 from collections import Counter
 from uuid import UUID
 
-from layout import VERSION, geometry, render
+from layout import QUALITY_VERSION, VERSION, geometry, render
 from local_walls import infer
 from work import digest, source
 
@@ -54,7 +54,7 @@ _HOLD_GROUPS = {
 
 
 class LayoutHeld(ValueError):
-    """The current model rejected these bytes. Retry on file or model change."""
+    """The current model rejected these bytes. Retry on file, model or quality policy change."""
 
     def __init__(self, group=None):
         self.group = group if group in _HOLD_GROUPS.values() else "other"
@@ -80,7 +80,10 @@ def make_layout(row, folder, handler):
     cached = read(target)
     changed = cached.get("version") != VERSION or cached.get("source_sha256") != key
     if not changed and cached.get("held"):
-        raise LayoutHeld(cached.get("group"))
+        if cached.get("quality_version") == QUALITY_VERSION:
+            raise LayoutHeld(cached.get("group"))
+        # Earlier holds contain no geometry. Re-evaluate just once per hash.
+        changed = True
     model = handler() if changed else None
     try:
         if changed:
@@ -97,6 +100,7 @@ def make_layout(row, folder, handler):
                 "version": VERSION,
                 "source_sha256": key,
                 "held": True,
+                "quality_version": QUALITY_VERSION,
                 "group": held.group,
             },
         )
@@ -138,7 +142,12 @@ def cycle(
     delayed = {
         k: v
         for k, v in read(errors).items()
-        if k in active and v["version"] == version(active[k])
+        if k in active
+        and v["version"] == version(active[k])
+        and (
+            v.get("reason") != "LayoutHeld"
+            or v.get("quality_version") == QUALITY_VERSION
+        )
     }
     counts = {"processed": 0, "held": 0}
     jobs = []
@@ -186,6 +195,7 @@ def cycle(
                 "until": now() + (86400 if isinstance(exc, ValueError) else 1800),
                 "version": version(row),
                 "reason": type(exc).__name__,
+                "quality_version": QUALITY_VERSION,
                 "group": exc.group if isinstance(exc, LayoutHeld) else "retry",
             }
             counts["held"] += 1

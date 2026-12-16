@@ -290,3 +290,117 @@ def test_progress_never_exposes_source_or_raw_errors():
         }
     )
     assert counts == {"deferred": 3, "deferred_groups": {"other": 2, "retry": 1}}
+
+
+def merged_tile(x=110):
+    raw = result()
+    raw["predictions"][0]["score"] = 0.97
+    raw["predictions"].append(
+        {
+            "class_name": "wall_other",
+            "bbox": [x, 104, 4, 4],
+            "polygon": [x, 104, x + 3, 104, x + 3, 107, x, 107],
+            "score": 0.65,
+            "touches_tile_border": True,
+        }
+    )
+    return raw
+
+
+def test_redundant_seam_keeps_original_uncertainty_and_identical_pixels():
+    raw = merged_tile()
+    accepted = layout.geometry(raw)
+    assert len(accepted["predictions"]) == len(raw["predictions"])
+    other = accepted["predictions"][-1]
+    assert other["requires_hitl"] and other["class_name"] == "wall_other"
+    assert other["score"] == 0.65
+    assert (
+        layout.render(accepted).tobytes()
+        == layout.render(layout.geometry(result())).tobytes()
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "one_pixel",
+        "window",
+        "weak",
+        "classified",
+        "larger",
+        "second",
+        "interior",
+        "strong",
+        "few_walls",
+        "bad_polygon",
+    ],
+)
+def test_redundant_seam_cannot_hide_evidence_or_add_ink(case):
+    raw = merged_tile(218 if case == "one_pixel" else 110)
+    rows = raw["predictions"]
+    seam = rows[-1]
+    if case == "window":
+        rows.append({**rows[0], "class_name": "window"})
+    if case == "weak":
+        rows[0]["score"] = 0.94
+    if case == "classified":
+        seam["class_name"] = "wall_nonbearing"
+    if case == "larger":
+        seam["bbox"][2] = 5
+    if case == "second":
+        rows.append(dict(seam))
+    if case == "interior":
+        seam["touches_tile_border"] = False
+    if case == "strong":
+        seam["score"] = 0.80
+    if case == "few_walls":
+        del rows[1]
+    if case == "bad_polygon":
+        seam["polygon"][0] -= 1
+    with pytest.raises(ValueError):
+        layout.geometry(raw)
+
+
+def test_reconsider_previous_policy_hold_once_per_hash(tmp_path, monkeypatch):
+    key = work.digest(b"same")
+    rows = [
+        {
+            "case_id": uuid4(),
+            "file_id": uuid4(),
+            "local_path": "private",
+            "size_bytes": 4,
+            "filesystem_modified_at": 1,
+        }
+        for _ in range(2)
+    ]
+    processor.atomic(
+        tmp_path / (key + ".json"),
+        {
+            "version": layout.VERSION,
+            "source_sha256": key,
+            "held": True,
+        },
+    )
+    processor.atomic(
+        tmp_path / "deferred.json",
+        {
+            str(r["file_id"]): {
+                "reason": "LayoutHeld",
+                "version": processor.version(r),
+                "until": 9999999999,
+            }
+            for r in rows
+        },
+    )
+    calls = []
+
+    def inference(model, data):
+        calls.append(data)
+        return {"source_sha256": key, "result": merged_tile()}
+
+    monkeypatch.setattr(processor, "source", lambda r: ("before", b"same"))
+    monkeypatch.setattr(processor, "infer", inference)
+    stats = processor.cycle(rows, tmp_path, lambda: None, bulk=True, limit=2)
+    assert stats["deferred"] == 0 and stats["available"] == 2 and stats["unique"] == 1
+    assert calls == [b"same"]
+    assert layout.load_layout(tmp_path, b"same") is not None

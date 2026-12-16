@@ -5,12 +5,13 @@ import math
 from collections import Counter
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 from plan_bounds import crop_box
 from work import digest
 
 VERSION = "confirmed573v4-layout1"
+QUALITY_VERSION = 2
 COLORS = {
     "wall_reinforced_concrete": "#25364a",
     "wall_nonbearing": "#25364a",
@@ -19,6 +20,31 @@ COLORS = {
     "door": "#8a9baa",
     "window": "#638ab2",
 }
+
+
+def _covered_tile_fragment(size, regions, fragment):
+    """A seam may double-detect pixels already painted by a strong wall.
+
+    Keep the uncertain region in the analysis. Never count it as evidence
+    or allow it to add a pixel, hide an opening, or extend the image.
+    """
+    mask = Image.new("L", size)
+    pen = ImageDraw.Draw(mask)
+    for row in regions:
+        if (
+            row["class_name"] in {"wall_reinforced_concrete", "wall_nonbearing"}
+            and row["score"] >= 0.95
+        ):
+            pen.polygon(row["polygon"], fill=255)
+    for row in regions:
+        if row["class_name"] in {"door", "window"}:
+            pen.polygon(row["polygon"], fill=0)
+    seam = Image.new("L", size)
+    ImageDraw.Draw(seam).polygon(fragment["polygon"], fill=255)
+    return (
+        0 < seam.histogram()[255] <= 16
+        and ImageChops.subtract(seam, mask).getbbox() is None
+    )
 
 
 def geometry(result):
@@ -33,6 +59,7 @@ def geometry(result):
         raise ValueError("unusual bounds")
     counts = Counter()
     regions = []
+    fragment = None
     for item in result["predictions"]:
         cls = item["class_name"]
         if cls not in COLORS:
@@ -42,7 +69,7 @@ def geometry(result):
             raise ValueError("score")
         x, y, w, h = item["bbox"]
         poly = item["polygon"]
-        if not 6 <= len(poly) <= 8192 or max(w, h) < 12:
+        if not 6 <= len(poly) <= 8192:
             raise ValueError("invalid structure")
         region = {
             "class_name": cls,
@@ -54,7 +81,22 @@ def geometry(result):
         }
         if type(item.get("tile_index")) is int:
             region["tile_index"] = item["tile_index"]
-        counts["wall" if cls.startswith("wall_") else cls] += 1
+        if max(w, h) < 12:
+            if not (
+                fragment is None
+                and max(w, h) <= 4
+                and cls == "wall_other"
+                and score < 0.8
+                and region["touches_tile_border"]
+                and all(
+                    x <= px < x + w and y <= py < y + h
+                    for px, py in zip(poly[::2], poly[1::2], strict=True)
+                )
+            ):
+                raise ValueError("invalid structure")
+            fragment = region
+        else:
+            counts["wall" if cls.startswith("wall_") else cls] += 1
         regions.append(region)
     if (
         not 8 <= counts["wall"] <= 350
@@ -64,6 +106,10 @@ def geometry(result):
         or sum(p["score"] >= 0.8 for p in regions) < math.ceil(len(regions) * 0.5)
     ):
         raise ValueError("insufficient evidence")
+    if fragment is not None and not _covered_tile_fragment(
+        (width, height), regions, fragment
+    ):
+        raise ValueError("invalid structure")
     return {"image": {"width": width, "height": height}, "predictions": regions}
 
 
