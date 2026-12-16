@@ -857,7 +857,7 @@ async def emit_floorplan_request_impl(
     session_id: uuid.UUID | None = None,
     reason: str | None = None,
     work_enabled: bool = False,
-    after_address_confirmation: bool = False,
+    only_if_unattached: bool = False,
 ) -> dict[str, Any]:
     """다음 답변에 도면 선택·업로드 카드(FloorplanRequest)를 첨부한다.
 
@@ -876,7 +876,7 @@ async def emit_floorplan_request_impl(
     ok, asset_id = await _card_asset_stamp(
         run_context=run_context, session_id=session_id
     )
-    if after_address_confirmation and (not ok or asset_id is not None):
+    if only_if_unattached and (not ok or asset_id is not None):
         # 주소를 보완했다고 이미 첨부한 도면을 교체하라는 카드를 띄우지 않는다.
         return _ok(floorplan_card=False)
     props: dict[str, Any] = {}
@@ -887,7 +887,12 @@ async def emit_floorplan_request_impl(
         try:
             from ...services.work_floorplans import address_revision
 
-            address = await main_flow.get_session_address(session_id)
+            # 새로 입력한 주소를 찾지 못한 경우 이전 주소의 자료를 다시 노출하지 않는다.
+            address = (
+                None
+                if run_context.address_unresolved
+                else await main_flow.get_session_address(session_id)
+            )
             revision = address_revision(address) if address else "needs_address"
         except Exception:  # noqa: BLE001 - 조회 준비 실패 시 일반 업로드는 유지
             log.warning("work_floorplan_revision_unavailable", run_id=str(run_id))
@@ -1294,6 +1299,7 @@ class RunContext:
     def __init__(self) -> None:
         self.pending_ui_components: list[dict[str, Any]] = []
         self.pending_judgment_snapshot: dict[str, Any] | None = None
+        self.address_unresolved = False
         self.handoff_requested = False
         self.floorplan_requests: set[tuple[bool, str | None, str | None]] = set()
         # 분석을 시작한 시점의 세션 입력 지문 (selected_floorplan_asset_id, address_id).

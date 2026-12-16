@@ -21,7 +21,7 @@ const TOOL_DISPLAY: Record<string, ToolDisplay> = {
   search_address: {
     label: '주소 검색',
     active: '주소 후보를 찾고 있어요',
-    done: '주소 후보를 찾았어요'
+    done: '주소 검색을 마쳤어요'
   },
   confirm_address: {
     label: '주소 확인',
