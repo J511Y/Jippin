@@ -163,6 +163,7 @@ class SessionResponse(BaseModel):
     floorplan_needs_refresh: bool = False
     work_enabled: bool | None = None
     work_attached: bool = False
+    work_plan_size: tuple[int, int] | None = None
     work_detail_revision: str | None = None
     work_can_search: bool | None = None
     register_state: dict[str, Any] | None = None

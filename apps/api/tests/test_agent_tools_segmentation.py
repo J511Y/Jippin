@@ -12,6 +12,7 @@ import uuid
 from types import SimpleNamespace
 
 import httpx
+import pytest
 
 from src.agent.tools import segmentation as seg_module
 from src.agent.tools.segmentation import (
@@ -565,7 +566,7 @@ async def test_rejects_unsafe_or_disallowed_image_url() -> None:
 
 
 async def _session_with_asset(
-    monkeypatch, *, scan_status: str = "clean"
+    monkeypatch, *, scan_status: str = "clean", work: bool = False
 ) -> tuple[uuid.UUID, uuid.UUID]:
     fake = db_fake.install_main_flow_fake(monkeypatch)
     owner = uuid.uuid4()
@@ -577,8 +578,10 @@ async def _session_with_asset(
         owner_user_id=owner,
         payload={
             "bucket": "session-floorplans",
-            "object_key": f"{owner}/{session['id']}/x.png",
-            "content_type": "image/png",
+            "object_key": f"{owner}/{session['id']}/work/drawing.as-built.jpg"
+            if work
+            else f"{owner}/{session['id']}/x.png",
+            "content_type": "image/jpeg" if work else "image/png",
             "byte_size": 10,
         },
     )
@@ -807,10 +810,11 @@ async def test_session_floorplan_emits_overlay_and_persists_objects(
     assert {s["id"] for s in js["space_objects"]} == {"pred:3"}
 
 
-async def test_session_zero_regions_persists_empty_analysis(monkeypatch) -> None:
+@pytest.mark.parametrize("work", [True, False])
+async def test_session_zero_regions_persists_empty_analysis(monkeypatch, work) -> None:
     # #empty-analysis-persist: 검출 0 인 완료된 분석도 빈 산출로 영속한다 — 다음 턴
     # 세션 상태가 '분석 진행/대기'가 아니라 '분석 완료·후보 0(재업로드 예외)'을 준다.
-    session_id, owner = await _session_with_asset(monkeypatch)
+    session_id, owner = await _session_with_asset(monkeypatch, work=work)
 
     async def fake_sign(settings, *, bucket, object_path, **_: object) -> str:
         return f"https://signed.example/{object_path}"
@@ -829,6 +833,8 @@ async def test_session_zero_regions_persists_empty_analysis(monkeypatch) -> None
             client=client,
         )
     assert res["ok"] is True
+    assert ("전문가 확인" in res["summary"]) is work
+    assert not res.get("overlay_emitted")
     session = await main_flow.get_owned_session(
         session_id, owner_user_id=owner, owner_is_anonymous=False
     )
@@ -992,13 +998,14 @@ async def test_session_stale_before_advance_keeps_reopened_status(monkeypatch) -
     assert not any(e["to_status"] == "analyzing" for e in fake.session_status_events)
 
 
-async def test_session_space_only_regions_suppress_overlay(monkeypatch) -> None:
+@pytest.mark.parametrize("work", [True, False])
+async def test_session_space_only_regions_suppress_overlay(monkeypatch, work) -> None:
     # 공간만 잡히고 벽·창호가 0 인 도면(운영 943bde33 케이스) — 비인터랙티브 오버레이를
     # 내지 않고, 빈 분석 영속 + 도면 선택 단계 재개로 재업로드 흐름과 화면을 일치시킨다
     # (#no-overlay-for-empty-analysis 의 방출 쪽 짝).
     from src.agent.tools.domain import RunContext
 
-    session_id, owner = await _session_with_asset(monkeypatch)
+    session_id, owner = await _session_with_asset(monkeypatch, work=work)
     run = await main_flow.create_agent_run(
         session_id=session_id, owner_user_id=owner, model="openai:gpt-5.4-mini"
     )
@@ -1037,6 +1044,7 @@ async def test_session_space_only_regions_suppress_overlay(monkeypatch) -> None:
         )
     assert res["ok"] is True
     assert res["overlay_emitted"] is False
+    assert ("전문가 확인" in res["summary"]) is work
     ui, _snapshot = ctx.drain_ui()
     assert ui == []
     session = await main_flow.get_owned_session(
@@ -1842,11 +1850,26 @@ async def test_session_floorplan_remerges_after_vlm_unifies_fragment_classes(
     assert walls[0]["source_engine"] == "VLM"
 
 
+@pytest.mark.parametrize("work", [True, False])
 async def test_session_floorplan_degrades_when_vlm_says_not_floorplan(
     monkeypatch,
+    work,
 ) -> None:
     # VLM is_floorplan=false → 오버레이/판정으로 안 흐르고 ok=false(다른 도면 요청).
-    session_id, owner = await _session_with_asset(monkeypatch)
+    session_id, owner = await _session_with_asset(monkeypatch, work=work)
+    if work:
+        args = {
+            "session_id": session_id,
+            "owner_user_id": owner,
+            "owner_is_anonymous": False,
+        }
+        await main_flow.merge_judgment_schema(
+            **args,
+            patch={"window_objects": [{"id": "old"}], "wall_objects": []},
+        )
+        await main_flow.merge_judgment_schema(
+            **args, patch={"selected_windows": ["old"]}, validate_selection=True
+        )
 
     async def fake_sign(settings, *, bucket, object_path, **_: object) -> str:
         return f"https://signed.example/{object_path}"
@@ -1892,6 +1915,12 @@ async def test_session_floorplan_degrades_when_vlm_says_not_floorplan(
     assert res["ok"] is False
     assert res["error_code"] == "SEGMENTATION_NOT_FLOORPLAN"
     assert not res.get("overlay_emitted")
+    assert ("전문가 확인" in res["summary"]) is work
+    assert ("올려 주세요" in res["summary"]) is not work
+    if work:
+        js = await main_flow.get_session_judgment_schema(session_id)
+        assert js["window_objects"] == js["wall_objects"] == []
+        assert not js.get("selected_windows")
 
 
 async def test_session_floorplan_records_input_fingerprint(monkeypatch) -> None:

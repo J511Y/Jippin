@@ -188,6 +188,31 @@ describe('사전검토 대화', () => {
     expect(screen.queryByText('리포트 보기')).toBeNull();
   });
 
+  it('분석 전에 닫은 대화는 현재 첨부를 재검색하지 않고 직접 분석을 이어갈 수 있다', () => {
+    const initial = {
+      id: 's', address_id: 'address', selected_floorplan_asset_id: 'drawing', has_report: false,
+      status: 'floorplan_selected', work_attached: true, work_detail_revision: 'revision',
+      work_can_search: true, judgment_schema: {}
+    } as SessionResponse;
+    render(<SessionChat sessionId="s" initialSession={initial} />);
+    expect(mocks.send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '첨부된 도면 분석하기' }));
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.send).toHaveBeenCalledWith('도면을 첨부했어요. 분석해 주세요.');
+  });
+
+  it('분석이 완료된 빈 결과는 재분석과 상담을 함께 요청하지 않는다', () => {
+    const initial = {
+      id: 's', address_id: 'address', selected_floorplan_asset_id: 'drawing', has_report: false,
+      status: 'floorplan_selected', work_attached: true, work_detail_revision: 'revision',
+      work_can_search: true, judgment_schema: { wall_objects: [], window_objects: [] }
+    } as SessionResponse;
+    render(<SessionChat sessionId="s" initialSession={initial} />);
+    expect(screen.queryByRole('button', { name: '첨부된 도면 분석하기' })).toBeNull();
+    expect(screen.getByRole('button', { name: '전문가 상담' })).toBeTruthy();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
   it('상세 화면에서 확인한 현재 세션만 재사용한다', async () => {
     const initial = {
       id: 's', selected_floorplan_asset_id: null, address_id: 'a', has_report: true

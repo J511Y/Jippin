@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@/test-utils';
 import type { ChatMessage } from '@/components/a2ui';
+import type { SessionResponse } from '@/lib/sessions/api';
 import { latestPlanRequest, presentThreadCards } from '@/components/a2ui/presentation';
+import { overlayKey, savedWorkOverlay } from '@/components/a2ui/work-overlay';
 import { ChatActionsProvider } from './chat-actions';
 import { MessageThread } from './MessageThread';
 
-const { search, send } = vi.hoisted(() => ({ search: vi.fn(), send: vi.fn() }));
+const { search, send, getSession, sign } = vi.hoisted(() => ({
+  search: vi.fn(), send: vi.fn(), getSession: vi.fn(), sign: vi.fn()
+}));
+vi.mock('@/lib/sessions/api', async (load) => ({
+  ...await load<typeof import('@/lib/sessions/api')>(), getSession, getFloorplanAssetSignedUrl: sign
+}));
 vi.mock('@/lib/sessions/work-floorplans', () => ({
   searchWorkFloorplans: search,
   isStaleFloorplan: () => false
@@ -49,6 +56,185 @@ function conversation(messages: ChatMessage[], busy = false, asset: string | nul
     </ChatActionsProvider>
   );
 }
+
+describe('현재 워크 첨부와 대화 복원', () => {
+  const empty = { wall_objects: [], window_objects: [] };
+  function restored(
+    messages: ChatMessage[], fields: Record<string, unknown> = {},
+    asset = 'work', busy = false
+  ) {
+    const session = {
+      id: 'session', selected_floorplan_asset_id: 'work', work_attached: true,
+      work_can_search: true, work_detail_revision: 'unit-filled', has_report: false,
+      judgment_schema: empty, ...fields
+    } as SessionResponse;
+    return (
+      <ChatActionsProvider value={{
+        sessionId: 'session', selectedFloorplanAssetId: asset, session, sendMessage: send, busy,
+        hasReport: session.has_report, hasConsultation: session.status === 'handoff'
+      }}>
+        <MessageThread messages={messages} streaming={busy} streamingText="" activity={[]} error={null} restoredWorkId={asset} />
+      </ChatActionsProvider>
+    );
+  }
+
+  const wall = {
+    id: 'pred:1', wall_type: 'UNKNOWN', coords: [{ x: 1, y: 3 }, { x: 99, y: 4 }, { x: 98, y: 8 }]
+  };
+  const saved = {
+    id: 'session', selected_floorplan_asset_id: 'work', status: 'analyzing',
+    work_attached: true, work_plan_size: [1000, 800],
+    judgment_schema: { wall_objects: [wall], window_objects: [] }
+  };
+  const card = {
+    asset_id: 'work', vocab_version: 4, image: { width: 1000, height: 800 },
+    regions: [{ region_id: 'pred:1', class_name: 'wall_unknown', polygon: [1, 3, 99, 4, 98, 8] }]
+  };
+  const overlay = (type: string): ChatMessage => ({
+    ...reply,
+    dynamics: [{ root: 'ov', elements: { ov: { type: 'FloorplanOverlay', props: {
+      ...card, regions: [{ ...card.regions[0], class_name: type }]
+    } } } }]
+  });
+
+  it.each([[], [overlay('wall_other')], [overlay('wall_nonbearing')]].map((messages) => ({ messages })))(
+    '누락되거나 분류가 바뀐 카드 대신 실제 도면의 최신 좌표를 한 번만 보여 준다 %j',
+    async ({ messages }) => {
+      getSession.mockResolvedValue(saved);
+      sign.mockResolvedValue('https://example.test/current.jpg');
+      const view = render(restored([ask, ...messages], saved));
+      const frame = await screen.findByRole('group', { name: '도면 분석 오버레이' });
+      const image = frame.querySelector('image')!;
+      expect(image.getAttribute('width')).toBe('1000');
+      expect(image.getAttribute('height')).toBe('800');
+      expect(frame.querySelector('polygon')).toBeNull();
+      fireEvent.load(image);
+      expect(frame.querySelector('polygon')?.getAttribute('points')).toBe('1,3 99,4 98,8');
+      expect(screen.getByText(/미확정 벽 · 추가 확인/)).toBeTruthy();
+      expect(screen.queryByText('비내력벽 후보')).toBeNull();
+      expect(view.container.querySelectorAll('.plan-selection')).toHaveLength(1);
+      expect(sign).toHaveBeenCalledOnce();
+      expect(sign).toHaveBeenCalledWith('session', 'work');
+      expect(send).not.toHaveBeenCalled();
+      expect(search).not.toHaveBeenCalled();
+    }
+  );
+
+  it('내력벽·미확정 벽과 창호를 구분하고 번호가 같아도 좌표와 원래 분류가 다르면 이전 카드로 본다', () => {
+    const from = (fields = {}) => savedWorkOverlay({ ...saved, ...fields } as unknown as SessionResponse);
+    expect(from()).toEqual(card);
+    const other = from({ judgment_schema: {
+      wall_objects: [wall, { ...wall, id: 'w2', wall_type: 'LOAD_BEARING' },
+        { ...wall, id: 'w3', wall_type: 'NON_LOAD_BEARING' }],
+      window_objects: [{ id: 'win', coords: wall.coords }]
+    } });
+    expect(other?.regions?.map((r) => r.class_name)).toEqual([
+      'wall_unknown', 'wall_reinforced_concrete', 'wall_nonbearing', 'window'
+    ]);
+    const legacy = { ...card, regions: [{ ...card.regions[0]!, class_name: 'wall_other' }] };
+    expect(overlayKey(legacy)).toBe(overlayKey(card));
+    expect(overlayKey({ ...legacy, vocab_version: 3 })).not.toBe(overlayKey(card));
+    expect(overlayKey({ ...card, image: { width: 999, height: 800 } })).not.toBe(overlayKey(card));
+    expect(overlayKey({ ...card, regions: [{ ...card.regions[0]!, polygon: [2, 3, 99, 4, 98, 8] }] }))
+      .not.toBe(overlayKey(card));
+  });
+
+  it.each([
+    { work_plan_size: null }, { work_plan_size: [90, 800] }, { work_plan_size: [0, 800] },
+    { judgment_schema: { ...empty, wall_objects: [wall, wall] } },
+    { judgment_schema: { ...empty, wall_objects: [{ ...wall, wall_type: 'UNRECOGNIZED' }] } },
+    { judgment_schema: { ...empty, wall_objects: [{ ...wall, coords: [{ x: 1, y: 1 }] }] } },
+    { judgment_schema: { ...saved.judgment_schema, selected_walls: ['pred:1'] } },
+    { work_attached: false }, { has_report: true }, { review_form: { status: 'questions' } }
+  ])('크기와 좌표가 불확실하거나 이미 제출한 경우 위치 선택을 되살리지 않는다 %j', (fields) => {
+    render(restored([ask], { ...saved, ...fields }));
+    expect(sign).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('최신 조회에서 같은 도면의 판단이 바뀌면 복원 도중에도 이전 이미지를 열지 않는다', async () => {
+    sign.mockResolvedValue('https://example.test/old.jpg');
+    getSession.mockResolvedValue({ ...saved, judgment_schema: {
+      ...empty, wall_objects: [{ ...wall, wall_type: 'LOAD_BEARING' }]
+    } });
+    const view = render(restored([ask], saved));
+    expect(await screen.findByText('이전 도면이에요')).toBeTruthy();
+    expect(view.container.querySelector('image, polygon')).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('이전 도면 답변에 대응한 입력만 묶고 최신 질문과 답변은 남긴다', () => {
+    const old = Array.from({ length: 7 }, (_, i) => ({
+      ...ask, id: 'old-' + i, content: '예전 질문 ' + i, replyRetired: true
+    }));
+    const view = render(conversation([...old, ask, reply]));
+    const details = view.container.querySelector('details')!;
+    expect(details.open).toBe(false);
+    expect(details.querySelectorAll('li')).toHaveLength(7);
+    expect(details.contains(screen.getByText(ask.content))).toBe(false);
+    expect(details.contains(screen.getByText(reply.content))).toBe(false);
+    fireEvent.click(screen.getByText('이전 도면 관련 입력 7건'));
+    expect(details.open).toBe(true);
+    view.rerender(conversation([...old, ask, reply, { ...ask, id: 'new', content: '새 질문' }], true));
+    expect(details.open).toBe(true);
+    expect(details.contains(screen.getByText('새 질문'))).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('라인에 호수를 보완한 뒤에도 현재 첨부를 한 번만 열 수 있다', () => {
+    const view = render(restored([request('line'), reply]));
+    expect(screen.getAllByRole('button', { name: '도면 보기' })).toHaveLength(1);
+    view.rerender(restored([request('unit-filled'), reply]));
+    expect(screen.getAllByRole('button', { name: '도면 보기' })).toHaveLength(1);
+    expect(search).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(screen.queryByText('이미지 선택')).toBeNull();
+  });
+
+  it('검출된 벽과 창호가 없으면 버튼을 눌렀을 때만 상담 대화를 연다', () => {
+    const view = render(restored([reply], {}, 'work', true));
+    const consult = () => screen.getByRole('button', { name: '전문가 상담' }) as HTMLButtonElement;
+    expect(consult().disabled).toBe(true);
+    view.rerender(restored([reply]));
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.click(consult());
+    expect(send).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledWith('전문가 확인을 받고 싶어요.');
+    view.rerender(restored([{ ...reply, dynamics: [{ kind: 'consultation-handoff', payload: {} }] }]));
+    expect(screen.queryByRole('button', { name: '전문가 상담' })).toBeNull();
+    expect(screen.queryByText('이미지 선택')).toBeNull();
+  });
+
+  it.each([
+    { judgment_schema: {} },
+    { judgment_schema: { wall_objects: [] } },
+    { judgment_schema: { ...empty, window_objects: [{ id: 'w' }] } },
+    { judgment_schema: { ...empty, wall_objects: [{ id: 'w' }] } },
+    { review_form: { status: 'hold' } },
+    { register_state: { status: 'failed' } },
+    { register_state: { status: 'needs_input' } },
+    { completion_decision: 'HOLD_OR_HANDOFF' },
+    { status: 'handoff' },
+    { has_report: true }
+  ])('분석 중이거나 다른 검토 단계가 있으면 상담을 중복 제안하지 않는다 %j', (fields) => {
+    render(restored([reply], fields));
+    expect(screen.queryByRole('button', { name: '전문가 상담' })).toBeNull();
+  });
+
+  it.each([
+    { floorplan_needs_refresh: true },
+    { work_attached: false },
+    { selected_floorplan_asset_id: 'other' },
+    { work_can_search: false },
+    { work_detail_revision: null },
+    { id: 'other' }
+  ])('세션·첨부를 확정할 수 없으면 도면 버튼과 상담을 만들지 않는다 %j', (fields) => {
+    render(restored([reply], fields));
+    expect(screen.queryByRole('button', { name: '도면 보기' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '전문가 상담' })).toBeNull();
+    expect(search).not.toHaveBeenCalled();
+  });
+});
 
 describe('평면도를 찾다가 다른 질문을 하면', () => {
   it('상담·복수 카드·재첨부 요청 너머의 같은 주소는 별도 단계로 보존한다', () => {

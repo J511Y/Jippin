@@ -452,7 +452,10 @@ def retired_work_plan(key: Any) -> bool:
 
 def _session_read() -> sa.Select:
     return sa.select(
-        _SESSIONS, _FLOORPLAN_ASSETS.c.object_key.label("_selected_key")
+        _SESSIONS,
+        _FLOORPLAN_ASSETS.c.object_key.label("_selected_key"),
+        _FLOORPLAN_ASSETS.c.width_px.label("_selected_width"),
+        _FLOORPLAN_ASSETS.c.height_px.label("_selected_height"),
     ).outerjoin(
         _FLOORPLAN_ASSETS,
         _FLOORPLAN_ASSETS.c.id == _SESSIONS.c.selected_floorplan_asset_id,
@@ -466,6 +469,12 @@ def _visible_session(row: dict[str, Any]) -> dict[str, Any]:
     row["work_attached"] = (
         isinstance(key, str) and "/work/" in key and not retired_work_plan(key)
     )
+    # Read the coordinate frame in the same snapshot as the selected asset.
+    # Without it the client must not scale a saved wall to its bounding box.
+    width = row.pop("_selected_width", None)
+    height = row.pop("_selected_height", None)
+    if row["work_attached"] and all(type(n) is int and n > 0 for n in (width, height)):
+        row["work_plan_size"] = (width, height)
     if retired_work_plan(key):
         if row["status"] not in (*_TERMINAL_STATUSES, "handoff"):
             row["status"] = "address_ready" if row.get("address_id") else "draft"
@@ -2683,25 +2692,31 @@ def _current_history(
     if not any(retired for _, retired in plans):
         return rows
     visible = []
-    for row in rows:
+    reply_retired = False
+    for row in reversed(rows):
         if _uses_old_plan_policy(row):
             at = row["created_at"]
             preceding = next(
                 (flag for created, flag in reversed(plans) if created <= at), False
             )
-            if preceding:
-                continue
             next_retired = next(
                 (flag for created, flag in plans if created > at), False
             )
             components = row.get("ui_components")
-            if (
+            if preceding or (
                 next_retired
                 and isinstance(components, list)
                 and any(_is_floorplan_request(c) for c in components)
             ):
+                reply_retired = True
                 continue
+        # Only group inputs with an actual suppressed reply. An unanswered
+        # question or a new turn during recovery remains visible on its own.
+        if reply_retired and row.get("role") == "user":
+            row = {**row, "reply_retired": True}
         visible.append(row)
+        reply_retired = False
+    visible.reverse()
     return visible
 
 
@@ -2767,10 +2782,24 @@ async def list_session_chat_messages(
         owner_user_id=owner_user_id,
         owner_is_anonymous=owner_is_anonymous,
     )
-    rows = await _db_list_chat_messages(session_id, limit, after_message_id)
-    if any(_uses_old_plan_policy(row) for row in rows):
-        return _current_history(rows, await _db_history_plans(session_id))
-    return rows
+    # Clients stop when a page is short. Fill the page *after* retiring replies
+    # or a later question, current plan or report can disappear on refresh.
+    visible: list[dict[str, Any]] = []
+    plans = None
+    cursor = after_message_id
+    while len(visible) < limit:
+        # One row of lookahead lets the last input see its own reply across
+        # page boundaries. The extra row is processed again with the next page.
+        rows = await _db_list_chat_messages(session_id, limit + 1, cursor)
+        if plans is None and any(_uses_old_plan_policy(row) for row in rows):
+            plans = await _db_history_plans(session_id)
+        page = _current_history(rows, plans) if plans else rows
+        if len(rows) <= limit:
+            visible.extend(page)
+            break
+        cursor = rows[limit - 1]["id"]
+        visible.extend(row for row in page if row["id"] != rows[-1]["id"])
+    return visible[:limit]
 
 
 async def find_chat_tool_call_by_lc_id(

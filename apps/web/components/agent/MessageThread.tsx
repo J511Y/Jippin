@@ -12,25 +12,37 @@
 import { Alert, Box, Button, Group, Loader, Stack, Text } from '@mantine/core';
 import { IconAlertTriangle, IconCheck } from '@tabler/icons-react';
 import Image from 'next/image';
-import { useId, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 
 import {
   A2uiSurface,
   type ChatActivityStep,
   type ChatMessage
 } from '@/components/a2ui';
+import { AttachedWorkPlan } from '@/components/a2ui/cards/AttachedWorkPlan';
+import { FloorplanOverlayCard } from '@/components/a2ui/cards/FloorplanOverlayCard';
 import { FloorplanRequestCard } from '@/components/a2ui/cards/FloorplanRequestCard';
-import { latestPlanRequest, presentThreadCards, type ThreadCard } from '@/components/a2ui/presentation';
+import { hasOverlay, latestPlanRequest, presentThreadCards, requestRevision, type ThreadCard } from '@/components/a2ui/presentation';
+import { overlayKey, savedWorkOverlay } from '@/components/a2ui/work-overlay';
 import { maskStreamingJson } from '@/lib/agent/streaming-text';
 import type { ToolActivityStep } from '@/lib/agent/useAgentStream';
 
 import { ChatMarkdown } from './ChatMarkdown';
-import { CurrentAssistantTurn, useChatActions } from './chat-actions';
+import { CurrentAssistantTurn, hasNoPlanTargets, isSessionSnapshot, useChatActions } from './chat-actions';
+
+/** 본문만 이동한다. 문서까지 스크롤하면 상단 고정 바 아래에 첫 줄이 숨는다. */
+function revealInChat(target: HTMLElement) {
+  const scroll = target.closest<HTMLElement>('.chat-scroll');
+  if (!scroll) return;
+  const inset = parseFloat(getComputedStyle(scroll).scrollPaddingTop) || 0;
+  scroll.scrollTop += target.getBoundingClientRect().top - scroll.getBoundingClientRect().top - inset;
+}
 
 function focusCard(id: string) {
   const target = document.getElementById(id);
-  target?.focus({ preventScroll: true });
-  target?.scrollIntoView?.({ block: 'start' });
+  if (!target) return;
+  target.focus({ preventScroll: true });
+  revealInChat(target);
 }
 
 function Avatar() {
@@ -110,7 +122,7 @@ function AssistantTurn({
   const hasDynamics = cards.length > 0;
   if (!hasActivity && !hasContent && !hasDynamics && !typing) return null;
   return (
-    <Group align="flex-start" gap="sm" wrap="nowrap" style={{ alignSelf: 'stretch' }}>
+    <Group className="chat-assistant" align="flex-start" gap="sm" wrap="nowrap" style={{ alignSelf: 'stretch' }}>
       <Avatar />
       <Stack gap="xs" style={{ minWidth: 0, flex: 1 }}>
         {hasActivity ? <ActivitySteps steps={activity!} /> : null}
@@ -165,9 +177,90 @@ function UserBubble({ message }: { message: ChatMessage }) {
   );
 }
 
+function retiredInput(message?: ChatMessage) {
+  return message?.role === 'user' && message.replyRetired === true;
+}
+
+/** 답변이 제외된 연속 입력만 접는다. 전송 중인 질문과 새 답변은 원래 순서를 유지한다. */
+function PreviousInputs({ messages, start }: { messages: ChatMessage[]; start: number }) {
+  if (retiredInput(messages[start - 1])) return null;
+  let end = start + 1;
+  while (retiredInput(messages[end])) end++;
+  return (
+    <details className="chat-previous-inputs" onToggle={(event) => {
+      if (event.currentTarget.open) revealInChat(event.currentTarget);
+    }}>
+      <summary>이전 도면 관련 입력 {end - start}건</summary>
+      <ol>
+        {messages.slice(start, end).map((message) => <li key={message.id}>{message.content}</li>)}
+      </ol>
+    </details>
+  );
+}
+
+/** 호수를 보완해 검색 카드의 주소가 만료돼도 서버가 유지한 첨부는 따로 열 수 있다. */
+function CurrentWorkPlan({ cards, restoredWorkId }: { cards: ThreadCard[][]; restoredWorkId?: string | null }) {
+  const actions = useChatActions();
+  const session = actions?.session;
+  const asset = session?.selected_floorplan_asset_id;
+  const revision = session?.work_detail_revision;
+  const saved = useMemo(() => savedWorkOverlay(session), [session]);
+  const key = useMemo(() => saved && overlayKey(saved), [saved]);
+  if (!actions || actions.simulateUploads || !asset || !revision || session?.work_attached !== true ||
+      session.work_can_search !== true || !isSessionSnapshot(session, actions.sessionId) ||
+      asset !== actions.selectedFloorplanAssetId) return null;
+
+  const viewer = !cards.some((turn) => turn.some((card) => requestRevision(card) === revision));
+  const canContinue = session.has_report === false && !actions.hasConsultation &&
+    !session.review_form && session.completion_decision !== 'HOLD_OR_HANDOFF' &&
+    session.register_state?.status !== 'failed' && session.register_state?.status !== 'needs_input' &&
+    !cards.at(-1)?.some((card) => card.consultation);
+  const help = canContinue && hasNoPlanTargets(session);
+  // 첨부와 분석 요청 사이에 창이 닫혔을 때만 재개한다. 이번 탭에서 방금 첨부한
+  // 도면의 전송과 오류 복구는 검색 카드가 담당한다.
+  const schema = session.judgment_schema;
+  const resume = canContinue && !actions.busy && asset === restoredWorkId &&
+    session.status === 'floorplan_selected' && schema && typeof schema === 'object' &&
+    !Array.isArray(schema) && !('wall_objects' in schema) &&
+    !('window_objects' in schema) && !schema.selected_walls && !schema.selected_windows;
+  // 분석은 저장됐지만 연결이 끊겨 선택 카드가 남지 않은 경우만 복원한다.
+  // 이미 제출한 위치가 있거나 최신 카드가 있으면 한 번 더 묻지 않는다.
+  const recover = canContinue && !actions.busy && asset === restoredWorkId &&
+    ![schema?.selected_walls, schema?.selected_windows].some((ids) => Array.isArray(ids) && ids.length) &&
+    saved && key && !hasOverlay(cards, key);
+  if (!viewer && !help && !resume && !recover) return null;
+  return (
+    <Stack className="chat-plan-actions" gap="sm">
+      {(viewer || help || resume) && (
+        <Group gap="sm">
+          {viewer && <AttachedWorkPlan key={session.id + ':' + asset} sessionId={session.id} assetId={asset} />}
+          {resume && (
+            <Button size="md" mih={44}
+              onClick={() => void actions.sendMessage('도면을 첨부했어요. 분석해 주세요.')}>
+              첨부된 도면 분석하기
+            </Button>
+          )}
+          {help && (
+            <Button variant="outline" mih={44} disabled={actions.busy}
+              onClick={() => void actions.sendMessage('전문가 확인을 받고 싶어요.')}>
+              전문가 상담
+            </Button>
+          )}
+        </Group>
+      )}
+      {recover && saved && (
+        <div className="chat-tools">
+          <FloorplanOverlayCard key={key} payload={saved} fromSaved />
+        </div>
+      )}
+    </Stack>
+  );
+}
+
 type Props = {
   messages: ChatMessage[];
   awaitingSession?: boolean;
+  restoredWorkId?: string | null;
   streamingText: string;
   /** 진행 중 턴의 임시 활동(아직 메시지에 귀속되기 전). */
   activity: ToolActivityStep[];
@@ -175,7 +268,9 @@ type Props = {
   error: string | null;
 };
 
-export function MessageThread({ messages, awaitingSession, streamingText, activity, streaming, error }: Props) {
+export function MessageThread({
+  messages, awaitingSession, restoredWorkId, streamingText, activity, streaming, error
+}: Props) {
   // 스트리밍 프리뷰는 JSON 덤프(내부 LLM 누수/모델 오동작)를 가린 표시용 텍스트를 쓴다 —
   // 카드는 완료 message 의 ui_components 채널로만 렌더한다(#raw-json-mask).
   const displayText = maskStreamingJson(streamingText);
@@ -189,7 +284,7 @@ export function MessageThread({ messages, awaitingSession, streamingText, activi
     : -1;
   const plan = messages[planIndex];
   const anchor = prefix + '-plan';
-  const recovery = actions?.session?.floorplan_needs_refresh && !plan && !streaming;
+  const recovery = !awaitingSession && actions?.session?.floorplan_needs_refresh && !plan && !streaming;
   const revision = actions?.session?.work_detail_revision;
   // 진행 중(스트리밍) 턴을 보여 줄지: 임시 활동이 있거나 스트리밍 텍스트가 있거나,
   // 아직 둘 다 없지만 응답 대기 중일 때. 메시지가 커밋되면 활동은 메시지로 귀속되고
@@ -200,7 +295,9 @@ export function MessageThread({ messages, awaitingSession, streamingText, activi
   return (
     <Stack gap="lg" className="chat-thread">
       {messages.map((message, index) =>
-        message.role === 'user' ? (
+        retiredInput(message) ? (
+          <PreviousInputs key={message.id} messages={messages} start={index} />
+        ) : message.role === 'user' ? (
           <UserBubble key={message.id} message={message} />
         ) : (
           <AssistantTurn
@@ -243,6 +340,8 @@ export function MessageThread({ messages, awaitingSession, streamingText, activi
           </Stack>
         </CurrentAssistantTurn.Provider>
       )}
+
+      {!awaitingSession && <CurrentWorkPlan cards={cards} restoredWorkId={restoredWorkId} />}
 
       {showInProgress ? (
         <AssistantTurn
