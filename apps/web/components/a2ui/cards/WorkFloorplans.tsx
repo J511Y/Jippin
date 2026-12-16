@@ -13,17 +13,22 @@ import {
   type WorkSearchResult
 } from '@/lib/sessions/work-floorplans';
 
-type SearchStatus = WorkSearchResult['status'] | 'stale' | 'expired' | 'failed';
+type SearchStatus = WorkSearchResult['status'] | 'stale' | 'expired' | 'failed' | 'offline' | 'slow';
 const guidance = {
-  no_match: '이 동·라인에 맞는 준공도면이 없어요. 평면도를 직접 올려 주세요.',
-  not_indexed: '이 동·라인은 아직 도면 등록이 끝나지 않았어요.',
-  preparing: '준공도면을 준비 중이에요. 준비되면 여기에 표시돼요.',
-  unverified: '도면 확인이 더 필요해요. 잠시 후 다시 시도해 주세요.',
+  no_match: '이 동·라인에 맞는 준공도면이 없어요.',
+  not_indexed: '도면 등록 여부를 확인하지 못했어요.',
+  preparing: '준공도면을 준비하고 있어요.',
+  slow: '도면 준비가 늦어지고 있어요.',
+  unverified: '이 도면은 전문가 확인이 필요해요.',
   unavailable: '준공도면 조회가 원활하지 않아요.',
   disabled: '지금은 준공도면을 조회할 수 없어요.',
-  expired: '미리보기가 만료됐어요. 다시 찾아 주세요.',
-  failed: '첨부 여부를 확인하지 못했어요. 대화를 다시 열어 주세요.'
+  expired: '미리보기가 만료됐어요.',
+  failed: '도면이 첨부됐는지 알 수 없어요.',
+  offline: '첨부 상태를 확인하지 못했어요. 연결을 확인해 주세요.'
 } as const;
+
+// 먼저 준비된 도면은 빨리 보여 주고, 2분 뒤부터는 사용자 요청에만 다시 확인한다.
+const pollSeconds = [5, 10, 15, 15, 15, 15, 15, 15, 15] as const;
 
 type Props = {
   sessionId: string;
@@ -31,11 +36,12 @@ type Props = {
   disabled: boolean;
   selecting: boolean;
   onConfirm: (token: string) => Promise<void>;
+  onCheckAttachment: () => Promise<'attached' | 'empty' | 'changed'>;
   onMissing?: (revision: string | null) => void;
 };
 
 /** 서버가 제공한 미리보기끼리 비교한다. 실제 도면은 사용자가 구조를 확인한 뒤에만 연결한다. */
-export function WorkFloorplans({ sessionId, revision, disabled, selecting, onConfirm, onMissing }: Props) {
+export function WorkFloorplans({ sessionId, revision, disabled, selecting, onConfirm, onCheckAttachment, onMissing }: Props) {
   const actions = useChatActions();
   const [changeUnit, setChangeUnit] = useState(false);
   const session = actions?.session;
@@ -58,6 +64,7 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
     }} />
   );
   const [attempt, setAttempt] = useState(0);
+  const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<{
     status: SearchStatus;
     candidates: WorkSearchResult['candidates'];
@@ -75,9 +82,16 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
       try {
         const row = await searchWorkFloorplans(sessionId, revision, signal);
         if (signal.aborted) return;
-        setResult(row);
         onMissing?.(row.status === 'no_match' ? revision : null);
-        if (row.status === 'preparing' && polls++ < 8) timer = window.setTimeout(load, 15_000);
+        if (row.status === 'preparing') {
+          const interval = pollSeconds[polls++];
+          if (interval === undefined) {
+            setResult({ status: 'slow', candidates: [] });
+            return;
+          }
+          timer = window.setTimeout(load, interval * 1000);
+        }
+        setResult(row);
       } catch (error) {
         if (signal.aborted) return;
         onMissing?.(null);
@@ -116,42 +130,73 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
     );
   }
   const { status, candidates } = result;
-  const correction = (
-    <Button variant="subtle" mih={44} disabled={disabled} onClick={() => {
-      setChangeUnit(true);
-      onMissing?.(null);
-    }}>동·호수 수정</Button>
+  if (status === 'stale' || status === 'needs_address') {
+    // 같은 동·호수를 다시 보내도 해결되지 않는 주소 충돌과 만료된 서명을 구분한다.
+    return status === 'needs_address' && session?.work_detail_revision && !session.work_can_search
+      ? correctUnit : lookup;
+  }
+  const addressRow = (
+    <Group gap="xs" justify="space-between" wrap="nowrap">
+      <Text fw={600} style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{location || '입력한 주소'}</Text>
+      <Button variant="subtle" size="sm" px="xs" mih={44} style={{ flexShrink: 0 }}
+        disabled={locked} onClick={() => {
+          setChangeUnit(true);
+          onMissing?.(null);
+        }}>동·호수 수정</Button>
+    </Group>
   );
-  if (status === 'needs_address' || status === 'stale') {
-    return session?.work_detail_revision ? correctUnit : lookup;
+  function retrySearch() {
+    setResult(null);
+    setAttempt((a) => a + 1);
+  }
+  async function verifyAttachment() {
+    if (checking || locked) return;
+    setChecking(true);
+    try {
+      // 응답만 유실될 수 있다. 저장 여부를 읽기 전에 선택 요청을 되풀이하지 않는다.
+      const state = await onCheckAttachment();
+      if (state === 'empty') retrySearch();
+      if (state === 'changed') setResult({ status: 'stale', candidates: [] });
+    } catch {
+      setResult({ status: 'offline', candidates: [] });
+    } finally {
+      setChecking(false);
+    }
+  }
+  if (status === 'failed' || status === 'offline') {
+    return (
+      <Stack gap="xs" align="flex-start">
+        <Text role="alert">{guidance[status]}</Text>
+        <Button disabled={locked} loading={checking} mih={44} onClick={verifyAttachment}>
+          첨부 상태 확인
+        </Button>
+      </Stack>
+    );
   }
   if (status !== 'found') {
-    const error = status === 'failed' || status === 'unavailable';
+    const waiting = status === 'preparing';
+    const canRetry = status === 'unavailable' || status === 'expired' ||
+      status === 'slow' || status === 'not_indexed';
     return (
       <Stack gap="xs">
-        {location && <Text fw={600}>{location}</Text>}
-        {error ? (
-          <Alert role="alert" color="danger" icon={<IconAlertCircle size={18} aria-hidden />}>
-            {guidance[status]}
-          </Alert>
-        ) : (
-          <Text role="status" c="var(--jippin-brand-ink)">{guidance[status]}</Text>
-        )}
-        <Group gap="xs">
-          {status !== 'no_match' && (
-            <Button size="sm" variant="light" mih={44} disabled={disabled} onClick={() => {
-              setResult(null);
-              setAttempt((a) => a + 1);
-            }}>{status === 'preparing' ? '준비 상태 확인' : '다시 찾기'}</Button>
-          )}
-          {correction}
-          {status !== 'no_match' && status !== 'preparing' && (
-            <Button variant="subtle" mih={44} disabled={locked}
+        {addressRow}
+        <Group gap="xs" role={status === 'unavailable' ? 'alert' : 'status'} wrap="nowrap">
+          {waiting && <Loader size="xs" aria-hidden />}
+          <Text c="var(--jippin-brand-ink)">{guidance[status]}</Text>
+        </Group>
+        {!waiting && status !== 'no_match' && (
+          <Group gap="xs">
+            {canRetry && (
+              <Button variant="light" mih={44} disabled={locked} onClick={retrySearch}>
+                {status === 'slow' ? '준비 상태 확인' : '다시 찾기'}
+              </Button>
+            )}
+            <Button variant={canRetry ? 'subtle' : 'filled'} mih={44} disabled={locked}
               onClick={() => void actions?.sendMessage('전문가 확인을 받고 싶어요.')}>
               전문가 상담
             </Button>
-          )}
-        </Group>
+          </Group>
+        )}
       </Stack>
     );
   }
@@ -171,16 +216,14 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
 
   return (
     <Stack gap="xs">
-      <Text role="status">
-        {location && <strong>{location} · </strong>}준공도면 {candidates.length}장을 찾았어요.
-      </Text>
+      {addressRow}
+      <Text role="status">준공도면 {candidates.length}장을 찾았어요.</Text>
       <div className="chat-plan__previews">
         {candidates.map((item, i) => (
           <button
             key={i}
             type="button"
             className="a2ui-sample"
-            aria-label={`${label(i)} 비교하기`}
             aria-haspopup="dialog"
             disabled={disabled}
             onClick={() => {
@@ -199,11 +242,12 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
               />
               <span className="a2ui-sample__zoom" aria-hidden><IconZoomIn size={14} /></span>
             </span>
-            <Text component="span" size="sm" fw={600}>{label(i)}</Text>
+            <Text component="span" size="sm" fw={600}>
+              {candidates.length === 1 ? '도면 크게 보기' : label(i) + ' 비교하기'}
+            </Text>
           </button>
         ))}
       </div>
-      <Group gap="xs">{correction}</Group>
       <Modal
         opened={!!current}
         onClose={() => { if (!selecting) setIndex(null); }}
