@@ -416,6 +416,65 @@ def synthetic_rows(n):
     ]
 
 
+def test_address_hint_only_reorders_historic_backlog(tmp_path, monkeypatch):
+    rows = synthetic_rows(8)
+    for i, row in enumerate(rows):
+        row["has_locator"] = i in (1, 2, 4)
+    rows[2]["case_id"] = rows[1]["case_id"]  # second located sheet
+    rows[3]["case_id"] = rows[0]["case_id"]  # second sheet without an address
+    del rows[5]["has_locator"]  # old input with no hint
+    fresh = {str(rows[6]["case_id"])}
+    bridge.prioritize(tmp_path, str(rows[7]["file_id"]))
+    calls = []
+
+    def prepare(row, folder, handler):
+        calls.append(rows.index(row))
+        raise processor.DrawingHeld("quality")
+
+    monkeypatch.setattr(processor, "prepare_drawing", prepare)
+    stats = processor.cycle(rows, tmp_path, None, bulk=True, new_cases=fresh, limit=8)
+    # Customer, fresh completion, first located sheets, their variants,
+    # then missing addresses. The latter are still processed.
+    assert calls == [7, 6, 1, 4, 5, 2, 0, 3]
+    assert stats["queued"] == 0 and stats["held"] == 8
+    assert "has_locator" not in (tmp_path / "deferred.json").read_text()
+
+
+def test_filling_address_moves_pending_work_without_invalidating_cache(
+    tmp_path, monkeypatch
+):
+    rows = synthetic_rows(4)
+    for row in rows:
+        row["has_locator"] = False
+    calls = []
+
+    def prepare(row, folder, handler):
+        calls.append(rows.index(row))
+        key = work.digest(str(row["file_id"]).encode())
+        processor.atomic(folder / (key + ".json"), {})
+        return {
+            "case": str(row["case_id"]),
+            "version": processor.version(row),
+            "sha": key,
+        }
+
+    monkeypatch.setattr(processor, "prepare_drawing", prepare)
+    assert processor.cycle(rows, tmp_path, None)["queued"] == 0
+    assert calls == []
+    assert processor.cycle(rows, tmp_path, None, bulk=True)["available"] == 1
+    rows[0]["has_locator"] = rows[3]["has_locator"] = True
+    stats = processor.cycle(
+        rows, tmp_path, None, bulk=True, limit=4, refresh_due=lambda: True
+    )
+    assert calls == [0, 3]
+    assert stats["available"] == 2 and stats["queued"] == 2
+    assert "has_locator" not in (tmp_path / "ready.json").read_text()
+    stats = processor.cycle(
+        rows, tmp_path, None, bulk=True, limit=4, refresh_due=lambda: True
+    )
+    assert calls == [0, 3, 1] and stats["queued"] == 1
+
+
 def test_on_demand_wakes_idle_without_db_queries(tmp_path, monkeypatch):
     waited = []
     first = str(uuid4())
