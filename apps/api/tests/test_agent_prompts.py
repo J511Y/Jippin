@@ -3,8 +3,7 @@
 프롬프트는 자유 텍스트라 단위 테스트가 어렵지만, 코드(툴·세션 상태 블록)와 정합해야 하는
 **규약 문구**는 존재 여부로 잠근다: (1) 선택 되풀이 금지·종합 판단, (2) 창호 경계는 VLM
 판정 우선·미확정 창만 질문, (3) 대피공간·스프링클러 선질문 폐지, (4) 도면 재선택은 반드시
-show_floorplan_overlay 도구, (5) 내부 보유 도면 조회 도구 미등록·미언급 + 단위세대 평면도
-업로드 안내(2026-09).
+show_floorplan_overlay 도구, (5) 평면도 카드의 검색·업로드 안내.
 """
 
 from __future__ import annotations
@@ -13,7 +12,7 @@ import uuid
 
 import pytest
 
-from src.agent.prompts import SYSTEM_PROMPT
+from src.agent.prompts import SYSTEM_PROMPT, system_prompt
 from src.agent.tools import TOOL_KINDS
 
 
@@ -31,16 +30,14 @@ def test_prompt_references_only_registered_tools() -> None:
         assert name in TOOL_KINDS
 
 
-def test_internal_floorplan_lookup_is_disabled() -> None:
-    # #internal-floorplan-lookup-disabled: 사내 도면 카탈로그가 0건인 동안 조회 도구를
-    # 등록·언급하면 에이전트가 "보유 도면 없음"을 단정해 상담 인력("도면 있어요")과
-    # 어긋난다. 도구 레지스트리·프롬프트 양쪽에서 사라졌는지 잠근다.
+def test_work_lookup_is_card_only() -> None:
     assert "lookup_floorplan_candidates" not in TOOL_KINDS
     assert "lookup_floorplan_candidates" not in SYSTEM_PROMPT
-    assert "보유 도면이 있는지 찾습니다" not in SYSTEM_PROMPT
-    # 대신 "보유 도면을 찾거나 있다/없다고 말하지 않는다"는 지침이 있어야 한다.
-    assert "내부 보유 도면" in SYSTEM_PROMPT
-    assert "직접 올려 주신" in SYSTEM_PROMPT
+    assert "유무·개수·일치 여부를 단정하지 않습니다" in SYSTEM_PROMPT
+    assert "floorplan_card=true" in SYSTEM_PROMPT
+    assert "좌우 방향" in system_prompt(work_enabled=True)
+    assert "좌우 방향" not in system_prompt(work_enabled=False)
+    assert "검색을 약속하거나" in system_prompt(work_enabled=False)
 
 
 def test_build_tools_does_not_register_internal_floorplan_lookup() -> None:

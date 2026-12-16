@@ -67,6 +67,7 @@ curl http://localhost:8000/healthz
 - **리드/주소/스토리지**: `JUSO_CONFM_KEY`, `LEAD_FLOORPLAN_BUCKET`, `SESSION_FLOORPLAN_BUCKET`, `SESSION_REPORT_BUCKET`
 - **우리집 체크**: `CODEF_*`, `SEUMTER_ID/PASSWORD`, `HOME_CHECK_DOC_BUCKET`, `EXTENSION_JUDGE_ENABLED`, `SEUMTEO_ENABLED`, `SEUMTEO_WORKER_URL/TOKEN` (세움터 워커 스위치 — ADR-0009)
 - **에이전트/LLM**: `AGENT_ENABLED`, `AGENT_MODEL` (기본 `openai:gpt-5.6-luna`), `VLM_MODEL` (도면 VLM 전용 override, 미설정 시 `AGENT_MODEL` 상속), `OPENAI_API_KEY`, `LANGCHAIN_TRACING_V2`, `LANGSMITH_*`. 에이전트 체크포인터는 **direct `:5432` `DATABASE_URL` 필수** (`config.py::_validate_agent_checkpointer_url` 이 부팅 차단)
+- **대화 모델 시험**은 [ADR 0013](../../docs/adr/0013-agent-sol-canary.md)에 따라 `AGENT_SOL_PERCENT`로 신규 세션의 0~100%에서 `openai:gpt-6.2-sol`을 사용한다. 기본값 0은 기존 모델을 유지한다. 도면 해석과 확장 판정은 이 비율의 영향을 받지 않는다.
 - **도면 세그멘테이션**: `HF_SEGMENTATION_ENDPOINT_URL/TOKEN` (+ 타임아웃/재시도/threshold — private endpoint, scale-to-zero 콜드스타트 유의)
 - **OAuth/가입/SMS**: `KAKAO_*`, `GOOGLE_OAUTH_*`, `NAVER_OAUTH_*`, `OAUTH_STATE_REDIS_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SOLAPI_*`, `PHONE_OTP_*`
 

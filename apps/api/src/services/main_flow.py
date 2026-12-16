@@ -895,6 +895,20 @@ async def _db_insert_agent_run(values: dict[str, Any]) -> dict[str, Any] | None:
     return dict(row._mapping) if row is not None else None
 
 
+async def _db_last_agent_model(session_id: uuid.UUID) -> str | None:
+    """이미 시작한 대화의 모델을 유지한다. 스트림 시작 전 취소한 런은 제외한다."""
+    async with get_engine().begin() as conn:
+        return await conn.scalar(
+            sa.select(_AGENT_RUNS.c.model)
+            .where(
+                _AGENT_RUNS.c.session_id == session_id,
+                _AGENT_RUNS.c.started_at.is_not(None),
+            )
+            .order_by(_AGENT_RUNS.c.created_at.desc())
+            .limit(1)
+        )
+
+
 async def _db_select_agent_run(run_id: uuid.UUID) -> dict[str, Any] | None:
     async with get_engine().begin() as conn:
         row = (
@@ -2432,6 +2446,9 @@ async def set_session_decision(
     return row
 
 
+SOL_MODEL = "openai:gpt-6.2-sol"
+
+
 async def create_agent_run(
     *,
     session_id: uuid.UUID,
@@ -2453,6 +2470,15 @@ async def create_agent_run(
         owner_user_id=owner_user_id,
         owner_is_anonymous=owner_is_anonymous,
     )
+    settings = get_settings()
+    if settings.agent_sol_percent and model == settings.agent_model:
+        # UUID는 서버가 생성한다. 신규 대화의 분할 비율을 조정해도 진행 중인 대화는
+        # 유지하며, 0은 다음 신규 런부터 기존 모델로 일괄 회귀하는 운영 스위치다.
+        previous = await _db_last_agent_model(session_id)
+        if previous == SOL_MODEL or (
+            previous is None and session_id.int % 100 < settings.agent_sol_percent
+        ):
+            model = SOL_MODEL
     values: dict[str, Any] = {
         "session_id": session_id,
         "user_id": owner_user_id,

@@ -55,6 +55,7 @@ _SEAM_NAMES: tuple[str, ...] = (
     "_db_list_chat_messages",
     "_db_update_session_fields",
     "_db_insert_agent_run",
+    "_db_last_agent_model",
     "_db_select_agent_run",
     "_db_select_active_agent_run",
     "_db_mark_agent_run_running",
@@ -837,6 +838,12 @@ class FakeMainFlowDb:
         }
         self.agent_runs[row["id"]] = row
         return dict(row)
+
+    async def _db_last_agent_model(self, session_id: uuid.UUID) -> str | None:
+        for row in reversed(self.agent_runs.values()):
+            if row["session_id"] == session_id and row["started_at"] is not None:
+                return row["model"]
+        return None
 
     async def _db_select_agent_run(self, run_id: uuid.UUID) -> dict[str, Any] | None:
         row = self.agent_runs.get(run_id)

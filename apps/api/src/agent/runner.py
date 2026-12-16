@@ -112,21 +112,25 @@ def _a2ui_root_type(component: Any) -> str | None:
 
 
 def _present_turn_ui(components: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """최종 결과가 가진 상담 CTA와 중복되는 즉시 상담 폼을 제거한다.
+    """한 메시지에서 같은 행동을 반복 요청하지 않는다.
 
     emit_judgment_summary와 set_completion_decision 도구는 모델이 병렬 실행할 수 있어
     버퍼 append 순서를 보장할 수 없다. drain 시점에 턴 전체를 보고 정규화해야 결과가
     먼저 보이고, 사용자가 CTA를 누른 뒤 prefill 상담 폼으로 이동한다.
     """
 
-    if not any(
-        _a2ui_root_type(component) == "JudgmentSummary" for component in components
-    ):
-        return components
+    kinds = [_a2ui_root_type(component) for component in components]
+    has_summary = "JudgmentSummary" in kinds
+    # 주소 저장과 명시적 도면 요청이 병렬로 실행되거나 이전 버퍼를 재개하면,
+    # 동일 메시지에서 먼저 준비한 업로드 전용 카드 대신 마지막 카드를 쓴다.
+    request = max(
+        (i for i, kind in enumerate(kinds) if kind == "FloorplanRequest"), default=-1
+    )
     return [
         component
-        for component in components
-        if _a2ui_root_type(component) != "ConsultationHandoff"
+        for i, (kind, component) in enumerate(zip(kinds, components, strict=True))
+        if not (has_summary and kind == "ConsultationHandoff")
+        and (kind != "FloorplanRequest" or i == request)
     ]
 
 
@@ -370,6 +374,7 @@ class AgentRunner:
             session_id=session_id, owner_user_id=owner_user_id
         )
         self._run_context = RunContext()
+        self._run_model: str | None = None
 
     async def _build_agent(self) -> Any:
         settings = get_settings()
@@ -410,7 +415,10 @@ class AgentRunner:
             log.warning("session_context_build_failed", run_id=str(self.run_id))
         checkpointer = await get_checkpointer()
         return build_agent(
-            tools=tools, checkpointer=checkpointer, session_context=session_context
+            tools=tools,
+            checkpointer=checkpointer,
+            session_context=session_context,
+            run_model=self._run_model,
         )
 
     async def _is_cancelled(self) -> bool:
@@ -456,7 +464,7 @@ class AgentRunner:
             try:
                 if create_run:
                     try:
-                        await main_flow.create_agent_run(
+                        created = await main_flow.create_agent_run(
                             run_id=self.run_id,
                             session_id=self.session_id,
                             owner_user_id=self.owner_user_id,
@@ -464,6 +472,7 @@ class AgentRunner:
                             input_summary={"content_chars": len(user_message)},
                             owner_is_anonymous=self.owner_is_anonymous,
                         )
+                        self._run_model = created["model"]
                     except ZippinException as exc:
                         if exc.code == "AGENT_RUN_ALREADY_ACTIVE":
                             owns_run = False
@@ -533,12 +542,18 @@ class AgentRunner:
                     # 시작 안 되면 finally 가 running 으로 남은 row 를 풀어 준다
                     # (#resume-claim-orphan). 점유 실패는 SSE error 로 알린다.
                     try:
-                        await main_flow.claim_resumable_agent_run(
+                        claimed = await main_flow.claim_resumable_agent_run(
                             session_id=self.session_id,
                             run_id=self.run_id,
                             owner_user_id=self.owner_user_id,
                             owner_is_anonymous=self.owner_is_anonymous,
                         )
+                        # 같은 체크포인트를 재개할 때는 최초 런의 모델을 유지한다.
+                        if claimed["model"] in (
+                            settings.agent_model,
+                            main_flow.SOL_MODEL,
+                        ):
+                            self._run_model = claimed["model"]
                     except ZippinException as exc:
                         owns_run = False
                         yield sse.error(

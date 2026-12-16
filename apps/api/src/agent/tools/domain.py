@@ -247,66 +247,6 @@ async def search_address_impl(*, keyword: str) -> dict[str, Any]:
     )
 
 
-async def lookup_floorplan_candidates_impl(*, session_id: uuid.UUID) -> dict[str, Any]:
-    """INPUT-lookupFloorplanCandidates — 확정 주소(아파트명)로 내부 보유 도면 카탈로그를
-    검색한다(기능명세서 §2.2, 플로우: 주소→보유 도면 확인→없으면 업로드).
-
-    후보가 있으면(count>0) 사용자가 고르게 하고, 없으면(count==0) 직접 업로드를 요청한다.
-    카탈로그가 미큐레이션이면 보통 0건이라 업로드로 흐른다.
-
-    **현재 에이전트 도구로 등록돼 있지 않다**(``tools/__init__.py`` 의
-    #internal-floorplan-lookup-disabled 참조): 카탈로그가 비어 있는 동안 "보유 도면 없음"
-    답변이 상담 인력의 답과 어긋나 신뢰를 깎았다. impl 과 단위 테스트는 카탈로그 적재 뒤
-    재등록할 수 있게 그대로 둔다.
-    """
-
-    try:
-        addr = await main_flow.get_session_address(session_id)
-    except Exception as exc:  # noqa: BLE001 - 구조화 에러로 degrade
-        return _safe_error(
-            exc, "FLOORPLAN_LOOKUP_FAILED", tool="lookup_floorplan_candidates"
-        )
-    apartment = addr.get("apartment_name") if isinstance(addr, dict) else None
-    dong = addr.get("building_dong") if isinstance(addr, dict) else None
-    if not apartment:
-        return _ok(
-            candidates=[],
-            count=0,
-            summary="아직 아파트명이 확정되지 않아 보유 도면을 찾지 못했어요.",
-        )
-    try:
-        rows = await main_flow.search_floorplan_catalog(
-            apartment_name=apartment, building_dong=dong, limit=10
-        )
-    except Exception as exc:  # noqa: BLE001
-        return _safe_error(
-            exc, "FLOORPLAN_LOOKUP_FAILED", tool="lookup_floorplan_candidates"
-        )
-    candidates = [
-        {
-            "floorplan_id": str(r.get("id")),
-            "apartment_name": r.get("apartment_name"),
-            "building_dong": r.get("building_dong"),
-            "size_type": r.get("size_type"),
-            "exclusive_area_m2": (
-                float(r["exclusive_area_m2"])
-                if r.get("exclusive_area_m2") is not None
-                else None
-            ),
-        }
-        for r in rows
-    ]
-    return _ok(
-        candidates=candidates,
-        count=len(candidates),
-        summary=(
-            f"내부 보유 도면 {len(candidates)}건을 찾았어요."
-            if candidates
-            else "내부 보유 도면이 없어 직접 올려주셔야 해요."
-        ),
-    )
-
-
 # run_home_check 백그라운드 태스크 강참조(GC 방지). 라우터의 BackgroundTasks 와 동일한
 # "응답 후 처리" 패턴을 에이전트 런타임에서 재현한다.
 _home_check_tasks: set[Any] = set()
@@ -904,8 +844,10 @@ async def emit_floorplan_request_impl(
     run_id: uuid.UUID,
     session_id: uuid.UUID | None = None,
     reason: str | None = None,
+    work_enabled: bool = False,
+    after_address_confirmation: bool = False,
 ) -> dict[str, Any]:
-    """다음 답변에 **도면 업로드 카드(FloorplanRequest)** 를 첨부한다.
+    """다음 답변에 도면 선택·업로드 카드(FloorplanRequest)를 첨부한다.
 
     평면도가 아직 첨부되지 않았을 때는 물론, **다른 도면으로 재업로드가 필요할 때**
     (분석 결과 벽·창호 후보 0 등)도 호출된다. 본문에 업로드 방법을 텍스트로
@@ -919,21 +861,44 @@ async def emit_floorplan_request_impl(
     실패 시엔 스탬프를 생략한다(구 카드와 같은 보수적 동작으로 폴백).
     """
 
-    props: dict[str, Any] = {}
-    if isinstance(reason, str) and reason.strip():
-        props["reason"] = reason.strip()
     ok, asset_id = await _card_asset_stamp(
         run_context=run_context, session_id=session_id
     )
+    if after_address_confirmation and (not ok or asset_id is not None):
+        # 주소를 보완했다고 이미 첨부한 도면을 교체하라는 카드를 띄우지 않는다.
+        return _ok(floorplan_card=False)
+    props: dict[str, Any] = {}
     if ok:
         props["prior_asset_id"] = asset_id
+    revision = None
+    if work_enabled and session_id and ok and asset_id is None:
+        try:
+            from ...services.work_floorplans import address_revision
+
+            address = await main_flow.get_session_address(session_id)
+            if address:
+                revision = address_revision(address)
+        except Exception:  # noqa: BLE001 - 조회 준비 실패 시 일반 업로드는 유지
+            log.warning("work_floorplan_revision_unavailable", run_id=str(run_id))
+    if revision:
+        # 주소 upsert 시 address_id는 유지된다. 내용에 묶인 서명만 카드로 내보낸다.
+        # 실제 후보·토큰·검색 상태 및 표시 문구는 세션 소유자에게만 직접 전달한다.
+        props["work_address_revision"] = revision
+    elif isinstance(reason, str) and reason.strip():
+        props["reason"] = reason.strip()
+    # 한 턴에 confirm_address와 명시적 요청이 겹쳐도 같은 카드가 두 번 검색하지 않는다.
+    key = (ok, asset_id, revision)
+    if key in run_context.floorplan_requests:
+        return _ok(floorplan_card=True, duplicate=True, await_attachment=True)
     spec = {
         "root": "fp",
         "elements": {"fp": {"type": "FloorplanRequest", "props": props}},
     }
-    return await emit_ui_component_impl(
+    run_context.floorplan_requests.add(key)
+    result = await emit_ui_component_impl(
         run_context=run_context, run_id=run_id, components=[spec]
     )
+    return {**result, "floorplan_card": True, "await_attachment": True}
 
 
 #: judgment_schema.wall_objects.wall_type → 오버레이 class_name (재구성 폴백용 역매핑).
@@ -1318,6 +1283,7 @@ class RunContext:
     def __init__(self) -> None:
         self.pending_ui_components: list[dict[str, Any]] = []
         self.pending_judgment_snapshot: dict[str, Any] | None = None
+        self.floorplan_requests: set[tuple[bool, str | None, str | None]] = set()
         # 분석을 시작한 시점의 세션 입력 지문 (selected_floorplan_asset_id, address_id).
         # 첫 분석 도구(segment_floorplan)가 기록하고, evaluate_rules 가 verdict 영속을
         # 이 지문 기준 조건부로 만들어, 분석 도중 입력이 바뀌면 stale 판정을 막는다

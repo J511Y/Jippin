@@ -175,6 +175,8 @@ class Settings(BaseSettings):
     # 대화형 에이전트 모델. 2026-08-19 gpt-5.4-mini → gpt-5.6-luna 로 상향(VLM 과 동일
     # 모델이지만 설정은 vlm_model 과 분리 유지 — 독립적으로 되돌릴 수 있게).
     agent_model: str = Field(default="openai:gpt-5.6-luna")
+    # ADR-0013. 신규 대화만 분할하며 VLM·확장 판정이 상속하는 agent_model은 바꾸지 않는다.
+    agent_sol_percent: int = Field(default=0, ge=0, le=100)
     # 단일 런 wall-clock 상한 — 초과 시 done/error 로 마감하고 체크포인터에 보존.
     # GPU 전환(2026-08-26) 후 세그멘테이션은 콜드스타트 폴링 ≤60s + 추론 ≤60s 로 줄었지만,
     # VLM(60s)·에이전트 왕복·멀티턴 여유로 1200s 를 유지한다 — 바깥 예산이 안쪽 대기
@@ -587,6 +589,8 @@ class Settings(BaseSettings):
             )
         # OpenAI 모델인데 키가 없으면 모든 런이 _build_agent 에서 깨진다 — 사용자가
         # 깨진 채팅을 보는 대신 부팅 시점에 차단한다(서비스는 unavailable 로 유지).
+        if self.agent_sol_percent and not self.agent_model.startswith("openai:"):
+            raise ValueError("AGENT_SOL_PERCENT requires an OpenAI AGENT_MODEL.")
         if (
             self.agent_enabled
             and self.agent_model.startswith("openai")
