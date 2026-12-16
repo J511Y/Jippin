@@ -146,6 +146,7 @@ def candidates(address: Address) -> tuple[str, list[Plan]]:
         addressed = True
         if row["file_id"] is None:
             no_index |= not row.get("indexed")
+            pending |= bool(row.get("held_format"))
             continue
         if not is_as_built(row):
             continue
@@ -168,6 +169,8 @@ def candidates(address: Address) -> tuple[str, list[Plan]]:
             continue
         if key in seen:
             continue
+        if attempted >= 12:
+            break
         attempted += 1
         try:
             plan = (
@@ -180,8 +183,9 @@ def candidates(address: Address) -> tuple[str, list[Plan]]:
         except OSError:
             inaccessible = True
         except (ValueError, Image.DecompressionBombError):
-            if not approval and folder:
+            if not approval and folder and not preparing:
                 prioritize(folder, file_id)
+                preparing = True
             continue
         else:
             seen.add(key)
@@ -190,7 +194,7 @@ def candidates(address: Address) -> tuple[str, list[Plan]]:
                 for prev in plans
             ):
                 plans.append(plan)
-        if len(plans) == 4 or attempted >= 12:
+        if len(plans) == 4:
             break
     if plans:
         return "found", plans

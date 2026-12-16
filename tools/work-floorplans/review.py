@@ -22,6 +22,7 @@ from work import (
     query,
     read_file,
     source,
+    source_image,
 )
 
 
@@ -49,7 +50,7 @@ def review(address: Address, args: argparse.Namespace) -> None:
         try:
             kind, raw = source(row)
             sha = digest(raw)
-            fp = Fingerprint.of(image(raw))
+            fp = Fingerprint.of(source_image(raw))
         except (ValueError, OSError):
             print(json.dumps({"file_id": str(file_id), "unreadable": True}))
             continue

@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 SQL = Path(__file__).with_name("lookup.sql").read_text("utf-8")
 DIGEST = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 TEXT = Annotated[str, Field(max_length=256)]
-KINDS = {"준공도면.jpg": "as_built", "변경전-모형.jpg": "before"}
+AS_BUILT = ("준공도면.jpg", "준공도면.jpeg", "준공도면.png")
 PROVINCES = {
     "서울": "서울특별시",
     "부산": "부산광역시",
@@ -209,8 +209,12 @@ def read_file(root: Path, relative: str) -> bytes:
         return data
 
 
+def _basename(row: dict) -> str:
+    return unicodedata.normalize("NFC", row["local_path"].split("/")[-1]).lower()
+
+
 def is_as_built(row: dict) -> bool:
-    return normalize(row["local_path"].split("/")[-1]).lower() == "준공도면.jpg"
+    return _basename(row) in AS_BUILT
 
 
 def source(row: dict) -> tuple[str, bytes]:
@@ -220,12 +224,11 @@ def source(row: dict) -> tuple[str, bytes]:
     folder = unc(row["smb_folder_path"])
     root = unc(os.environ["CASE_FOLDER_ROOT"])
     path = row["local_path"]
-    name = normalize(path.split("/")[-1]).lower()
     if (
         not root.startswith("//")
         or not folder.startswith(root + "/")
         or not unc(root + "/" + path).startswith(folder + "/")
-        or name not in KINDS
+        or not is_as_built(row)
     ):
         raise ValueError("case boundary")
     mount = Path(os.environ["CASE_FOLDER_STORAGE_ROOT"])
@@ -239,21 +242,54 @@ def source(row: dict) -> tuple[str, bytes]:
         raw = read_file(mount, path)
     if len(raw) != row["size_bytes"]:
         raise ValueError("stale")
-    return KINDS[name], raw
+    return "as_built", raw
 
 
 def digest(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def image(raw: bytes) -> Image.Image:
-    with Image.open(BytesIO(raw), formats=["JPEG"]) as original:
+def _decode(raw: bytes, formats: list[str]) -> Image.Image:
+    with Image.open(BytesIO(raw), formats=formats) as original:
         if original.width * original.height > 24_000_000:
             raise ValueError("pixel budget")
+        if original.format == "PNG":
+            if original.n_frames != 1 or original.mode not in (
+                "1",
+                "L",
+                "P",
+                "RGB",
+                "LA",
+                "RGBA",
+            ):
+                raise ValueError("unsupported sheet")
+            # Reject corrupt or incomplete PNG exports before flattening.
+            with Image.open(BytesIO(raw), formats=["PNG"]) as check:
+                check.verify()
+        # Decode only the primary frame, including phone JPEGs with a gain map.
         original.load()
-        img = ImageOps.exif_transpose(original).convert("RGB")
+        ImageOps.exif_transpose(original, in_place=True)
+        if "A" in original.getbands() or "transparency" in original.info:
+            # Hidden RGB behind transparent pixels must never become visible.
+            rgba = original.convert("RGBA")
+            img = Image.new("RGB", original.size, "white")
+            img.paste(rgba, mask=rgba.getchannel("A"))
+        else:
+            img = original.convert("RGB")
         img.info.clear()
         return img
+
+
+def source_image(raw: bytes) -> Image.Image:
+    """Work-side originals. All derived images still go through JPEG validation."""
+    try:
+        return _decode(raw, ["JPEG", "PNG"])
+    except (Image.DecompressionBombError, SyntaxError, OSError) as exc:
+        raise ValueError("unsupported sheet") from exc
+
+
+def image(raw: bytes) -> Image.Image:
+    return _decode(raw, ["JPEG"])
 
 
 def jpeg(img: Image.Image, edge: int, quality: int, limit: int) -> bytes:
