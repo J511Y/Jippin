@@ -1,3 +1,4 @@
+import { MantineThemeProvider, Modal } from '@mantine/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@/test-utils';
 import { ChatActionsProvider, CurrentAssistantTurn } from '@/components/agent/chat-actions';
@@ -12,6 +13,14 @@ vi.mock('@/lib/analytics/sessions-funnel', () => ({ trackPrecheckFloorplanAttach
 vi.mock('@/lib/sessions/api', () => ({ getSession: vi.fn(), createFloorplanAsset: vi.fn() }));
 vi.mock('@/lib/sessions/upload', () => ({ uploadSessionFloorplan: vi.fn(), deleteSessionFloorplan: vi.fn() }));
 vi.mock('@/lib/leads/ensure-anonymous-session', () => ({ ensureAnonymousSession: vi.fn() }));
+
+// 확대창 닫기 직후 테스트가 끝나도 jsdom 해제 뒤에 전환 콜백이 남지 않게 한다.
+// 실제 Modal의 포털과 버튼, 키보드 동작은 그대로 사용한다.
+const previewTheme = {
+  components: {
+    Modal: Modal.extend({ defaultProps: { transitionProps: { duration: 0, exitDuration: 0 } } })
+  }
+};
 
 const candidate = { kind: 'as_built', preview_base64: '/9j/AA==', token: 'private-token' };
 const found = {
@@ -34,7 +43,9 @@ function card({ active = true, prior = null, preview = false, revision = 'revisi
       selectedFloorplanAssetId: prior, simulateUploads: preview
     }}>
       <CurrentAssistantTurn.Provider value={active}>
-        <FloorplanRequestCard payload={{ prior_asset_id: prior, work_address_revision: revision }} />
+        <MantineThemeProvider theme={previewTheme}>
+          <FloorplanRequestCard payload={{ prior_asset_id: prior, work_address_revision: revision }} />
+        </MantineThemeProvider>
       </CurrentAssistantTurn.Provider>
     </ChatActionsProvider>
   );
@@ -66,6 +77,7 @@ describe('평면도 선택', () => {
     fireEvent.click(await screen.findByRole('button',{name:/AI 참고도 비교하기/}));
     expect(await screen.findByText(/다시 그린 참고도/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button',{name:'돌아가기'}));
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(post).toHaveBeenCalledTimes(1);
     expect(sendMessage).not.toHaveBeenCalled();
   });
@@ -157,7 +169,10 @@ describe('평면도 선택', () => {
     const option = await screen.findByRole('button', { name: /가상로 12/ });
     expect(sendMessage).not.toHaveBeenCalled();
     fireEvent.click(option);
-    expect(sendMessage).toHaveBeenCalledWith('이 주소로 평면도를 찾아 주세요. 서울 강서구 가상로 12 (가상아파트)');
+    expect(sendMessage).toHaveBeenCalledWith(
+      '이 주소로 평면도를 찾아 주세요. 서울 강서구 가상로 12 (가상아파트)', undefined,
+      { road_address: '서울 강서구 가상로 12', apartment_name: '가상아파트' }
+    );
     expect(post).toHaveBeenCalledTimes(1);
   });
 

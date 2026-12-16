@@ -4,9 +4,10 @@ import json
 import os
 import tempfile
 import time
+from collections import Counter
 from uuid import UUID
 
-from layout import VERSION, geometry, render
+from layout import QUALITY_VERSION, VERSION, geometry, render
 from local_walls import infer
 from work import digest, source
 
@@ -40,8 +41,36 @@ def version(row):
     )
 
 
+_HOLD_GROUPS = {
+    "insufficient evidence": "confidence",
+    "invalid structure": "structure",
+    "unusual bounds": "bounds",
+    "unexpected density": "density",
+    "incomplete segmentation": "incomplete",
+    "empty segmentation": "incomplete",
+    "no walls": "incomplete",
+    "oversize": "bounds",
+}
+
+
 class LayoutHeld(ValueError):
-    """The current model rejected these bytes. Retry on file or model change."""
+    """The current model rejected these bytes. Retry on file, model or quality policy change."""
+
+    def __init__(self, group=None):
+        self.group = group if group in _HOLD_GROUPS.values() else "other"
+        super().__init__(self.group)
+
+
+def deferred_stats(delayed):
+    # Never copy images, paths, exception messages or file IDs into progress.
+    groups = Counter()
+    for v in delayed.values():
+        if v.get("reason") == "LayoutHeld":
+            group = v.get("group")
+            groups[group if group in _HOLD_GROUPS.values() else "other"] += 1
+        else:
+            groups["retry"] += 1
+    return {"deferred": len(delayed), "deferred_groups": dict(groups)}
 
 
 def make_layout(row, folder, handler):
@@ -51,24 +80,47 @@ def make_layout(row, folder, handler):
     cached = read(target)
     changed = cached.get("version") != VERSION or cached.get("source_sha256") != key
     if not changed and cached.get("held"):
-        raise LayoutHeld()
+        if cached.get("quality_version") == QUALITY_VERSION:
+            raise LayoutHeld(cached.get("group"))
+        # Earlier holds contain no geometry. Re-evaluate just once per hash.
+        changed = True
     model = handler() if changed else None
     try:
         if changed:
             cached = {"version": VERSION, **infer(model, raw)}
         data = geometry(cached["result"])
         render(data)
-    except ValueError:
+    except ValueError as exc:
         # A failed quality check must not consume another inference per duplicate.
         # Model startup, mount and I/O failures remain retryable.
-        atomic(target, {"version": VERSION, "source_sha256": key, "held": True})
-        raise LayoutHeld() from None
+        held = LayoutHeld(_HOLD_GROUPS.get(str(exc)))
+        atomic(
+            target,
+            {
+                "version": VERSION,
+                "source_sha256": key,
+                "held": True,
+                "quality_version": QUALITY_VERSION,
+                "group": held.group,
+            },
+        )
+        raise held from None
     if changed:
         atomic(target, cached)
     return {"sha": key, "case": str(row["case_id"]), "version": version(row)}
 
 
-def cycle(rows, folder, handler, *, bulk=False, new_cases=(), limit=1, now=time.time):
+def cycle(
+    rows,
+    folder,
+    handler,
+    *,
+    bulk=False,
+    new_cases=(),
+    limit=1,
+    now=time.time,
+    on_start=None,
+):
     folder.mkdir(exist_ok=True, mode=0o700, parents=True)
     index = folder / "ready.json"
     errors = folder / "deferred.json"
@@ -90,7 +142,12 @@ def cycle(rows, folder, handler, *, bulk=False, new_cases=(), limit=1, now=time.
     delayed = {
         k: v
         for k, v in read(errors).items()
-        if k in active and v["version"] == version(active[k])
+        if k in active
+        and v["version"] == version(active[k])
+        and (
+            v.get("reason") != "LayoutHeld"
+            or v.get("quality_version") == QUALITY_VERSION
+        )
     }
     counts = {"processed": 0, "held": 0}
     jobs = []
@@ -112,7 +169,20 @@ def cycle(rows, folder, handler, *, bulk=False, new_cases=(), limit=1, now=time.
     jobs.sort(key=lambda t: (t[0], str(active[t[1]]["case_id"]) in served))
     # Publish removals before slow inference; never expose a partial manifest.
     atomic(index, ready)
-    for _, key in jobs[:limit]:
+    for i, (_, key) in enumerate(jobs[:limit]):
+        if on_start is not None:
+            # Large sheets can take minutes. Publish counts without file IDs or
+            # source paths before entering the model, including the first sheet.
+            on_start(
+                {
+                    **counts,
+                    "processing": 1,
+                    "queued": len(jobs) - i - 1,
+                    "available": len(ready),
+                    "unique": len({v["sha"] for v in ready.values()}),
+                    **deferred_stats(delayed),
+                }
+            )
         row = active[key]
         try:
             ready[key] = make_layout(row, folder, handler)
@@ -125,15 +195,18 @@ def cycle(rows, folder, handler, *, bulk=False, new_cases=(), limit=1, now=time.
                 "until": now() + (86400 if isinstance(exc, ValueError) else 1800),
                 "version": version(row),
                 "reason": type(exc).__name__,
+                "quality_version": QUALITY_VERSION,
+                "group": exc.group if isinstance(exc, LayoutHeld) else "retry",
             }
             counts["held"] += 1
     atomic(errors, delayed)
     return {
         **counts,
+        "processing": 0,
         "queued": max(0, len(jobs) - limit),
         "available": len(ready),
         "unique": len({v["sha"] for v in ready.values()}),
-        "deferred": len(delayed),
+        **deferred_stats(delayed),
     }
 
 
