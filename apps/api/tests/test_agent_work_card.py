@@ -84,10 +84,15 @@ async def test_confirm_auto_card_once_per_revision(monkeypatch):
     )
     assert result["floorplan_card"] is result["await_attachment"] is True
     assert "revision-" not in str(result)
+    assert "방 배치" in result["floorplan_guidance"]
+    assert "테스트로" not in result["floorplan_guidance"]
     replies = await asyncio.gather(
         *(tools["emit_floorplan_request"].ainvoke({}) for _ in range(2))
     )
     assert all(reply["duplicate"] for reply in replies)
+    assert all(
+        reply["floorplan_guidance"] == result["floorplan_guidance"] for reply in replies
+    )
     assert len(fake.agent_runs[rid]["pending_ui"]) == 1
     await tools["confirm_address"].ainvoke({"unit_ho": "201"})
     cards, _ = ctx.drain_ui()
@@ -103,7 +108,11 @@ async def test_disabled_or_missing_address_allows_upload(monkeypatch, enabled):
     if not enabled:
         res = await tools["confirm_address"].ainvoke({"road_address": "테스트로 1"})
         assert not res.get("floorplan_card")
-    await tools["emit_floorplan_request"].ainvoke({})
+    request = await tools["emit_floorplan_request"].ainvoke({})
+    guidance = request["floorplan_guidance"]
+    assert ("지역과 아파트 이름" in guidance) is enabled
+    assert ("직접 첨부용" in guidance) is not enabled
+    assert "needs_address" not in guidance
     cards, _ = ctx.drain_ui()
     assert len(cards) == 1
     props = {"prior_asset_id": None}
@@ -118,7 +127,9 @@ async def test_existing_asset_skips_search_and_permits_replacement(monkeypatch):
     fake.sessions[sid]["selected_floorplan_asset_id"] = aid
     await tools["confirm_address"].ainvoke({"road_address": "테스트로 1"})
     assert not ctx.pending_ui_components
-    await tools["emit_floorplan_request"].ainvoke({"reason": "다른 도면"})
+    result = await tools["emit_floorplan_request"].ainvoke({"reason": "다른 도면"})
+    assert "직접 첨부용" in result["floorplan_guidance"]
+    assert str(aid) not in result["floorplan_guidance"]
     assert ctx.pending_ui_components[0]["elements"]["fp"]["props"] == {
         "prior_asset_id": str(aid),
         "reason": "다른 도면",
