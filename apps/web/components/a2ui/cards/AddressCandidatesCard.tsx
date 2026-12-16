@@ -97,16 +97,15 @@ export function AddressCandidatesCard({
         검색된 후보 {payload.candidates.length}곳 중 하나를 선택해 주세요.
       </Text>
 
-      <Stack gap={8} role="list">
+      <Stack gap={8} role="group" aria-labelledby={titleId}>
         {payload.candidates.map((candidate, index) => (
           <UnstyledButton
             key={candidate.id}
-            role="listitem"
             className="a2ui-option"
             data-disabled={disabled ? 'true' : undefined}
             disabled={disabled}
             onClick={() => handleSelect(candidate)}
-            aria-label={`주소 선택: ${candidate.road_address}`}
+            aria-label={`주소 선택 ${candidate.road_address} ${candidate.building_name ?? ''} ${candidate.jibun_address ?? ''}`.trim()}
           >
             <span className="a2ui-option__index" aria-hidden>
               {index + 1}
@@ -138,7 +137,7 @@ export function AddressCandidatesCard({
                       />
                       <Text
                         size="xs"
-                        fw={500}
+                        fw={600}
                         c="var(--jippin-brand-professional)"
                         style={{ wordBreak: 'keep-all' }}
                       >

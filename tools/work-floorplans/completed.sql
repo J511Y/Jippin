@@ -1,0 +1,21 @@
+-- Read current permit status, including completions that predate the portfolio outbox.
+-- Reconcile late files on subsequent passes, regardless of website delivery status.
+WITH completed AS (
+    SELECT case_id, max(status_changed_at) AS completed_at
+    FROM services
+    WHERE deleted_at IS NULL AND service_type = 'permit' AND status = 'done'
+    GROUP BY case_id
+)
+SELECT c.id AS case_id, c.smb_folder_path, f.id AS file_id, f.local_path,
+       f.size_bytes, f.filesystem_modified_at
+FROM completed p JOIN cases c ON c.id = p.case_id
+JOIN files f ON f.case_id = c.id
+WHERE c.deleted_at IS NULL AND c.status <> 'canceled'
+  AND c.smb_folder_path IS NOT NULL
+  AND f.storage_scope = 'case_folder'
+  AND f.deleted_at IS NULL AND f.missing_at IS NULL
+  AND f.size_bytes BETWEEN 1 AND 33554432
+  AND f.pixel_width IS DISTINCT FROM 0 AND f.pixel_height IS DISTINCT FROM 0
+  AND lower(normalize(regexp_replace(f.local_path, '^.*/', ''), NFC))
+      IN ('준공도면.jpg', '변경전-모형.jpg')
+ORDER BY p.completed_at DESC NULLS LAST, f.last_seen_at DESC NULLS LAST, f.id;

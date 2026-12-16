@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>도면 가리기 · 집핀</title>
+<style>
+:root{--primary:#147A73;--ink:#0D1B2A;--copy:#48606A;--surface:#F7FBFA;--border:#D9E3E1;--navy:#153B5C}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;font:16px/1.55 Pretendard,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif;color:var(--ink);word-break:keep-all}
+main{max-width:1440px;margin:auto;padding:16px clamp(12px,3vw,40px)}
+header,nav,section,.group{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+header,nav,section{justify-content:space-between}
+h1{font-size:1.5rem;margin:0}
+strong{color:var(--primary)}
+p,small,output{color:var(--copy);font-size:.9rem;margin:8px 0}
+button{min-height:44px;min-width:44px;border:1px solid var(--border);background:white;color:var(--navy);font:inherit;font-size:.9rem;font-weight:600;padding:8px 12px;border-radius:8px;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+button:not(:disabled):hover{border-color:var(--primary)}
+button[aria-pressed=true],.primary{background:var(--primary);color:white;border-color:var(--primary)}
+:focus-visible{outline:3px solid var(--primary);outline-offset:3px}
+nav{padding:12px 0;border-top:1px solid var(--border);margin-top:12px}
+#view{height:clamp(300px,60dvh,900px);overflow:auto;display:grid;justify-items:safe center;align-items:safe center;overscroll-behavior:contain;border:1px solid var(--border);border-radius:12px;background-color:var(--surface);background-image:linear-gradient(to right,#147a730c 1px,transparent 1px),linear-gradient(#147a730c 1px,transparent 1px);background-size:24px 24px}
+#empty{text-align:center;padding:20px}
+#sheet{position:relative;box-shadow:0 0 0 1px var(--border)}
+canvas{display:block;width:100%;height:auto;touch-action:none;cursor:crosshair}
+#rect{position:absolute;outline:2px dashed var(--primary);pointer-events:none;background:#147a7322}
+#marks{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+#marks span{position:absolute;border:2px dashed var(--navy);background:#153b5c22}
+#marks .mask{border:2px solid var(--primary);background:#147a731a}
+section{margin-top:12px}
+@media(max-width:640px){#view{height:47dvh}button{padding:7px 10px}nav{gap:6px}section button{flex:1}}
+</style>
+<main>
+<header>
+  <div><strong>집핀 · 사내 검수</strong><h1>도면 가리기</h1></div>
+  <div class="group">
+    <button id="open">JPEG 열기</button>
+    <button id="detect" hidden disabled>치수 자동 가리기</button>
+    <button id="load" disabled>자동 가림 불러오기</button>
+    <input id="sidecar" type="file" accept=".json,application/json" hidden>
+  </div>
+  <input id="pick" type="file" accept="image/jpeg,.jpg,.jpeg" hidden>
+</header>
+<p>이 기기에서만 편집해요. 치수, 면적, 동·호수와 개인정보를 가리고 벽이나 창이 잘리지 않았는지 확인하세요.</p>
+<nav aria-label="편집 도구" hidden>
+  <div class="group">
+    <button id="mask">가리기</button><button id="remove">가림 지우기</button><button id="crop">자르기</button><button id="pan">이동</button>
+    <button id="check" hidden>확인할 곳 표시</button>
+    <button id="nextMark" hidden>다음 확인 위치</button>
+  </div>
+  <div class="group">
+    <button id="undo" title="Ctrl+Z">실행 취소</button><button id="redo" title="Ctrl+Shift+Z">다시 실행</button>
+    <button id="compare">편집 전 보기</button>
+  </div>
+  <div class="group">
+    <button id="out" aria-label="축소">−</button><button id="fit" title="화면에 맞추기">맞춤</button>
+    <button id="in" aria-label="확대">＋</button>
+  </div>
+</nav>
+<p id="tip" hidden></p>
+<div id="view" tabindex="0" role="region" aria-label="검수 화면">
+  <div id="empty"><strong>초안 또는 원본 JPEG를 열어 주세요</strong><p id="startTip">자동 가림을 수정하려면 원본을 열고 JSON 파일을 불러오세요.</p><small>JPEG 한 장 · 최대 32 MiB, 2,400만 화소</small></div>
+  <div id="sheet" hidden><canvas aria-label="검수 중인 도면"></canvas><div id="marks" aria-hidden="true"></div><div id="rect" hidden></div></div>
+</div>
+<section>
+  <output id="status" aria-live="polite"></output>
+  <button id="save" class="primary" disabled>새 JPEG 저장</button>
+</section>
+<p>저장해도 공개 승인은 되지 않아요. 원본과 구분해 사내 검수 폴더에 보관하세요.</p>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const localKey = null;
+$('detect').hidden = !localKey;
+if (localKey) $('startTip').textContent = '원본을 열고 치수 자동 가리기를 누르면 이 PC에서 가림 초안을 만들어요.';
+const canvas = document.querySelector('canvas'), ctx = canvas.getContext('2d', {alpha:false});
+const view = $('view'), sheet = $('sheet'), rect = $('rect'), statusLine = $('status');
+const help = {
+  mask:'숨길 내용을 여유 있게 둘러 드래그하면 흰색으로 가려져요.',
+  remove:'가림을 지우려면 초록색 실선 안을 누르세요. 초안 JPEG에 이미 합쳐진 내용은 복원할 수 없어요.',
+  crop:'남길 부분을 드래그하세요. 바깥쪽은 저장할 때 제외돼요.',
+  pan:'확대한 도면을 드래그해 이동하세요.'
+};
+let image, mode = 'mask', before = false, zoom = 1, gesture = null;
+let markIndex = -1;
+let sourceFile, pending = [], highlight = true, masks = [];
+let edits = [], count = 0, dirty = false, busy = false, origin = [0,0];
+function canSave() {
+  return !busy && !gesture && !before && count > 0 && (
+    image.width !== canvas.width || image.height !== canvas.height || masks.some(({box:[x,y,w,h]}) =>
+      x+w > origin[0] && y+h > origin[1] && x < origin[0]+canvas.width && y < origin[1]+canvas.height)
+  );
+}
+function controls() {
+  $('open').disabled = busy;
+  $('load').disabled = busy || !image;
+  $('detect').disabled = busy || !image;
+  $('open').classList.toggle('primary', !image);
+  $('detect').classList.toggle('primary', !!image && !count);
+  $('save').classList.toggle('primary', !!count);
+  $('check').hidden = before || !pending.length;
+  $('nextMark').hidden = before || !pending.length;
+  $('nextMark').disabled = busy || !!gesture;
+  $('check').setAttribute('aria-pressed', String(highlight));
+  $('check').textContent = '확인할 곳 표시 (' + pending.length + ')';
+  $('save').disabled = !canSave();
+  $('compare').disabled = busy || !count;
+  $('compare').setAttribute('aria-pressed', String(before));
+  $('compare').textContent = before ? '편집본 보기' : '편집 전 보기';
+  $('undo').disabled = busy || before || !count;
+  $('redo').disabled = busy || before || count === edits.length;
+  for (const tool of Object.keys(help)) {
+    $(tool).disabled = busy || before;
+    $(tool).setAttribute('aria-pressed', String(tool === (before ? 'pan' : mode)));
+  }
+  $('tip').hidden = !image;
+  $('tip').textContent = before ? '편집 전 화면이에요. 편집본 보기로 돌아가서 저장하세요.' : help[mode];
+  if (!before && pending.length && highlight) $('tip').textContent += ' 점선은 검토 표시예요. 민감한 정보는 직접 가려 주세요.';
+  canvas.style.cursor = before || mode === 'pan' ? 'grab' : 'crosshair';
+  $('out').disabled = zoom <= 1;
+  $('in').disabled = zoom >= 16;
+  $('fit').textContent = zoom === 1 ? '맞춤' : '맞춤 ×' + zoom;
+}
+function resize() {
+  if (!image) return;
+  const scale = Math.min((view.clientWidth-16)/canvas.width,(view.clientHeight-16)/canvas.height,1);
+  sheet.style.width = Math.max(1,Math.round(canvas.width*scale*zoom))+'px';
+}
+function changeZoom(value) {
+  if (!image || gesture) return;
+  const b = canvas.getBoundingClientRect(), v = view.getBoundingClientRect();
+  const x = (v.left + view.clientWidth/2 - b.left) / b.width;
+  const y = (v.top + view.clientHeight/2 - b.top) / b.height;
+  zoom = value; resize();
+  view.scrollLeft = x*canvas.clientWidth - view.clientWidth/2;
+  view.scrollTop = y*canvas.clientHeight - view.clientHeight/2;
+  controls();
+}
+// History contains only rectangles in the selected JPEG's original pixel space.
+function redraw() {
+  const active = edits.slice(0, before ? 0 : count);
+  const [x,y,w,h] = active.filter(e => e.tool === 'crop').at(-1)?.box || [0,0,image.width,image.height];
+  origin = [x,y];
+  if (w !== canvas.width || h !== canvas.height) { canvas.width = w; canvas.height = h; zoom = 1; }
+  ctx.drawImage(image,x,y,w,h,0,0,w,h);
+  ctx.fillStyle = '#fff';
+  const removed = new Set(active.filter(e => e.tool === 'remove').map(e => e.target));
+  masks = active.filter(e => e.tool === 'mask' && !removed.has(e));
+  // Review hints are always separate DOM elements, never exported pixels.
+  $('marks').replaceChildren();
+  function outline([l,t,width,height],kind) {
+    const el = document.createElement('span');
+    el.className = kind;
+    Object.assign(el.style,{left:(l-x)*100/w+'%',top:(t-y)*100/h+'%',width:width*100/w+'%',height:height*100/h+'%'});
+    $('marks').append(el);
+  }
+  if (!before && highlight) pending.forEach((box,i) => {
+    outline(box,'pending');
+    if (i === markIndex) $('marks').lastChild.style.borderStyle = 'double';
+  });
+  for (const e of masks) {
+    ctx.fillRect(e.box[0]-x,e.box[1]-y,e.box[2],e.box[3]);
+    if (mode === 'remove') outline(e.box,'mask');
+  }
+  resize(); controls();
+  statusLine.textContent = (before ? '편집 전' : '가림 '+masks.length+'곳')+' · '+w+' × '+h+' px';
+}
+function cancel() { gesture = null; rect.hidden = true; controls(); }
+function historyStep(delta) {
+  if (!image || busy || before || count+delta<0 || count+delta>edits.length) return;
+  cancel(); count += delta; dirty = true; redraw();
+}
+$('undo').onclick = () => historyStep(-1);
+$('redo').onclick = () => historyStep(1);
+$('compare').onclick = () => { cancel(); before = !before; redraw(); };
+$('in').onclick = () => changeZoom(zoom*2);
+$('out').onclick = () => changeZoom(zoom/2);
+$('fit').onclick = () => changeZoom(1);
+$('nextMark').onclick = () => {
+  if (before || busy || gesture || !pending.length) return;
+  const [x,y] = origin;
+  for (let n=0; n<pending.length; n++) {
+    markIndex = (markIndex+1)%pending.length;
+    const [l,t,w,h] = pending[markIndex];
+    if (l+w<=x || t+h<=y || l>=x+canvas.width || t>=y+canvas.height) continue;
+    highlight = true;
+    zoom = 4;
+    redraw();
+    view.scrollLeft = (l+w/2-x)*canvas.clientWidth/canvas.width - view.clientWidth/2;
+    view.scrollTop = (t+h/2-y)*canvas.clientHeight/canvas.height - view.clientHeight/2;
+    statusLine.textContent = '확인 위치 ' + (markIndex+1) + ' / ' + pending.length + ' · 필요한 부분을 직접 가려 주세요.';
+    return;
+  }
+  statusLine.textContent = '잘라낸 영역 안에는 확인 위치가 없어요.';
+};
+$('check').onclick = () => { highlight = !highlight; cancel(); redraw(); };
+for (const tool of Object.keys(help)) $(tool).onclick = () => { mode = tool; cancel(); redraw(); };
+window.addEventListener('resize', () => { cancel(); resize(); });
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape') cancel();
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+    e.preventDefault(); historyStep(e.shiftKey ? 1 : -1);
+  }
+});
+window.addEventListener('beforeunload', e => {
+  if (dirty) { e.preventDefault(); e.returnValue = ''; }
+});
+$('open').onclick = () => $('pick').click();
+controls();
+$('pick').onchange = async () => {
+  const file = $('pick').files[0];
+  $('pick').value = '';
+  if (!file || busy || (dirty && !confirm('저장하지 않은 편집을 지우고 다른 파일을 열까요?'))) return;
+  busy = true; cancel();
+  try {
+    if (file.size > 32*1024**2 || new DataView(await file.slice(0,2).arrayBuffer()).getUint16(0) !== 0xffd8)
+      throw new Error();
+    const next = await createImageBitmap(file,{imageOrientation:'from-image'});
+    if (next.width * next.height > 24000000 || Math.max(next.width,next.height) > 16384) {
+      next.close(); throw new Error();
+    }
+    image?.close(); image = next; sourceFile = file; pending = []; highlight = true;
+    before = dirty = false; zoom = 1; mode = 'mask'; count = 0; edits = [];
+    $('empty').hidden = true; sheet.hidden = document.querySelector('nav').hidden = false;
+    redraw();
+  } catch {
+    statusLine.textContent = '파일을 열지 못했어요. JPEG 형식과 용량, 해상도를 확인하세요.';
+  } finally { busy = false; controls(); }
+};
+$('load').onclick = () => $('sidecar').click();
+$('detect').onclick = async () => {
+  if (!localKey || !image || busy || (dirty && !confirm('편집을 자동 가림으로 교체할까요?'))) return;
+  busy = true; cancel();
+  statusLine.textContent = '이 PC에서 가로와 세로 치수를 읽고 있어요. 잠시 기다려 주세요.';
+  try {
+    const res = await fetch('/detect',{method:'POST',headers:{'Content-Type':'image/jpeg','X-Local-Key':localKey},
+      body:sourceFile,cache:'no-store',redirect:'error'});
+    if (!res.ok) throw new Error();
+    await applyDraft(await res.json());
+  } catch {
+    statusLine.textContent = '자동 가림을 마치지 못했어요. 직접 가리거나 로컬 OCR 설정을 확인하세요.';
+  } finally { busy = false; controls(); }
+};
+$('sidecar').onchange = async () => {
+  const file = $('sidecar').files[0];
+  $('sidecar').value = '';
+  if (!image || busy || !file || (dirty && !confirm('현재 편집을 자동 가림으로 교체할까요?'))) return;
+  busy = true; cancel();
+  try {
+    if (file.size > 2*1024**2) throw new Error();
+    await applyDraft(JSON.parse(await file.text()));
+  } catch {
+    statusLine.textContent = '가림 정보를 열지 못했어요. 같은 도면의 원본 JPEG와 JSON 파일인지 확인하세요.';
+  } finally { busy = false; controls(); }
+};
+async function applyDraft(data) {
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await sourceFile.arrayBuffer()));
+    const hex = Array.from(hash,n=>n.toString(16).padStart(2,'0')).join('');
+    if (hex !== data.source_sha256 || !Array.isArray(data.size) || data.size.length !== 2 ||
+        data.size[0] !== image.width || data.size[1] !== image.height) throw new Error();
+    function box(coords) {
+      if (!Array.isArray(coords) || coords.length !== 4 || !coords.every(Number.isInteger)) throw new Error();
+      const [l,t,r,b] = coords;
+      if (l < 0 || t < 0 || r <= l || b <= t || r > image.width || b > image.height) throw new Error();
+      return [l,t,r-l,b-t];
+    }
+    if (!Array.isArray(data.masks) || !Array.isArray(data.pending) ||
+        data.masks.length + data.pending.length > 10000) throw new Error();
+    const next = data.masks.map(coords => ({tool:'mask',box:box(coords)}));
+    if (data.crop != null && (data.crop[0] || data.crop[1] || data.crop[2] !== image.width || data.crop[3] !== image.height))
+      next.push({tool:'crop',box:box(data.crop)});
+    markIndex = -1; pending = data.pending.map(box);
+    edits = next; count = edits.length; before = dirty = false; mode = 'mask'; zoom = 1; highlight = true;
+    redraw();
+}
+canvas.onpointerdown = e => {
+  if (busy || gesture || !e.isPrimary || e.button !== 0) return;
+  if (!before && mode === 'remove') {
+    const b = canvas.getBoundingClientRect();
+    const x = origin[0]+(e.clientX-b.left)*canvas.width/b.width;
+    const y = origin[1]+(e.clientY-b.top)*canvas.height/b.height;
+    const target = masks.findLast(({box:[l,t,w,h]}) => x >= l && x < l+w && y >= t && y < t+h);
+    if (target) {
+      edits.length = count; edits.push({tool:'remove',target}); count++; dirty = true; redraw();
+    }
+    return;
+  }
+  canvas.setPointerCapture(e.pointerId);
+  gesture = {id:e.pointerId,x:e.clientX,y:e.clientY,left:view.scrollLeft,top:view.scrollTop,
+    tool:before ? 'pan' : mode, bounds:canvas.getBoundingClientRect()};
+  controls();
+};
+function selection(e) {
+  const g = gesture, b = g.bounds;
+  const pixel = (n,offset,extent,size) => Math.min(size,Math.max(0,(n-offset)*size/extent));
+  const x = n => pixel(n,b.left,b.width,canvas.width), y = n => pixel(n,b.top,b.height,canvas.height);
+  const left = Math.floor(x(Math.min(g.x,e.clientX))), top = Math.floor(y(Math.min(g.y,e.clientY)));
+  return [left,top, Math.ceil(x(Math.max(g.x,e.clientX)))-left, Math.ceil(y(Math.max(g.y,e.clientY)))-top];
+}
+canvas.onpointermove = e => {
+  if (gesture?.id !== e.pointerId) return;
+  if (gesture.tool === 'pan') {
+    view.scrollLeft = gesture.left + gesture.x-e.clientX;
+    view.scrollTop = gesture.top + gesture.y-e.clientY;
+    return;
+  }
+  const [x,y,w,h] = selection(e);
+  Object.assign(rect.style,{left:x/canvas.width*100+'%',top:y/canvas.height*100+'%',
+    width:w/canvas.width*100+'%',height:h/canvas.height*100+'%'});
+  rect.hidden = false;
+};
+canvas.onpointercancel = canvas.onlostpointercapture = e => { if (gesture?.id === e.pointerId) cancel(); };
+canvas.onpointerup = e => {
+  if (gesture?.id !== e.pointerId) return;
+  const tool = gesture.tool, [x,y,w,h] = selection(e);
+  cancel();
+  if (tool === 'pan' || w < 2 || h < 2) return;
+  if (tool === 'crop' && Math.min(w,h) < 64) {
+    statusLine.textContent = '남길 영역이 너무 작아요. 도면 전체를 포함해 주세요.'; return;
+  }
+  edits.length = count;
+  edits.push({tool,box:[origin[0]+x,origin[1]+y,w,h]});
+  dirty = true; count++; mode = 'mask'; redraw();
+};
+$('save').onclick = () => {
+  if (!canSave()) return;
+  if (pending.length && !confirm('점선은 저장되지 않아요. 가려야 할 정보가 모두 처리됐는지 확인하셨나요?')) return;
+  busy = true; controls();
+  // Encode visible pixels only. Never copy original EXIF, embedded thumbnails or edit history.
+  canvas.toBlob(blob => {
+    try {
+      if (!blob || blob.type !== 'image/jpeg' || blob.size > 32*1024**2) {
+        statusLine.textContent = '저장하지 못했어요. 다시 시도하거나 여백을 줄여 주세요.'; return;
+      }
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = 'jippin-review-'+Date.now()+'.jpg';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href),60000);
+      dirty = false;
+      statusLine.textContent = '다운로드를 요청했어요. 저장된 파일을 열어 가린 부분을 확인하세요.';
+    } finally { busy = false; controls(); }
+  },'image/jpeg',0.95);
+};
+</script>
+</html>

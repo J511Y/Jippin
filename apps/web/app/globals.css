@@ -498,9 +498,71 @@ a[data-faq-row]:focus-visible {
   display: flex;
   flex: 1;
   min-height: 0;
+  overflow-y: auto;
+  /* 키보드가 화면을 줄일 때 위쪽 콘텐츠도 스크롤해 접근할 수 있어야 한다. */
+  align-items: safe center;
+  justify-content: center;
+  padding: 24px 0 calc(24px + env(safe-area-inset-bottom, 0px));
+}
+
+.chat-composer:focus-within {
+  outline: 2px solid var(--jippin-brand-primary);
+  outline-offset: -1px;
+}
+
+.chat-steps,
+.chat-steps li,
+.chat-steps__number {
+  display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px 0;
+}
+
+.chat-steps {
+  list-style: none;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: var(--mantine-spacing-xs) 0;
+  gap: 4px;
+  font-size: var(--mantine-font-size-xs);
+  color: var(--jippin-brand-copy);
+  border-bottom: 1px solid var(--jippin-brand-border);
+}
+
+.chat-steps li {
+  gap: 4px;
+}
+
+.chat-steps__number {
+  width: 1.375rem;
+  height: 1.375rem;
+  border-radius: 999px;
+  border: 1px solid var(--jippin-brand-border);
+}
+
+.chat-steps li[aria-current] {
+  color: var(--jippin-brand-ink);
+  font-weight: 600;
+}
+
+.chat-steps li[aria-current] .chat-steps__number {
+  color: var(--jippin-brand-primary-fg);
+  border-color: var(--jippin-brand-primary);
+  background: var(--jippin-brand-primary);
+}
+
+.chat-steps__number[data-complete='true'] {
+  color: var(--jippin-brand-primary);
+  border-color: var(--mantine-color-jippin-2);
+  background: var(--mantine-color-jippin-0);
+}
+
+@media (min-width: 48em) {
+  .chat-steps,
+  .chat-steps li {
+    gap: var(--mantine-spacing-sm);
+    font-size: var(--mantine-font-size-sm);
+  }
 }
 
 /* 대화 스크롤 영역 — 메시지 본문. */
@@ -529,7 +591,7 @@ a[data-faq-row]:focus-visible {
   position: absolute;
   top: -48px;
   left: 50%;
-  transform: translateX(-50%);
+  translate: -50% 0;
   z-index: 5;
   background: var(--jippin-brand-surface-alt, #ffffff);
   border: 1px solid var(--jippin-brand-border);
@@ -561,6 +623,8 @@ a[data-faq-row]:focus-visible {
    스크롤 영역 최상단에 sticky 로 고정해 메시지를 스크롤해도 현재 단계가 항상 보이게 한다. */
 .plan-mobile-bar {
   position: sticky;
+  max-height: 35dvh;
+  overflow-y: auto;
   top: 0;
   z-index: 3;
   margin-bottom: 12px;

@@ -18,12 +18,12 @@ export function a2uiRootType(component: unknown): string | null {
 export function presentTurnDynamics(
   dynamics: readonly A2uiComponent[]
 ): A2uiComponent[] {
-  const hasJudgmentSummary = dynamics.some(
-    (component) => a2uiRootType(component) === 'JudgmentSummary'
-  );
-  if (!hasJudgmentSummary) return [...dynamics];
-
-  return dynamics.filter(
-    (component) => a2uiRootType(component) !== 'ConsultationHandoff'
-  );
+  const types = dynamics.map(a2uiRootType);
+  const hasJudgmentSummary = types.includes('JudgmentSummary');
+  // 같은 응답에 여러 번 붙은 도면 요청이 검색을 중복 실행하지 않게 한다.
+  const lastFloorplan = types.lastIndexOf('FloorplanRequest');
+  return dynamics.filter((_, index) => {
+    if (types[index] === 'FloorplanRequest') return index === lastFloorplan;
+    return !(hasJudgmentSummary && types[index] === 'ConsultationHandoff');
+  });
 }

@@ -39,6 +39,12 @@ def test_build_openai_model_uses_responses_api(monkeypatch) -> None:
     }
     assert "use_previous_response_id" not in captured
 
+    _build_model(settings, run_model="openai:gpt-6.2-sol")
+    assert captured["model"] == "gpt-6.2-sol"
+    assert captured["use_responses_api"] is True
+    assert captured["store"] is False
+    assert settings.agent_model == "openai:gpt-5.6-luna"
+
 
 def test_responses_v1_payload_preserves_ordered_reasoning_items() -> None:
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage

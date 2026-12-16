@@ -12,6 +12,11 @@ const judgment = {
 };
 
 describe('A2UI 턴 표시 정규화', () => {
+  it('여러 도면 요청이 있으면 마지막 요청만 노출한다', () => {
+    const old = { kind: 'floorplan-request', payload: {} };
+    const current = { type: 'FloorplanRequest', props: { work_address_revision: 'new' } };
+    expect(presentTurnDynamics([old, current])).toEqual([current]);
+  });
   it('native spec과 legacy 카드 타입을 읽는다', () => {
     expect(a2uiRootType(judgment)).toBe('JudgmentSummary');
     expect(a2uiRootType({ kind: 'consultation-handoff', payload: {} })).toBe(

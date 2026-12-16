@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import uuid
 from urllib.parse import quote
 
 import httpx
@@ -183,3 +184,34 @@ async def upload_object(
     except httpx.HTTPError:
         return False
     return response.status_code in (200, 201)
+
+
+async def discard_unlinked_work_object(
+    settings: Settings, *, session_id: uuid.UUID, user_id: uuid.UUID, path: str
+) -> None:
+    """Compensate a stale Work selection after upload, scoped to its generated key."""
+    base = storage_base(settings)
+    if (
+        base is None
+        or not path.startswith(f"{user_id}/{session_id}/work/")
+        or ".." in path
+    ):
+        return
+    headers = {
+        "Authorization": f"Bearer {settings.supabase_service_role_key}",
+        "apikey": settings.supabase_service_role_key or "",
+    }
+
+    async def remove() -> httpx.Response:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            return await client.request(
+                "DELETE",
+                f"{base}/object/{settings.session_floorplan_bucket}",
+                headers=headers,
+                json={"prefixes": [path]},
+            )
+
+    try:
+        await log_http_call("supabase_storage", "discard_unlinked_work", remove)
+    except httpx.HTTPError:
+        pass  # Best effort. Preserve the original conflict response.

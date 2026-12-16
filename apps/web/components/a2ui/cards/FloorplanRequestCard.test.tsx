@@ -255,7 +255,7 @@ describe('FloorplanRequestCard 드래그앤드롭 업로드', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '도면 첨부하고 분석' }));
     await waitFor(() =>
-      expect(sendMessage).toHaveBeenCalledWith('도면을 첨부했어요. 분석해 주세요.')
+      expect(sendMessage).toHaveBeenCalledWith('도면을 첨부했어요. 분석해 주세요.', expect.any(Function))
     );
     expect(uploadMocks.uploadSessionFloorplan).toHaveBeenCalledWith('session-1', file);
     expect(apiMocks.createFloorplanAsset).toHaveBeenCalledWith('session-1', {

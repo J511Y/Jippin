@@ -1,0 +1,225 @@
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+from io import BytesIO
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
+
+import bridge
+import duplicate_audit
+import review
+import work
+
+SEARCH = "/v1/floorplans/search"
+SELECT = "/v1/floorplans/select"
+ADDRESS = {
+    "road_address": "서울 강서구 가상로 12 (가상동)",
+    "building_dong": "101동",
+    "unit_ho": "402호",
+}
+TOKEN = "x" * 32
+
+
+def drawing(x, quality=94, exif=False):
+    img = Image.new("RGB", (512, 384), "white")
+    pen = ImageDraw.Draw(img)
+    pen.rectangle((40, 32, 448, 324), outline="black", width=6)
+    pen.line((x, 32, x, 324), fill="black", width=4)
+    out = BytesIO()
+    metadata = Image.Exif()
+    if exif:
+        metadata[270] = "SENSITIVE"
+    img.save(out, "JPEG", quality=quality, exif=metadata)
+    return out.getvalue()
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv("WORK_FLOORPLANS_TOKEN", TOKEN)
+    monkeypatch.setenv("CASE_FOLDER_ROOT", r"\\host\share")
+    monkeypatch.setenv("CASE_FOLDER_STORAGE_ROOT", str(tmp_path))
+    path = tmp_path / "approval.json"
+    path.write_bytes(b"{}")
+    monkeypatch.setenv("WORK_FLOORPLANS_APPROVALS", str(path))
+    rows = []
+    for module in (bridge, review):
+        monkeypatch.setattr(module, "query", lambda _: rows)
+    with TestClient(bridge.app, headers={"Authorization": "Bearer " + TOKEN}) as client:
+        yield client, rows, tmp_path
+
+
+def add(env, x=96, quality=94, approve=True, name="준공도면.jpg"):
+    _, rows, root = env
+    folder = "SECRET" + str(len(rows))
+    fp = root / folder / name
+    fp.parent.mkdir()
+    raw = drawing(117, exif=True)
+    fp.write_bytes(raw)
+    row = {
+        "file_id": uuid4(),
+        "case_id": uuid4(),
+        "road_addr": "서울특별시 강서구 가상로 12",
+        "jibun_addr": None,
+        "road1": None,
+        "smb_folder_path": r"\\host\share" + "\\" + folder,
+        "local_path": folder + "/" + name,
+        "size_bytes": len(raw),
+    }
+    rows.append(row)
+    if approve:
+        target = root / "reviewed.jpg"
+        target.write_bytes(drawing(x, quality, exif=True))
+        review.review(
+            work.Address(**ADDRESS),
+            argparse.Namespace(
+                command="approve",
+                file_id=row["file_id"],
+                sha256=work.digest(raw),
+                masked=target,
+            ),
+        )
+    return row
+
+
+def test_status_and_auth(env, monkeypatch):
+    client, rows, _ = env
+
+    def status(addr=ADDRESS):
+        return client.post(SEARCH, json=addr).json()["status"]
+
+    assert (
+        client.post(
+            SEARCH, json=ADDRESS, headers={"Authorization": "wrong"}
+        ).status_code
+        == 401
+    )
+    assert status({}) == "needs_address"
+    assert status({"apartment_name": "가상"}) == "needs_address"
+    assert (
+        status({**ADDRESS, "jibun_address": "인천 남동구 가상동 12"}) == "needs_address"
+    )
+    assert status() == "no_match"
+    row = add(env, approve=False)
+    assert status() == "unverified"
+    fid = row["file_id"]
+    row["file_id"] = None
+    assert status() == "not_indexed"
+    row["file_id"] = fid
+    row["road1"] = "서울 강서구 가상로 123"
+    assert status() == "needs_address"
+    monkeypatch.setattr(
+        bridge, "query", lambda _: (_ for _ in ()).throw(OSError("private"))
+    )
+    assert status() == "unavailable"
+    invalid = client.post(SEARCH, json={"foo": "SECRET"})
+    assert invalid.status_code == 422 and "SECRET" not in invalid.text
+
+
+def test_dedup_select_and_metadata(env):
+    client, rows, root = env
+    add(env)
+    add(env)  # identical masked bytes
+    add(env, quality=90)  # re-encoded
+    add(env, x=416, name="변경전-모형.JPG")  # mirrored / distinct layout
+    result = client.post(SEARCH, json=ADDRESS)
+    assert result.headers["Cache-Control"] == "no-store"
+    assert "SECRET" not in result.text and "강서구" not in result.text
+    assert result.json()["status"] == "found"
+    plans = result.json()["candidates"]
+    assert [p["kind"] for p in plans] == ["as_built", "before"]
+    preview = base64.b64decode(plans[0]["preview_base64"], validate=True)
+    assert len(preview) <= 160 * 1024 and b"SENSITIVE" not in preview
+    selected = client.post(SELECT, json={**ADDRESS, "sha256": plans[0]["sha256"]})
+    assert (
+        selected.status_code == 200 and selected.headers["Content-Type"] == "image/jpeg"
+    )
+    assert work.digest(selected.content) == plans[0]["sha256"]
+    assert b"SENSITIVE" not in selected.content
+    assert selected.content != (root / rows[0]["local_path"]).read_bytes()
+    assert (
+        client.post(
+            SELECT,
+            json={
+                "road_address": "서울 강서구 가상로 99",
+                "sha256": plans[0]["sha256"],
+            },
+        ).status_code
+        == 409
+    )
+
+
+@pytest.mark.parametrize(
+    "change", ["source", "derivative", "revocation", "case", "moved", "path", "deleted"]
+)
+def test_select_revalidation(env, change):
+    client, rows, root = env
+    row = add(env)
+    plan = client.post(SEARCH, json=ADDRESS).json()["candidates"][0]
+    if change == "source":
+        path = root / row["local_path"]
+        path.write_bytes(b"A" * row["size_bytes"])
+    elif change == "derivative":
+        next((root / "masked").glob("*.jpg")).write_bytes(b"wrong")
+    elif change == "revocation":
+        review.save({})
+    elif change == "case":
+        row["smb_folder_path"] = r"\\host\share\other"
+    elif change == "moved":
+        row["case_id"] = uuid4()
+    elif change == "path":
+        row["local_path"] = "SECRET0/../SECRET0/준공도면.jpg"
+    elif change == "deleted":
+        rows.clear()
+    assert (
+        client.post(SELECT, json={**ADDRESS, "sha256": plan["sha256"]}).status_code
+        == 409
+    )
+
+
+def test_review_output_and_limit(env, capsys):
+    client, _, _ = env
+    for n in range(5):
+        add(env, x=96 + 50 * n)
+    review.review(work.Address(**ADDRESS), argparse.Namespace(command="list"))
+    logs = capsys.readouterr().out
+    assert "SECRET" not in logs and "강서구" not in logs
+    assert json.loads(logs.splitlines()[1])["exact_duplicate"]
+    assert len(client.post(SEARCH, json=ADDRESS).json()["candidates"]) == 4
+
+
+def test_aggregate_duplicate_audit(env):
+    _, rows, root = env
+    for addr, quality in [
+        ("SECRET A", 94),
+        ("SECRET A", 94),
+        ("SECRET A", 90),
+        ("SECRET B", 94),
+        (None, 94),
+        (None, 94),
+    ]:
+        row = add(env, approve=False)
+        row["address"] = addr
+        raw = drawing(117, quality)
+        (root / row["local_path"]).write_bytes(raw)
+        row["size_bytes"] = len(raw)
+    (root / row["local_path"]).unlink()
+    report = duplicate_audit.audit(rows, delay=0)
+    assert all(isinstance(n, int) for n in report.values())
+    assert report == {
+        "indexed": 6,
+        "readable": 5,
+        "unreadable": 1,
+        "exact_unique": 2,
+        "exact_duplicate_files": 3,
+        "exact_duplicate_groups": 1,
+        "no_address": 1,
+        "visual_groups": 2,
+        "visual_duplicate_files": 2,
+        "visual_duplicate_groups": 1,
+        "visual_unclassified": 0,
+    }

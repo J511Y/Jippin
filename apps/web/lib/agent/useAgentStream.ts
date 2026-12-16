@@ -26,6 +26,21 @@ import { parseSseFrame, splitSseBuffer, type AgentSseEvent } from './sse';
 import { toolDisplay, toolStepText } from './tool-labels';
 
 export type AgentStreamStatus = 'idle' | 'streaming' | 'done' | 'error';
+type HistoryState = 'loading' | 'ready' | 'failed';
+
+// 네트워크·인증 예외, 서버 진단 문구와 내부 코드가 대화에 그대로 노출되지 않게 한다.
+const REQUEST_FAILED = '일시적으로 답변을 받지 못했어요. 잠시 후 다시 보내 주세요.';
+class ChatNotice extends Error {}
+
+function requestFailure(status: number): ChatNotice {
+  if (status === 401 || status === 403 || status === 404) {
+    return new ChatNotice('대화에 연결할 수 없어요. 처음 대화를 시작한 브라우저나 계정을 확인해 주세요.');
+  }
+  if (status === 429) {
+    return new ChatNotice('지금은 요청이 많아요. 잠시 후 다시 보내 주세요.');
+  }
+  return new ChatNotice(REQUEST_FAILED);
+}
 
 // 에이전트 SSE 전용 base URL. `/api` 프록시(Next dev / Vercel rewrite)를 거치면 응답이
 // 버퍼링되어 토큰 스트리밍이 한꺼번에 도착할 수 있다 — `NEXT_PUBLIC_AGENT_BASE_URL` 이
@@ -210,7 +225,7 @@ type HistoryItem = {
   created_at?: string;
 };
 
-// 영속된 transcript(`GET /agent/messages`)를 ChatMessage 로 변환한다. 실패는 빈 배열.
+// 영속된 transcript(`GET /agent/messages`)를 ChatMessage 로 변환한다. 실패는 null.
 // afterId 를 주면 그 메시지 **뒤**만 받는다(서버 after 커서) — 서버는 오래된 순 200건만 주므로,
 // 200건이 넘는 긴 세션에서 병합용 조회가 최신 턴을 놓치지 않게 한다(#history-after-cursor).
 async function fetchHistory(
@@ -218,15 +233,16 @@ async function fetchHistory(
   sessionId: string,
   token: string,
   afterId?: string,
-): Promise<ChatMessage[]> {
+): Promise<ChatMessage[] | null> {
   try {
     const query = afterId ? `?after=${encodeURIComponent(afterId)}` : '';
     const res = await fetch(`${base}/sessions/${sessionId}/agent/messages${query}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
-    if (!res.ok) return [];
+    if (!res.ok) return null;
     const data = (await res.json()) as { messages?: HistoryItem[] };
-    return (data?.messages ?? []).map((m) => ({
+    if (!Array.isArray(data?.messages)) return null;
+    return data.messages.map((m) => ({
       id: String(m.id),
       role: m.role === 'assistant' ? 'assistant' : 'user',
       content: typeof m.content === 'string' ? m.content : '',
@@ -237,7 +253,7 @@ async function fetchHistory(
         m.role === 'assistant' ? ((m.ui_components ?? []) as A2uiComponent[]) : undefined,
     }));
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -247,17 +263,22 @@ const HISTORY_MAX_PAGES = 20;
 
 // afterId 뒤의 메시지를 페이지가 짧아질 때까지 따라가며 모두 받는다(#history-after-cursor).
 // 오래 잠든 탭이 200건 넘게 뒤처졌어도 최신 턴까지 받고, afterId 없이 부르면 transcript
-// 전체를 받는다. 실패한(빈) 페이지에서 멈추고 그때까지 받은 것을 돌려준다.
+// 전체를 받는다. 실패한 페이지까지 받은 것은 유지하고 실패 여부를 별도로 알린다.
 async function fetchHistorySince(
   base: string,
   sessionId: string,
   getToken: () => Promise<string>,
   afterId: string | undefined,
+  onFailure?: () => void,
 ): Promise<ChatMessage[]> {
   const all: ChatMessage[] = [];
   let cursor = afterId;
   for (let page = 0; page < HISTORY_MAX_PAGES; page += 1) {
     const items = await fetchHistory(base, sessionId, await getToken(), cursor);
+    if (items === null) {
+      onFailure?.();
+      break;
+    }
     if (items.length === 0) break;
     all.push(...items);
     cursor = items[items.length - 1]!.id;
@@ -362,6 +383,7 @@ export interface PlanTodo {
 
 export interface UseAgentStream {
   messages: ChatMessage[];
+  historyState: HistoryState;
   streamingText: string;
   /** 하위호환 — 마지막 활동 한 줄. 신규 UI 는 activity 배열을 쓴다. */
   toolActivity: string | null;
@@ -371,7 +393,7 @@ export interface UseAgentStream {
   plan: PlanTodo[];
   status: AgentStreamStatus;
   error: string | null;
-  send: (content: string) => Promise<void>;
+  send: (content: string, onFailure?: () => void) => Promise<void>;
   stop: () => void;
 }
 
@@ -389,6 +411,7 @@ export function useAgentStream(
   const pollMs = options.activeRunPollMs ?? DEFAULT_ACTIVE_RUN_POLL_MS;
   const maxWaitMs = options.activeRunMaxWaitMs ?? DEFAULT_ACTIVE_RUN_MAX_WAIT_MS;
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [historyState, setHistoryState] = useState<HistoryState>('loading');
   const [streamingText, setStreamingText] = useState('');
   const [toolActivity, setToolActivity] = useState<string | null>(null);
   const [activity, setActivity] = useState<ToolActivityStep[]>([]);
@@ -505,8 +528,12 @@ export function useAgentStream(
         // 마운트/새로고침 시 영속된 transcript 를 복원한다 — 완료된 런은 resume 스트림이
         // 없어 SSE 로 다시 못 받으므로(#load-history-on-mount). 페이지를 끝까지 따라가
         // 200건이 넘는 세션도 전부 받는다. 라이브 메시지가 이미 있으면 덮어쓰지 않는다.
-        const history = await fetchHistorySince(base, sessionId, resolveToken, undefined);
+        let failed = false;
+        const history = await fetchHistorySince(base, sessionId, resolveToken, undefined, () => {
+          failed = true;
+        });
         if (ignore) return;
+        setHistoryState(failed ? 'failed' : 'ready');
         if (history.length > 0) {
           // 이 조회가 끝나기 전에 사용자가 보냈으면(기존 세션 즉시 입력) 라이브 메시지가 이미
           // 있다 — 버리지 말고 앞에 합친다(#merge-mount-history). 진행 중 전송의 버블은 그
@@ -562,6 +589,7 @@ export function useAgentStream(
           sessionId,
           resolveToken,
           lastServerMessageIdRef.current ?? undefined,
+          () => { if (!ignore) setHistoryState('failed'); },
         );
         if (ignore) return;
         mergeIncoming(later);
@@ -580,7 +608,10 @@ export function useAgentStream(
         }
         setStatus('idle');
       } catch {
-        /* 히스토리 로드/재부착 실패 — 빈 채로 시작 */
+        if (!ignore) {
+          setHistoryState('failed');
+          if (!streamingRef.current) setStatus((prev) => prev === 'streaming' ? 'idle' : prev);
+        }
       }
     })();
     return () => {
@@ -602,10 +633,13 @@ export function useAgentStream(
   ]);
 
   const send = useCallback(
-    async (content: string) => {
+    async (content: string, onFailure?: () => void) => {
       const text = content.trim();
       // 빈 sessionId(compose 단계)면 send 를 no-op 으로 둔다(SessionChat 이 세션 생성 후 재마운트).
-      if (!text || !sessionId || streamingRef.current) return;
+      if (!text || !sessionId || streamingRef.current) {
+        onFailure?.();
+        return;
+      }
 
       streamingRef.current = true;
       setError(null);
@@ -620,7 +654,7 @@ export function useAgentStream(
       const startUrl = `${base}/sessions/${sessionId}/agent/runs`;
       const resumeUrl = (id: string) =>
         `${base}/sessions/${sessionId}/agent/runs/${id}/resume`;
-      let token = await resolveToken();
+      let token: string;
 
       // body: message 가 null 이면 no-message reconnect(끊긴 런 drain).
       const bodyFor = (msg: string | null): string =>
@@ -774,7 +808,11 @@ export function useAgentStream(
               assembled = '';
               setStreamingText('');
             } else if (ev.type === 'error') {
-              setError(ev.message);
+              setError(
+                ev.error_code === 'AGENT_RUN_TIMEOUT'
+                  ? '검토 시간이 길어져 답변이 중단됐어요. 잠시 후 다시 보내 주세요.'
+                  : REQUEST_FAILED,
+              );
               if (ev.error_code === 'AGENT_RUN_ALREADY_ACTIVE') {
                 // 사전판정 뒤 generator insert 직전의 동시 시작 레이스 — 서버는 HTTP 200
                 // 스트림 안에 이 오류를 실어 보낸다(#active-run-on-race). 메시지는 아직
@@ -847,7 +885,7 @@ export function useAgentStream(
               clearWaiting(waitId);
             }
             if (settled === null) {
-              throw new Error('이전 요청을 아직 처리하고 있어요. 잠시 후 다시 보내 주세요.');
+              throw new ChatNotice('이전 요청을 아직 처리하고 있어요. 잠시 후 다시 보내 주세요.');
             }
             await syncHistory();
             if (settled === 'missing' || TERMINAL_RUN_STATUSES.includes(settled)) {
@@ -936,6 +974,8 @@ export function useAgentStream(
           },
         ]);
 
+        // 인증 갱신 실패도 catch/finally에서 처리해야 입력 잠금이 풀리고 질문이 남는다.
+        token = await resolveToken();
         let res = await deliver();
 
         // 새 런 시작 409(AGENT_RUN_ALREADY_ACTIVE)는 detail 에 active_run_id/status 를 싣는다.
@@ -947,7 +987,7 @@ export function useAgentStream(
         }
 
         if (!res.ok || !res.body) {
-          throw new Error(`에이전트 요청에 실패했습니다 (HTTP ${res.status}).`);
+          throw requestFailure(res.status);
         }
         setResumeId(res.headers.get('X-Agent-Run-Id') ?? resumableRunIdRef.current);
 
@@ -960,7 +1000,7 @@ export function useAgentStream(
           await settleConflict(await resolveActive(outcome.recovered));
           const retried = await deliver();
           if (!retried.ok || !retried.body) {
-            throw new Error(`에이전트 요청에 실패했습니다 (HTTP ${retried.status}).`);
+            throw requestFailure(retried.status);
           }
           setResumeId(retried.headers.get('X-Agent-Run-Id') ?? resumableRunIdRef.current);
           outcome = await pump(retried);
@@ -986,6 +1026,7 @@ export function useAgentStream(
           resumeModeRef.current = null;
           setStatus('done');
         } else if (runStatus === 'failed') {
+          setError((prev) => prev ?? REQUEST_FAILED);
           // conflict 로 활성 런 id 를 복구한 경우엔 비우지 않는다(다음 send 가 resume).
           if (!recovered) {
             setResumeId(null);
@@ -1001,13 +1042,16 @@ export function useAgentStream(
           errored = true;
           setStatus('error');
         }
+        if (errored) onFailure?.();
       } catch (err) {
         errored = true;
         if ((err as Error)?.name === 'AbortError') {
           setStatus('idle');
           return;
         }
-        setError((err as Error)?.message ?? '알 수 없는 오류가 발생했습니다.');
+        setStreamingText('');
+        setError(err instanceof ChatNotice ? err.message : REQUEST_FAILED);
+        onFailure?.();
         setStatus('error');
       } finally {
         streamingRef.current = false;
@@ -1049,5 +1093,5 @@ export function useAgentStream(
     setStatus('idle');
   }, []);
 
-  return { messages, streamingText, toolActivity, activity, plan, status, error, send, stop };
+  return { messages, historyState, streamingText, toolActivity, activity, plan, status, error, send, stop };
 }

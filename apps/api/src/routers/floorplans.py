@@ -14,9 +14,10 @@ board P2-3: 사용자가 catalog 후보를 임의로 persist 하지 못하게 �
 
 from __future__ import annotations
 
+import time
 import uuid
 
-from fastapi import APIRouter, Depends, Path
+from fastapi import APIRouter, Depends, Path, Response
 from pydantic import BaseModel, Field
 
 from ..auth.request_token import RequestUser, require_supabase_request_user
@@ -29,13 +30,51 @@ from ..schemas.floorplans import (
     FloorplanUploadCreateRequest,
     FloorplanUploadResponse,
 )
-from ..services import main_flow, storage
+from ..services import main_flow, storage, work_floorplans
 
 # 도면 업로드 상한(엣지 presign 정책과 일치). HEAD 로 검증한 실제 크기에 적용.
 _MAX_FLOORPLAN_BYTES = 50 * 1024 * 1024
 
 logger = get_logger("zippin.floorplans")
 router = APIRouter(prefix="/sessions", tags=["floorplans"])
+
+
+@router.post("/{session_id}/work-floorplans/search")
+async def search_work_floorplans(
+    payload: work_floorplans.SearchRequest,
+    response: Response,
+    session_id: uuid.UUID = Path(...),
+    requester: RequestUser = Depends(require_supabase_request_user),
+) -> work_floorplans.SearchResult:
+    response.headers["Cache-Control"] = "private, no-store"
+    start = time.perf_counter()
+    result = await work_floorplans.search(
+        session_id, requester, payload.address_revision
+    )
+    logger.info(
+        "work_floorplan_search",
+        outcome=result.status,
+        candidates=len(result.candidates),
+        duration_ms=round(1000 * (time.perf_counter() - start)),
+    )
+    return result
+
+
+@router.post("/{session_id}/work-floorplans/select", status_code=201)
+async def select_work_floorplan(
+    payload: work_floorplans.SelectRequest,
+    response: Response,
+    session_id: uuid.UUID = Path(...),
+    requester: RequestUser = Depends(require_supabase_request_user),
+) -> FloorplanAssetResponse:
+    response.headers["Cache-Control"] = "private, no-store"
+    start = time.perf_counter()
+    asset = await work_floorplans.select(session_id, requester, payload.token)
+    logger.info(
+        "work_floorplan_selected",
+        duration_ms=round(1000 * (time.perf_counter() - start)),
+    )
+    return FloorplanAssetResponse.model_validate(asset)
 
 
 @router.post(
@@ -80,6 +119,8 @@ async def create_floorplan_asset(
     segments = payload.object_key.split("/")
     if (
         not payload.object_key.startswith(expected_prefix)
+        or segments[2:3] == ["work"]
+        or "." in segments
         or ".." in segments
         or "" in segments
     ):

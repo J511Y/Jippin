@@ -140,7 +140,7 @@ export function PlanPanel({ plan }: PlanPanelProps) {
       <UnstyledButton
         onClick={toggle}
         aria-expanded={opened}
-        aria-label="진행 계획 펼치기"
+        aria-label={opened ? '진행 계획 접기' : '진행 계획 펼치기'}
         // 접이식 바 터치 타깃 ≥44px — 간격은 그대로 두고 최소 높이만 보장한다.
         style={{ width: '100%', display: 'flex', alignItems: 'center', minHeight: 44 }}
       >

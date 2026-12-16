@@ -4,15 +4,15 @@
  * 채팅 입력 컴포저 (CMP-DIRECT 채팅 UX 재설계).
  *
  * ChatGPT/Gemini 식 단일 입력창. compose 모드(중앙 인사말 + 예시 칩)와 dock 모드(하단
- * sticky)를 같은 컴포넌트로 지원한다. Textarea 자동 높이, 전송 즉시 입력 비우기,
- * 스트리밍 중 비활성, 빈 입력 시 전송 비활성, maxLength 8000.
+ * sticky)를 같은 컴포넌트로 지원한다. 첫 질문은 세션 생성까지 보존하고, 대화 도중에는
+ * 전송 즉시 비운다. 답변 중에도 다음 질문은 작성할 수 있다.
  *
  * Enter 정책: 데스크톱은 Enter=전송 / Shift+Enter=줄바꿈. 터치 기기(hover:none 또는
  * pointer:coarse)는 Enter=줄바꿈이고 전송은 버튼으로만 한다 — 모바일 소프트 키보드의
  * Enter 오전송(줄바꿈 의도)을 막는다.
  */
 
-import { ActionIcon, Box, Group, Stack, Textarea, UnstyledButton } from '@mantine/core';
+import { ActionIcon, Box, Button, Group, Stack, Text, Textarea, UnstyledButton } from '@mantine/core';
 import { IconArrowUp } from '@tabler/icons-react';
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 
@@ -22,7 +22,7 @@ export type ComposerVariant = 'compose' | 'dock';
 
 type Props = {
   onSend: (text: string) => void | Promise<void>;
-  /** 스트리밍 중이면 입력/전송 비활성 + 로딩 표시. */
+  /** 응답 대기 중에도 초안을 입력할 수 있다. 전송만 비활성화한다. */
   busy?: boolean;
   disabled?: boolean;
   variant?: ComposerVariant;
@@ -31,6 +31,8 @@ type Props = {
   examples?: string[];
   /** 예시 칩 클릭 시 콜백(없으면 onSend 로 바로 전송). */
   onExample?: (text: string) => void;
+  /** 실패한 마지막 질문을 자동 재전송하지 않고 직접 검토하도록 한다. */
+  recoverText?: string;
 };
 
 export function MessageComposer({
@@ -40,7 +42,8 @@ export function MessageComposer({
   variant = 'dock',
   placeholder = '메시지를 입력하세요',
   examples,
-  onExample
+  onExample,
+  recoverText
 }: Props) {
   const [value, setValue] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -69,22 +72,29 @@ export function MessageComposer({
   }, [value, autosize]);
 
   const canSend = value.trim().length > 0 && !busy && !disabled;
+  const exampleDisabled = busy || disabled || Boolean(value.trim());
 
   const submit = useCallback(() => {
     const trimmed = value.trim();
     if (!trimmed || busy || disabled) return;
     if (trimmed.length > AGENT_MESSAGE_MAX_CHARS) return;
-    // 전송 즉시 입력을 비운다(스트리밍 끝까지 텍스트가 남아 혼란하던 문제 해소).
-    setValue('');
+    // 세션을 만들기 전엔 전송 실패 시 말풍선도 없다. 성공하면 곧바로 대화 화면으로
+    // 전환하므로 첫 질문은 지우지 않고 실패 시 그대로 편집할 수 있게 한다.
+    if (variant === 'dock') setValue('');
     void onSend(trimmed);
-  }, [value, busy, disabled, onSend]);
+  }, [value, busy, disabled, onSend, variant]);
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
       // 터치 기기: Enter=줄바꿈(기본 동작), 전송은 버튼으로만 — 인터셉트하지 않는다.
       if (touchInput) return;
       // 데스크톱: Enter=전송, Shift+Enter=줄바꿈. IME 조합 중 Enter 는 무시(한글 입력 보호).
-      if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+      if (
+        event.key === 'Enter' &&
+        !event.shiftKey &&
+        !event.nativeEvent.isComposing &&
+        event.nativeEvent.keyCode !== 229
+      ) {
         event.preventDefault();
         submit();
       }
@@ -94,23 +104,25 @@ export function MessageComposer({
 
   const handleExample = useCallback(
     (text: string) => {
-      if (busy || disabled) return;
+      if (busy || disabled || value.trim()) return;
+      setValue(text);
       if (onExample) onExample(text);
       else void onSend(text);
     },
-    [busy, disabled, onExample, onSend]
+    [busy, disabled, onExample, onSend, value]
   );
 
   const field = (
     <Box
+      className="chat-composer"
       style={{
         display: 'flex',
         alignItems: 'flex-end',
         gap: 8,
         padding: '8px 8px 8px 16px',
-        background: 'var(--jippin-brand-surface-alt, #FFFFFF)',
+        background: 'var(--jippin-brand-surface-alt)',
         border: '1px solid var(--jippin-brand-border)',
-        borderRadius: 24,
+        borderRadius: 'var(--mantine-radius-lg)',
         boxShadow: '0 1px 3px rgba(13, 27, 42, 0.06)'
       }}
     >
@@ -119,6 +131,7 @@ export function MessageComposer({
         aria-label="메시지 입력"
         autosize={false}
         disabled={disabled}
+        readOnly={variant === 'compose' && busy}
         maxLength={AGENT_MESSAGE_MAX_CHARS}
         minRows={1}
         onChange={(event) => setValue(event.currentTarget.value)}
@@ -128,7 +141,7 @@ export function MessageComposer({
         value={value}
         variant="unstyled"
         styles={{
-          root: { flex: 1 },
+          root: { flex: 1, minWidth: 0 },
           input: {
             // 단일행 자연 높이(22 + 11×2 = 44px)를 전송 버튼(44px)과 맞춰, flex-end
             // 정렬에서도 placeholder 가 세로 중앙에 오게 한다.
@@ -137,7 +150,7 @@ export function MessageComposer({
             paddingBottom: 11,
             lineHeight: '22px',
             resize: 'none',
-            maxHeight: 200,
+            maxHeight: 'min(200px, max(44px, 25dvh))',
             color: 'var(--jippin-brand-ink)'
           }
         }}
@@ -164,6 +177,11 @@ export function MessageComposer({
         {field}
         {examples && examples.length > 0 ? (
           <>
+            <Text size="xs" c="dimmed" ta="center">
+              {value.trim()
+                ? '작성한 질문을 지우면 예시를 선택할 수 있어요.'
+                : '아래 질문을 누르면 바로 대화를 시작해요.'}
+            </Text>
             {/* hover/focus-visible 은 인라인 스타일로 표현할 수 없어 컴포넌트 스코프
                 <style> 로 제공한다 — globals.css `.hc-chip` 사양과 동일 수준(전역 CSS
                 수정 없이 채팅 예시 칩에만 적용). */}
@@ -182,7 +200,7 @@ export function MessageComposer({
                   key={example}
                   className="chat-example-chip"
                   onClick={() => handleExample(example)}
-                  disabled={busy || disabled}
+                  disabled={exampleDisabled}
                   style={{
                     // 터치 타깃 ≥44px(.hc-chip 과 같은 46px) — 칩만 radius 999 허용.
                     display: 'inline-flex',
@@ -195,8 +213,8 @@ export function MessageComposer({
                     color: 'var(--jippin-brand-copy)',
                     fontSize: 'var(--mantine-font-size-sm)',
                     lineHeight: 1.4,
-                    cursor: busy || disabled ? 'not-allowed' : 'pointer',
-                    opacity: busy || disabled ? 0.6 : 1,
+                    cursor: exampleDisabled ? 'not-allowed' : 'pointer',
+                    opacity: exampleDisabled ? 0.6 : 1,
                     wordBreak: 'keep-all',
                     transition: 'border-color 130ms ease'
                   }}
@@ -211,5 +229,23 @@ export function MessageComposer({
     );
   }
 
-  return field;
+  return (
+    <>
+      {recoverText && !busy && !value ? (
+        <Button
+          size="sm"
+          variant="light"
+          mih={44}
+          mb="xs"
+          onClick={() => {
+            setValue(recoverText);
+            textareaRef.current?.focus();
+          }}
+        >
+          마지막 질문 불러오기
+        </Button>
+      ) : null}
+      {field}
+    </>
+  );
 }
