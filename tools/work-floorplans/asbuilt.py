@@ -158,7 +158,16 @@ def privacy_boxes(img, reader, *, residual=False, numbers=None):
             numeric_boxes.add(box)
 
     boxes = detect(
-        img, recognize, angles=(0, 90, 270, 180), all_text=True, on_box=remember_number
+        img,
+        recognize,
+        angles=(0, 90, 270, 180),
+        all_text=True,
+        on_box=remember_number,
+        parallel=(
+            reader is local_reader
+            and os.getenv("WORK_VISION_JOBS") == "2"
+            and img.width * img.height <= 4_000_000
+        ),
     )
     result = []
     for left, t, r, b in boxes:
