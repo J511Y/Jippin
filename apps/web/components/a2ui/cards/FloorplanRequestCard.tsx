@@ -8,14 +8,13 @@
  * 카메라 — `FloorplanDropInput`) 첨부하면 업로드 → asset 등록 → `sendMessage` 로
  * 분석을 이어 가게 한다.
  *
- * work_address_revision 이 있는 새 카드에서는 승인된 평면도도 찾아 선택할 수 있다.
+ * 워크 조회가 가능한 세션은 동과 호수 또는 라인을 확인한 뒤 실물 준공도면을 찾는다.
  *
  * `prior_asset_id` 는 서버가 카드 발행 시점의 selected_floorplan_asset_id 를 스탬프한
  * 값(#floorplan-request-prior-asset). "세션에 도면이 하나라도 있으면 첨부 완료"가 아니라
  * "이 카드 발행 **이후** 새 asset 이 붙었는가"로 완료를 판정해야, 분석 불가(벽 후보 0)
  * 등으로 에이전트가 **재업로드**를 요청한 새 카드가 뜨자마자 '받았어요'로 잠기지 않는다.
- * 스탬프가 없는 구 카드들은 종전대로 "도면이 있으면 첨부 완료"로 처리하되, '다른 도면으로
- * 다시 올리기'로 언제든 폼을 되열 수 있다(재제출 — 기존 도면은 삭제하지 않고 대체).
+ * 스탬프가 없는 구 카드도 현재 세션의 출처를 먼저 확인한다. 직접 첨부한 도면만 교체할 수 있다.
  *
  * 업로드 폼 상태에서는 `FloorplanSampleGuide`(단위세대 평면도 예시 2장 + 촬영 안내)를
  * 함께 보여 준다 — 부동산 앱의 간이 평면도·흐릿한 사진처럼 벽 구조를 가를 수 없는
@@ -35,17 +34,18 @@ import {
 } from '@tabler/icons-react';
 import { useContext, useEffect, useId, useState } from 'react';
 import { trackPrecheckFloorplanAttach } from '@/lib/analytics/sessions-funnel';
-import { CurrentAssistantTurn, useChatActions } from '@/components/agent/chat-actions';
+import { ChatActionsProvider, CurrentAssistantTurn, isSessionSnapshot, useChatActions } from '@/components/agent/chat-actions';
 import { FloorplanDropInput } from '@/components/inputs/FloorplanDropInput';
 import { ensureAnonymousSession } from '@/lib/leads/ensure-anonymous-session';
 import { MAX_UPLOAD_BYTES } from '@/lib/leads/upload-policy';
-import { createFloorplanAsset, getSession } from '@/lib/sessions/api';
+import { createFloorplanAsset, getSession, type SessionResponse } from '@/lib/sessions/api';
 import { selectWorkFloorplan } from '@/lib/sessions/work-floorplans';
 import {
   deleteSessionFloorplan,
   uploadSessionFloorplan
 } from '@/lib/sessions/upload';
-import { CardHeader, CardRule, CardShell } from './CardShell';
+import { AttachedWorkPlan } from './AttachedWorkPlan';
+import { accentStyle, CardHeader, CardRule, CardShell } from './CardShell';
 import { FloorplanSampleGuide } from './FloorplanSampleGuide';
 import { WorkFloorplans } from './WorkFloorplans';
 
@@ -135,28 +135,32 @@ export function FloorplanRequestCard({
   // 카드가 서로 모순되게 남지 않게). 브로드캐스트가 없을 때(테스트 등)만 1회 자체 조회.
   const sessionId = actions?.sessionId;
   const priorAssetId = payload.prior_asset_id;
-  const broadcastAssetId = actions?.selectedFloorplanAssetId;
-  const [fetchedAssetId, setFetchedAssetId] = useState<string | null | undefined>(
-    undefined
+  const shared = actions?.session;
+  const hasWrongSession = shared !== undefined && shared.id !== sessionId;
+  const broadcastAssetId = hasWrongSession ? undefined : actions?.selectedFloorplanAssetId;
+  const [snapshot, setSnapshot] = useState<{ id: string; row: SessionResponse | null }>();
+  const [attempt, setAttempt] = useState(0);
+  const restore = Boolean(
+    sessionId && !actions?.simulateUploads &&
+    (hasWrongSession || (!shared && broadcastAssetId === undefined))
   );
   useEffect(() => {
-    if (!sessionId || broadcastAssetId !== undefined) return;
+    if (!restore || !sessionId) return;
     let ignore = false;
     void (async () => {
       try {
         const row = await getSession(sessionId);
-        // await 이후의 setState — 동기 cascading render 아님(#set-state-in-effect 규약).
-        if (!ignore) setFetchedAssetId(row.selected_floorplan_asset_id ?? null);
+        if (!ignore) setSnapshot({ id: sessionId, row: isSessionSnapshot(row, sessionId) ? row : null });
       } catch {
-        /* 조회 실패 — 폼을 그대로 보여 준다(첨부는 다시 시도 가능) */
+        if (!ignore) setSnapshot({ id: sessionId, row: null });
       }
     })();
-    return () => {
-      ignore = true;
-    };
-  }, [sessionId, broadcastAssetId]);
-  const currentAssetId =
-    broadcastAssetId !== undefined ? broadcastAssetId : fetchedAssetId;
+    return () => { ignore = true; };
+  }, [sessionId, restore, attempt]);
+  const restored = snapshot && snapshot.id === sessionId ? snapshot.row : undefined;
+  const session = restore ? restored ?? undefined : shared;
+  const currentAssetId = broadcastAssetId !== undefined
+    ? broadcastAssetId : session?.selected_floorplan_asset_id;
 
   // 첨부 완료는 렌더 시 파생한다(효과로 state 미러링 금지 — react-hooks/set-state-in-effect).
   // "도면이 있다"만으로 잠그면 재업로드 요청 카드가 뜨자마자 죽는다 — 카드에 스탬프된
@@ -175,7 +179,6 @@ export function FloorplanRequestCard({
   const hasPriorFloorplan = currentAssetId != null || locallyAttached;
   const disabled = busy || selecting || streaming || attached || !interactive;
   // 세션 조회가 끝나고 실제로 비어 있는 최신 요청에만 연결한다.
-  const session = actions?.session;
   const legacyLookup = session?.work_enabled && !currentAssetId && !payload.work_address_revision;
   const revision = legacyLookup
     ? !session.work_detail_revision ? 'needs_address'
@@ -226,7 +229,7 @@ export function FloorplanRequestCard({
   async function checkAttachment(): Promise<'attached' | 'empty' | 'changed'> {
     if (!sessionId || !actions || !search || !revision) return 'changed';
     const row = await getSession(sessionId);
-    if (row.id !== sessionId || row.work_detail_revision !== revision || !row.work_can_search ||
+    if (!isSessionSnapshot(row, sessionId) || row.work_detail_revision !== revision || !row.work_can_search ||
         (row.selected_floorplan_asset_id && !row.work_attached)) {
       await actions.refreshSession?.();
       return 'changed';
@@ -290,36 +293,82 @@ export function FloorplanRequestCard({
     }
   }
 
-  // A paused or historical lookup must never fall through to the upload form.
-  if (!attached && session?.work_attached) return null;
+  // 미확인은 미보유가 아니다. 세션 복원 중이거나 실패했을 때 업로드 폼을 먼저 열지 않는다.
+  if (restore && !restored) {
+    if (!currentTurn) return null;
+    if (restored === null) {
+      return (
+        <Group gap="xs">
+          <Text role="alert">도면 정보를 불러오지 못했어요.</Text>
+          <Button variant="light" mih={44} aria-label="도면 정보 다시 확인" onClick={() => {
+            setSnapshot(undefined);
+            setAttempt((n) => n + 1);
+          }}>
+            다시 확인
+          </Button>
+        </Group>
+      );
+    }
+    return <Text role="status">도면 정보를 확인하고 있어요.</Text>;
+  }
+
+  // 다른 주소의 요청과 오래된 첨부에서 현재 도면을 열거나 업로드를 제안하지 않는다.
+  if (session?.work_attached && (!attached || (revision && revision !== session.work_detail_revision))) {
+    return null;
+  }
   if (revision && !attached && !search && reopenedAtAssetId === undefined && !actions?.simulateUploads) {
     return null;
   }
-  const allowUpload = !search || missingRevision === revision;
+  const allowUpload = !search || (
+    missingRevision === revision && session?.work_can_search !== false &&
+    (!session?.work_detail_revision || session.work_detail_revision === revision)
+  );
   // 워크 첨부 직후 이전 세션 정보가 남아 있어도 업로드로 우회시키지 않는다.
   const mayReplace = !revision || missingRevision === revision ||
     (fulfilledByServer && !locallyAttached && session?.work_attached === false);
 
+  // 서버가 같은 세션·주소·첨부로 확인한 실물 도면만 다시 연다. 과거 대화도 읽기 전용이다.
+  const viewPlan = attached && sessionId && currentAssetId && !actions?.simulateUploads &&
+    session?.id === sessionId && session.work_attached === true && !session.floorplan_needs_refresh &&
+    session.selected_floorplan_asset_id === currentAssetId && priorAssetId === null &&
+    !!revision && revision === session.work_detail_revision;
+  const viewer = viewPlan && sessionId && currentAssetId ? (
+    <AttachedWorkPlan key={sessionId + ':' + currentAssetId} sessionId={sessionId} assetId={currentAssetId} />
+  ) : null;
+  const heading = (
+    <CardHeader
+      icon={
+        attached ? (
+          <IconCircleCheck size={17} aria-hidden />
+        ) : (
+          <IconPhotoUp size={17} aria-hidden />
+        )
+      }
+      title={attached ? '도면 첨부 완료' : search
+        ? revision === 'needs_address' ? '우리 집 주소 찾기' : revision.startsWith('unit:') ? '동·호수 입력' : '우리 집 준공도면'
+        : '평면도를 올려 주세요'}
+      titleId={titleId}
+    />
+  );
+
+  if (viewer && !resumeFailed && !(recoveredAssetId && currentTurn)) {
+    return (
+      <Group className="chat-plan-attached" gap="md" wrap="nowrap" role="group"
+        aria-labelledby={titleId} style={accentStyle('success')}>
+        {heading}
+        {viewer}
+      </Group>
+    );
+  }
+
   return (
     <CardShell accent={attached ? 'success' : 'blueprint'} labelledBy={titleId}>
-      <CardHeader
-        icon={
-          attached ? (
-            <IconCircleCheck size={17} aria-hidden />
-          ) : (
-            <IconPhotoUp size={17} aria-hidden />
-          )
-        }
-        title={attached ? '도면 첨부 완료' : search
-          ? revision === 'needs_address' ? '우리 집 주소 찾기' : revision.startsWith('unit:') ? '동·호수 입력' : '우리 집 준공도면'
-          : '평면도를 올려 주세요'}
-        titleId={titleId}
-      />
-
+      {heading}
       <CardRule />
 
       {attached ? (
         <Stack gap="xs">
+          {viewer && <Group>{viewer}</Group>}
           {currentTurn && recoveredAssetId && !session?.has_report &&
             (!session?.work_detail_revision || session.work_detail_revision === revision) &&
             (!currentAssetId || recoveredAssetId === currentAssetId) && (
@@ -362,16 +411,18 @@ export function FloorplanRequestCard({
       ) : (
         <div className="chat-plan">
           {search ? (
-            <WorkFloorplans
-              key={sessionId + revision}
-              sessionId={sessionId}
-              revision={revision}
-              disabled={disabled || !!file}
-              selecting={selecting}
-              onConfirm={handleConfirm}
-              onCheckAttachment={checkAttachment}
-              onMissing={setMissingRevision}
-            />
+            <ChatActionsProvider value={restore && actions ? { ...actions, session } : actions}>
+              <WorkFloorplans
+                key={sessionId + revision}
+                sessionId={sessionId}
+                revision={revision}
+                disabled={disabled || !!file}
+                selecting={selecting}
+                onConfirm={handleConfirm}
+                onCheckAttachment={checkAttachment}
+                onMissing={setMissingRevision}
+              />
+            </ChatActionsProvider>
           ) : (
             <Stack gap="sm">
               <Text c="var(--jippin-brand-copy)">{reason}</Text>

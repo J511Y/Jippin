@@ -22,7 +22,7 @@ import {
 import Link from 'next/link';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-import { ChatActionsProvider } from '@/components/agent/chat-actions';
+import { ChatActionsProvider, isSessionSnapshot } from '@/components/agent/chat-actions';
 import { trackPrecheckSessionStart } from '@/lib/analytics/sessions-funnel';
 import { ensureAnonymousSession } from '@/lib/leads/ensure-anonymous-session';
 import { useAgentStream } from '@/lib/agent/useAgentStream';
@@ -79,27 +79,25 @@ const WARMUP_KEEPALIVE_INTERVAL_MS = 10 * 60 * 1000;
 /** 활성 세션의 대화 레이아웃 — useAgentStream 을 소비한다. key={sessionId} 로 마운트. */
 function Conversation({
   sessionId,
+  initialSession,
   pendingFirstMessage,
   onConsumePending
 }: {
   sessionId: string;
+  initialSession?: SessionResponse;
   pendingFirstMessage?: FirstMessage | null;
   onConsumePending?: () => void;
 }) {
   const { messages, streamingText, activity, plan, status, error, send, historyState } =
     useAgentStream(sessionId);
-  const [sessionRow, setSessionRow] = useState<SessionResponse>();
-  const [hasAddress, setHasAddress] = useState<boolean>();
-  const [hasConsultation, setHasConsultation] = useState(false);
-  // undefined = 아직 조회 전/조회 실패(모름). 카드는 이때 payload.rule_backed 로 폴백한다 —
-  // false 를 성급히 브로드캐스트하면 일시적 메타 조회 실패가 리포트 진입점을 전부 지운다.
-  const [hasReport, setHasReport] = useState<boolean | undefined>(undefined);
-  const [floorplanReplaced, setFloorplanReplaced] = useState<boolean | undefined>(undefined);
-  // 선택 도면 asset — 컨텍스트로 카드들에 브로드캐스트한다(#floorplan-cards-broadcast).
-  // undefined = 아직 조회 전(카드가 자체 조회로 폴백).
-  const [selectedFloorplanAssetId, setSelectedFloorplanAssetId] = useState<
-    string | null | undefined
-  >(undefined);
+  // undefined = 첫 조회 중, null = 확인 실패. 첨부·리포트·단계는 같은 응답에서만 읽는다.
+  const initial = initialSession && isSessionSnapshot(initialSession, sessionId) ? initialSession : undefined;
+  const [sessionRow, setSessionRow] = useState<SessionResponse | null | undefined>(initial);
+  const hasAddress = sessionRow ? Boolean(sessionRow.address_id) && sessionRow.work_can_search !== false : undefined;
+  const hasConsultation = sessionRow?.status === 'handoff';
+  const hasReport = sessionRow?.has_report;
+  const floorplanReplaced = sessionRow ? sessionRow.floorplan_replaced === true : undefined;
+  const selectedFloorplanAssetId = sessionRow?.selected_floorplan_asset_id;
 
   const busy = status === 'streaming';
   const hasPlan = plan.length > 0;
@@ -185,28 +183,15 @@ function Conversation({
   // (#session-refresh-sequencing). 카드 두 장이 연달아 업로드하면 refreshSession 이
   // 겹칠 수 있다.
   const sessionFetchSeq = useRef(0);
-  const applySessionRow = useCallback(
-    (seq: number, row: Awaited<ReturnType<typeof getSession>>) => {
-      if (seq !== sessionFetchSeq.current) return; // 더 새 조회가 이미 시작됨 — 폐기.
-      setSessionRow(row);
-      setHasAddress(Boolean(row.address_id) && row.work_can_search !== false);
-      setHasReport(row.has_report);
-      setHasConsultation(row.status === 'handoff');
-      setFloorplanReplaced(row.floorplan_replaced === true);
-      setSelectedFloorplanAssetId(row.selected_floorplan_asset_id ?? null);
-    },
-    []
-  );
-
-  const refreshSession = useCallback(async () => {
+  const refreshSession = useCallback((signal?: AbortSignal) => {
     const seq = ++sessionFetchSeq.current;
-    try {
-      const row = await getSession(sessionId);
-      applySessionRow(seq, row);
-    } catch {
-      /* 조용히 무시 — 헤더 링크·카드 브로드캐스트만 영향 */
-    }
-  }, [sessionId, applySessionRow]);
+    return getSession(sessionId).catch(() => null).then((row) => {
+      if (signal?.aborted || seq !== sessionFetchSeq.current) return;
+      // 일시적인 갱신 실패로 이미 확인한 도면·리포트 버튼이 사라지지 않게 한다.
+      const valid = row && isSessionSnapshot(row, sessionId);
+      setSessionRow((known) => valid ? row : known ?? null);
+    });
+  }, [sessionId]);
 
   // 런이 끝날 때마다 세션 메타를 다시 읽는다(#refresh-on-settle) — 리포트 링크와 선택
   // 도면 브로드캐스트가, 이 탭이 재부착으로 기다린 런(useAgentStream #reattach-active-run)
@@ -230,31 +215,19 @@ function Conversation({
     return () => { stopped = true; window.clearTimeout(timer); };
   }, [pendingRegister, busy, refreshSession]);
 
-  // has_report·선택 도면을 조용히 조회한다(리포트 링크 + 카드 브로드캐스트용). setState
-  // 는 await 이후라 cascading render 가 아니다 — effect 안에서 inline 으로 처리해 lint
-  // 규약도 만족한다.
   useEffect(() => {
-    let ignore = false;
-    const seq = ++sessionFetchSeq.current;
-    void (async () => {
-      try {
-        const row = await getSession(sessionId);
-        if (ignore) return;
-        applySessionRow(seq, row);
-      } catch {
-        /* 조용히 무시 — 헤더 링크·카드 브로드캐스트만 영향 */
-      }
-    })();
-    return () => {
-      ignore = true;
-    };
-  }, [sessionId, applySessionRow]);
+    // 상세 경로에서 방금 소유권과 상태를 확인했다면 같은 요청을 반복하지 않는다.
+    if (initial) return;
+    const controller = new AbortController();
+    void refreshSession(controller.signal);
+    return () => controller.abort();
+  }, [refreshSession, initial]);
 
   return (
     <ChatActionsProvider
       value={{
         sessionId,
-        session: sessionRow,
+        session: sessionRow ?? undefined,
         sendMessage: send,
         busy,
         refreshSession,
@@ -321,11 +294,25 @@ function Conversation({
 
               <MessageThread
                 messages={messages}
+                awaitingSession={!sessionRow}
                 streamingText={streamingText}
                 activity={activity}
                 streaming={busy}
                 error={error}
               />
+              {sessionRow === null && !busy ? (
+                <Group gap="xs">
+                  <Text role="alert">도면과 검토 상태를 불러오지 못했어요.</Text>
+                  <Button variant="light" mih={44} aria-label="검토 상태 다시 확인" onClick={() => {
+                    setSessionRow(undefined);
+                    void refreshSession();
+                  }}>
+                    다시 확인
+                  </Button>
+                </Group>
+              ) : sessionRow === undefined && !busy && historyState === 'ready' && messages.length > 0 ? (
+                <Text role="status">검토 상태를 확인하고 있어요.</Text>
+              ) : null}
               <ReviewPanel />
             </Box>
           </Box>
@@ -467,9 +454,11 @@ function Compose({
 
 export function SessionChat({
   sessionId,
+  initialSession,
   initialQuestion
 }: {
   sessionId?: string;
+  initialSession?: SessionResponse;
   initialQuestion?: string;
 }) {
   const [activeId, setActiveId] = useState<string | null>(sessionId ?? null);
@@ -559,6 +548,7 @@ export function SessionChat({
         <Conversation
           key={activeId}
           sessionId={activeId}
+          initialSession={initialSession}
           pendingFirstMessage={pendingFirstMessage}
           onConsumePending={() => setPendingFirstMessage(null)}
         />
