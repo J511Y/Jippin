@@ -972,10 +972,10 @@ a[data-faq-row]:focus-visible {
 
 .chat-tools .a2ui-card__head + .a2ui-card__rule {
   display: none;
-#estimated-cost {
-  scroll-margin-top: calc(var(--app-shell-header-height) + var(--mantine-spacing-md));
 }
 
+.chat-tools .chat-plan-attached .a2ui-card__head {
+  margin-bottom: 0;
 }
 
 .chat-review {
@@ -1639,6 +1639,15 @@ a[data-faq-row]:focus-visible {
 
 .chat-plan-dialog__body {
   padding-bottom: calc(var(--mantine-spacing-lg) + env(safe-area-inset-bottom, 0px));
+}
+
+.chat-plan-pan {
+  cursor: grab;
+  user-select: none;
+}
+
+.chat-plan-pan:active {
+  cursor: grabbing;
 }
 
 @media (min-width: 48em) {

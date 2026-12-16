@@ -5,7 +5,7 @@ import { ChatActionsProvider } from '@/components/agent/chat-actions';
 
 const apiMocks = vi.hoisted(() => ({
   getSession: vi.fn(() =>
-    Promise.resolve({ selected_floorplan_asset_id: null as string | null })
+    Promise.resolve({ id: 'session-1', selected_floorplan_asset_id: null as string | null })
   ),
   createFloorplanAsset: vi.fn(() => Promise.resolve({}))
 }));
@@ -47,7 +47,7 @@ function Card({ payload }: { payload: FloorplanRequestPayload }) {
 describe('FloorplanRequestCard 재업로드 판정 (#floorplan-request-prior-asset)', () => {
   it('스탬프 없는 구 카드는 세션에 도면이 있으면 첨부 완료로 잠긴다(종전 동작)', async () => {
     apiMocks.getSession.mockResolvedValueOnce({
-      selected_floorplan_asset_id: 'asset-1'
+      id: 'session-1', selected_floorplan_asset_id: 'asset-1'
     });
     render(<Card payload={{}} />);
 
@@ -62,7 +62,7 @@ describe('FloorplanRequestCard 재업로드 판정 (#floorplan-request-prior-ass
 
   it('prior_asset_id 가 현재 asset 과 같으면(재요청 카드) 업로드 폼을 유지한다', async () => {
     apiMocks.getSession.mockResolvedValueOnce({
-      selected_floorplan_asset_id: 'asset-1'
+      id: 'session-1', selected_floorplan_asset_id: 'asset-1'
     });
     render(<Card payload={{ prior_asset_id: 'asset-1', reason: '다른 도면 필요' }} />);
 
@@ -79,7 +79,7 @@ describe('FloorplanRequestCard 재업로드 판정 (#floorplan-request-prior-ass
 
   it('prior_asset_id 이후 새 asset 이 붙었으면 첨부 완료로 전환된다', async () => {
     apiMocks.getSession.mockResolvedValueOnce({
-      selected_floorplan_asset_id: 'asset-2'
+      id: 'session-1', selected_floorplan_asset_id: 'asset-2'
     });
     render(<Card payload={{ prior_asset_id: 'asset-1' }} />);
 
@@ -90,7 +90,7 @@ describe('FloorplanRequestCard 재업로드 판정 (#floorplan-request-prior-ass
 
   it('prior_asset_id=null(첫 요청 카드)은 도면이 붙는 순간 첨부 완료가 된다', async () => {
     apiMocks.getSession.mockResolvedValueOnce({
-      selected_floorplan_asset_id: 'asset-1'
+      id: 'session-1', selected_floorplan_asset_id: 'asset-1'
     });
     render(<Card payload={{ prior_asset_id: null }} />);
 
@@ -101,7 +101,7 @@ describe('FloorplanRequestCard 재업로드 판정 (#floorplan-request-prior-ass
 
   it("'다른 도면으로 다시 올리기'를 누르면 업로드 폼이 다시 열린다(재제출)", async () => {
     apiMocks.getSession.mockResolvedValueOnce({
-      selected_floorplan_asset_id: 'asset-1'
+      id: 'session-1', selected_floorplan_asset_id: 'asset-1'
     });
     render(<Card payload={{}} />);
 
