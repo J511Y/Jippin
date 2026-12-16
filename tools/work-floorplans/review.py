@@ -70,6 +70,7 @@ def review(address: Address, args: argparse.Namespace) -> None:
                 raise SystemExit("derivative mismatch")
             entries[file_id] = Approval(case_id=row["case_id"], source=sha, masked=key)
             save(entries)
+            (approvals_path().parent / "blocked" / str(file_id)).unlink(missing_ok=True)
             return
         group = next((i for i, old in enumerate(groups) if old.close(fp)), len(groups))
         if group == len(groups):
@@ -109,7 +110,10 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "revoke":
         entries = approvals()
-        del entries[args.file_id]
+        directory = approvals_path().parent / "blocked"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        (directory / str(args.file_id)).touch(mode=0o600)
+        entries.pop(args.file_id, None)
         save(entries)
         return
     review(Address.model_validate_json(args.address.read_bytes()), args)

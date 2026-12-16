@@ -6,9 +6,9 @@ import type { FloorplanAssetResponse } from './api';
 
 // 이 응답은 메모리에서만 쓴다. 주소·도면·선택 토큰은 메시지나 URL로 보내지 않는다.
 const searchResult = z.object({
-  status: z.enum(['disabled', 'found', 'no_match', 'unverified', 'needs_address', 'unavailable']),
+  status: z.enum(['disabled', 'found', 'no_match', 'not_indexed', 'unverified', 'needs_address', 'unavailable']),
   candidates: z.array(z.object({
-    kind: z.enum(['as_built', 'before']),
+    kind: z.enum(['as_built', 'before', 'layout']),
     token: z.string().min(1),
     preview_base64: z.string().min(1)
   })).max(4)

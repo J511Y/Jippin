@@ -193,3 +193,111 @@ def test_expired_and_budget(ctx, monkeypatch):
     monkeypatch.setattr(work, "_budget", AsyncMock(return_value=False))
     assert search(ctx).json()["status"] == "unavailable"
     assert not storage.upload_object.called
+
+
+async def test_layout_selection_uses_original_geometry_without_reinference(
+    ctx, monkeypatch
+):
+    from src.agent.tools import RunContext, segmentation
+
+    _, _, _, db, address, _ = ctx
+    jpeg = io.BytesIO()
+    Image.new("RGB", (720, 640), "white").save(jpeg, "JPEG")
+    encoded = base64.b64encode(jpeg.getvalue()).decode()
+    geometry = {
+        "image": {"width": 720, "height": 640},
+        "predictions": [
+            {
+                "class_name": "wall_nonbearing",
+                "score": 0.91,
+                "polygon": [12, 50, 520, 50, 520, 64, 12, 64],
+                "bbox": [12, 50, 508, 14],
+                "requires_hitl": True,
+            }
+        ],
+    }
+    payload = json.dumps(
+        {"format": "layout-v1", "geometry": geometry, "jpeg": encoded}
+    ).encode()
+    listing = {
+        "status": "found",
+        "candidates": [
+            {
+                "kind": "layout",
+                "sha256": hashlib.sha256(payload).hexdigest(),
+                "preview_base64": encoded,
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        work, "_call", AsyncMock(side_effect=[json.dumps(listing).encode(), payload])
+    )
+    cached = {}
+
+    class Cache:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def set(self, key, value, ex):
+            cached[key] = value
+            assert ex > 0
+
+        async def get(self, key):
+            return cached.get(key)
+
+    monkeypatch.setattr(work.Redis, "from_url", lambda *a, **kw: Cache())
+    response = select(ctx, token(ctx))
+    assert response.status_code == 201
+    asset = db.floorplan_assets[uuid.UUID(response.json()["id"])]
+    assert asset["object_key"].endswith(".layout.jpg")
+    assert storage.upload_object.call_args.kwargs["content"] == jpeg.getvalue()
+    monkeypatch.setattr(
+        storage, "sign_object_url", AsyncMock(side_effect=AssertionError())
+    )
+    settings = get_settings()
+    monkeypatch.setattr(settings, "agent_allow_unscanned_floorplans", True)
+    context = RunContext()
+    run = await main_flow.create_agent_run(
+        session_id=address["session_id"],
+        owner_user_id=address["user_id"],
+        owner_is_anonymous=True,
+        model=settings.agent_model,
+    )
+
+    async def analyze():
+        return await segmentation.segment_session_floorplan(
+            session_id=address["session_id"],
+            owner_user_id=address["user_id"],
+            owner_is_anonymous=True,
+            settings=settings,
+            run_context=context,
+            run_id=run["id"],
+        )
+
+    result = await analyze()
+    assert (
+        result["ok"] and result["overlay_emitted"] and result["analysis_low_confidence"]
+    )
+    assert "참고도" in result["summary"]
+    assert not storage.sign_object_url.called
+    cached.clear()
+    assert not (await analyze())["ok"]
+
+
+def test_relay_requires_credentials(ctx, monkeypatch):
+    monkeypatch.setattr(get_settings(), "work_floorplan_url", "relay://work")
+    assert get_settings().work_floorplan_enabled
+    assert ctx[0].post("/internal/work-plans/poll").status_code == 404
+    assert (
+        ctx[0]
+        .post(
+            "/internal/work-plans/poll",
+            headers={"authorization": "Bearer " + "t" * 32},
+            content=b"invalid",
+        )
+        .status_code
+        == 400
+    )

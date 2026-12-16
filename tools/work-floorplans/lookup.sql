@@ -7,7 +7,10 @@ WITH scoped AS MATERIALIZED (
            nullif(regexp_replace(trim(c.dong), '동$', ''), '') = %(dong)s AS same_dong,
            nullif(regexp_replace(trim(c.ho), '호$', ''), '') = %(ho)s AS same_ho
     FROM cases c
-    WHERE c.deleted_at IS NULL AND c.status <> 'canceled' AND (
+    WHERE c.deleted_at IS NULL AND c.status <> 'canceled'
+      AND EXISTS (SELECT 1 FROM services s WHERE s.case_id = c.id
+                  AND s.service_type = 'permit' AND s.status = 'done' AND s.deleted_at IS NULL)
+      AND (
         trim(split_part(c.road_addr, '(', 1)) = ANY(%(roads)s::text[])
         OR trim(c.road_address_normalized->>'road_addr_part1') = ANY(%(roads)s::text[])
         OR trim(split_part(c.jibun_addr, '(', 1)) = ANY(%(lots)s::text[])

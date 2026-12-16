@@ -424,7 +424,7 @@ jobs:
 
       - name: pytest
         if: steps.detect.outputs.exists == 'true'
-        run: uv run pytest
+        run: uv run pytest tests ../../tools/work-floorplans
 
   # -------------------------------------------------------------------
   # 7) Supabase SQL migration drift 가드 (CMP-603).

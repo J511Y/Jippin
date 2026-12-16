@@ -40,8 +40,10 @@ _CONTEXT = (
 _GRANT_TTL = 600
 _MAX_IMAGE = 10 * 1024**2
 _MAX_PREVIEW = 160 * 1024
-Kind = Literal["as_built", "before"]
-Status = Literal["found", "no_match", "unverified", "needs_address", "unavailable"]
+Kind = Literal["as_built", "before", "layout"]
+Status = Literal[
+    "found", "no_match", "not_indexed", "unverified", "needs_address", "unavailable"
+]
 
 
 class SearchRequest(BaseModel):
@@ -143,6 +145,13 @@ async def _call(
     async with asyncio.timeout(15 if digest else 8):
         if not await _budget(settings, user):
             raise ValueError("rate limit")
+        if settings.work_floorplan_url == "relay://work":
+            from ..routers.work_relay import exchange
+
+            data = await exchange(settings, action, payload)
+            if len(data) > limit:
+                raise ValueError("relay frame too large")
+            return data
         async with httpx.AsyncClient(
             timeout=12, trust_env=False, follow_redirects=False
         ) as client:
@@ -158,7 +167,11 @@ async def _call(
                     .strip()
                     .lower()
                 )
-                if mime != ("image/jpeg" if digest else "application/json"):
+                if mime not in (
+                    ("image/jpeg", "application/json")
+                    if digest
+                    else ("application/json",)
+                ):
                     raise ValueError("unexpected type")
                 data = bytearray()
                 async for chunk in response.aiter_bytes():
@@ -184,6 +197,8 @@ _FAILURES = (
     ValueError,
     TimeoutError,
     Image.DecompressionBombError,
+    KeyError,
+    TypeError,
 )
 
 
@@ -238,6 +253,58 @@ async def search(
     return result
 
 
+def _layout_key(path: str, digest: str) -> str:
+    return "work:layout:" + hashlib.sha256((path + ":" + digest).encode()).hexdigest()
+
+
+async def cache_layout(settings, path, digest, geometry, jpeg):
+    # No OCR, source identifiers, raw drawing or user-controlled upload keys.
+    if not isinstance(geometry, dict) or not isinstance(geometry.get("image"), dict):
+        raise ValueError("layout shape")
+    rows = geometry.get("predictions")
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 500:
+        raise ValueError("region count")
+    with Image.open(io.BytesIO(jpeg), formats=("JPEG",)) as im:
+        if max(im.size) > 4096 or geometry["image"] != {
+            "width": im.width,
+            "height": im.height,
+        }:
+            raise ValueError("layout size")
+        for row in rows:
+            poly = row["polygon"]
+            if (
+                not isinstance(poly, list)
+                or not 6 <= len(poly) <= 8192
+                or len(poly) % 2
+                or any(
+                    type(v) not in (int, float) or not 0 <= v <= im.size[i % 2]
+                    for i, v in enumerate(poly)
+                )
+            ):
+                raise ValueError("layout polygon")
+    async with Redis.from_url(
+        settings.redis_url, socket_timeout=2, socket_connect_timeout=2
+    ) as client:
+        await client.set(
+            _layout_key(path, digest),
+            json.dumps(geometry, allow_nan=False),
+            ex=30 * 86400,
+        )
+
+
+async def saved_layout(settings, asset):
+    try:
+        async with Redis.from_url(
+            settings.redis_url, socket_timeout=2, socket_connect_timeout=2
+        ) as client:
+            data = await client.get(
+                _layout_key(asset["object_key"], asset["sha256_hex"])
+            )
+            return json.loads(data) if data else None
+    except _FAILURES:
+        return None
+
+
 async def select(
     session_id: uuid.UUID, user: RequestUser, token: str
 ) -> dict[str, Any]:
@@ -263,6 +330,14 @@ async def select(
         data = await _call(settings, user, address, digest)
         if hashlib.sha256(data).hexdigest() != digest:
             raise main_flow.stale_work_floorplan()
+        if data.startswith(b"{"):
+            packet = json.loads(data)
+            if not isinstance(packet, dict) or packet.get("format") != "layout-v1":
+                raise ValueError("unsupported layout")
+            data = base64.b64decode(packet["jpeg"], validate=True)
+            digest = hashlib.sha256(data).hexdigest()
+            path = path.removesuffix(".jpg") + ".layout.jpg"
+            await cache_layout(settings, path, digest, packet["geometry"], data)
         await asyncio.to_thread(_jpeg, data, 32_000_000)
         uploaded = await storage.upload_object(
             settings,

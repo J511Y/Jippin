@@ -876,8 +876,7 @@ async def emit_floorplan_request_impl(
             from ...services.work_floorplans import address_revision
 
             address = await main_flow.get_session_address(session_id)
-            if address:
-                revision = address_revision(address)
+            revision = address_revision(address) if address else "needs_address"
         except Exception:  # noqa: BLE001 - 조회 준비 실패 시 일반 업로드는 유지
             log.warning("work_floorplan_revision_unavailable", run_id=str(run_id))
     if revision:

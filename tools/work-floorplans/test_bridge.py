@@ -106,6 +106,10 @@ def test_status_and_auth(env, monkeypatch):
     assert status() == "no_match"
     row = add(env, approve=False)
     assert status() == "unverified"
+    fid = row["file_id"]
+    row["file_id"] = None
+    assert status() == "not_indexed"
+    row["file_id"] = fid
     row["road1"] = "서울 강서구 가상로 123"
     assert status() == "needs_address"
     monkeypatch.setattr(

@@ -2,7 +2,7 @@
 
 검수본을 만들 때는 [로컬 치수 자동 가림과 검수 방법](MASKING.md)을 참고한다.
 
-워크 호스트에서 기존 파일 색인을 읽고, 사용자가 선택한 **마스킹 검수본**을 집핀 API에 전달한다. 워크 DB와 공유폴더에 쓰지 않는다. 집핀 DB 연결, 폴더 스캔, 정기 복제가 없다. 야간 색인 전에도 동작하되 누락된 자료는 찾을 수 없다.
+워크 호스트에서 기존 파일 색인을 읽고, 사용자가 선택한 **마스킹 검수본 또는 AI 참고도**를 집핀 API에 전달한다. 조회 경로에서는 워크 DB와 공유폴더에 쓰지 않는다. 신규 완료 처리와 외부 연결은 [운영 안내](../../docs/runbooks/work-floorplans.md)를 따른다. 야간 색인 전에도 동작하되 누락된 자료는 찾을 수 없다.
 
 ## 실행 환경
 
@@ -59,7 +59,7 @@ python review.py revoke "$FILE_UUID"
 
 - /v1/floorplans/search 에서 road_address, jibun_address, apartment_name, building_dong, unit_ho를 받는다. 각 값은 문자열 또는 null이다. found 응답의 candidates에는 sha256, kind(as_built 또는 before), preview_base64(JPEG 최대 160 KiB)만 포함한다.
 - /v1/floorplans/select 에는 위 필드와 sha256을 보낸다. 같은 조회와 검증을 반복하여 현재 유효한 분석용 JPEG만 최대 10 MiB로 반환한다. 바뀐 후보는 409, 서비스 장애는 503이다.
-- 주소가 부족하거나 상충하면 needs_address, 현재 조회 범위에 의뢰가 없으면 no_match, 대상 의뢰가 있으나 승인·색인·검증이 불충분하면 unverified, DB 장애나 과부하면 unavailable로 구분한다. 어떤 상태도 실제 미보유를 확정하지 않는다.
+- 주소가 부족하거나 상충하면 needs_address, 현재 조회 범위에 의뢰가 없으면 no_match, 대상 파일 행이 없으면 not_indexed, 승인·자동 검증이 불충분하면 unverified, DB 장애나 과부하면 unavailable로 구분한다. 어떤 상태도 실제 미보유를 확정하지 않는다.
 
 도로명 또는 지번이 일치해야 하며 시도 약칭을 함께 비교한다. 단지명과 행정구역만으로는 이미지를 내보내지 않는다. 취소·삭제·누락, 기존 보관소와 0바이트·판독 실패 자료를 제외한다. 연결 폴더 내 준공도면.jpg와 변경전-모형.jpg만 허용한다. 동호 일치, 동 일치, 준공도면, 최근 확인 순으로 최대 257행에서 승인된 자료를 12건까지 읽는다.
 

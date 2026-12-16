@@ -14,8 +14,9 @@ import {
 
 type SearchStatus = WorkSearchResult['status'] | 'stale' | 'expired' | 'failed';
 const guidance = {
-  no_match: '이 주소로 찾은 평면도가 없어요. 가지고 계신 평면도를 올려 주세요.',
-  unverified: '지금은 이 주소의 평면도를 확인하기 어려워요. 직접 올려도 돼요.',
+  no_match: '이 주소로 바로 보여 드릴 평면도를 찾지 못했어요. 다른 주소로 찾아보거나 직접 올려 주세요.',
+  not_indexed: '이 주소는 아직 검색할 수 있는 평면도가 등록되지 않았어요. 가지고 계신 평면도가 있으면 직접 올려 주세요.',
+  unverified: '아직 검토를 마친 평면도를 보여 드리기 어려워요. 직접 올려도 돼요.',
   needs_address: '같은 이름의 단지가 있을 수 있어요. 주소를 찾아 선택하거나 채팅에 도로명주소를 알려 주세요.',
   unavailable: '지금은 평면도를 불러오기 어려워요. 잠시 후 다시 찾거나 직접 올려 주세요.',
   stale: '주소나 도면이 바뀌었어요. 최근 대화에서 다시 확인해 주세요.',
@@ -100,12 +101,13 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
   const [result, setResult] = useState<{
     status: SearchStatus;
     candidates: WorkSearchResult['candidates'];
-  } | null>(null);
+  } | null>(revision === 'needs_address' ? { status: 'needs_address', candidates: [] } : null);
   const [index, setIndex] = useState<number | null>(null);
   const [zoom, setZoom] = useState(false);
   const [imageState, setImageState] = useState<'loading' | 'ready' | 'error'>('loading');
 
   useEffect(() => {
+    if (revision === 'needs_address') return;
     const controller = new AbortController();
     const { signal } = controller;
     // StrictMode의 가짜 마운트에서 같은 주소로 중복 호출하지 않는다.
@@ -164,14 +166,14 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
           </Button>
         )}
       </Alert>
-      {status === 'needs_address' && <AddressLookup disabled={disabled} />}
+      {['needs_address', 'no_match', 'not_indexed', 'unverified'].includes(status) && <AddressLookup disabled={disabled} />}
       </Stack>
     );
   }
 
   const current = index === null ? undefined : candidates[index];
   const label = (i: number) =>
-    `평면도 ${i + 1} · ${candidates[i]?.kind === 'as_built' ? '준공 당시' : '공사 전'}`;
+    `평면도 ${i + 1} · ${candidates[i]?.kind === 'layout' ? 'AI 참고도' : candidates[i]?.kind === 'as_built' ? '준공 당시' : '공사 전'}`;
   async function confirm() {
     if (!current || imageState !== 'ready' || disabled) return;
     try {
@@ -231,6 +233,7 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
         {current && index !== null && (
           <Stack gap="sm">
             <Text style={{ wordBreak: 'keep-all' }}>
+              {current.kind === 'layout' && 'AI가 벽과 문, 창을 다시 그린 참고도예요. 실제와 다른 부분이 있으면 선택하지 마세요. '}
               현관과 방, 발코니 위치가 우리 집과 같은가요? 좌우 방향도 확인해 주세요.
             </Text>
             {imageState === 'error' ? (

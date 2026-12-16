@@ -48,6 +48,7 @@ section{margin-top:12px}
   <div class="group">
     <button id="mask">가리기</button><button id="remove">가림 지우기</button><button id="crop">자르기</button><button id="pan">이동</button>
     <button id="check" hidden>확인할 곳 표시</button>
+    <button id="nextMark" hidden>다음 확인 위치</button>
   </div>
   <div class="group">
     <button id="undo" title="Ctrl+Z">실행 취소</button><button id="redo" title="Ctrl+Shift+Z">다시 실행</button>
@@ -84,6 +85,7 @@ const help = {
   pan:'확대한 도면을 드래그해 이동하세요.'
 };
 let image, mode = 'mask', before = false, zoom = 1, gesture = null;
+let markIndex = -1;
 let sourceFile, pending = [], highlight = true, masks = [];
 let edits = [], count = 0, dirty = false, busy = false, origin = [0,0];
 function canSave() {
@@ -100,6 +102,8 @@ function controls() {
   $('detect').classList.toggle('primary', !!image && !count);
   $('save').classList.toggle('primary', !!count);
   $('check').hidden = before || !pending.length;
+  $('nextMark').hidden = before || !pending.length;
+  $('nextMark').disabled = busy || !!gesture;
   $('check').setAttribute('aria-pressed', String(highlight));
   $('check').textContent = '확인할 곳 표시 (' + pending.length + ')';
   $('save').disabled = !canSave();
@@ -153,7 +157,10 @@ function redraw() {
     Object.assign(el.style,{left:(l-x)*100/w+'%',top:(t-y)*100/h+'%',width:width*100/w+'%',height:height*100/h+'%'});
     $('marks').append(el);
   }
-  if (!before && highlight) pending.forEach(box => outline(box,'pending'));
+  if (!before && highlight) pending.forEach((box,i) => {
+    outline(box,'pending');
+    if (i === markIndex) $('marks').lastChild.style.borderStyle = 'double';
+  });
   for (const e of masks) {
     ctx.fillRect(e.box[0]-x,e.box[1]-y,e.box[2],e.box[3]);
     if (mode === 'remove') outline(e.box,'mask');
@@ -172,6 +179,23 @@ $('compare').onclick = () => { cancel(); before = !before; redraw(); };
 $('in').onclick = () => changeZoom(zoom*2);
 $('out').onclick = () => changeZoom(zoom/2);
 $('fit').onclick = () => changeZoom(1);
+$('nextMark').onclick = () => {
+  if (before || busy || gesture || !pending.length) return;
+  const [x,y] = origin;
+  for (let n=0; n<pending.length; n++) {
+    markIndex = (markIndex+1)%pending.length;
+    const [l,t,w,h] = pending[markIndex];
+    if (l+w<=x || t+h<=y || l>=x+canvas.width || t>=y+canvas.height) continue;
+    highlight = true;
+    zoom = 4;
+    redraw();
+    view.scrollLeft = (l+w/2-x)*canvas.clientWidth/canvas.width - view.clientWidth/2;
+    view.scrollTop = (t+h/2-y)*canvas.clientHeight/canvas.height - view.clientHeight/2;
+    statusLine.textContent = '확인 위치 ' + (markIndex+1) + ' / ' + pending.length + ' · 필요한 부분을 직접 가려 주세요.';
+    return;
+  }
+  statusLine.textContent = '잘라낸 영역 안에는 확인 위치가 없어요.';
+};
 $('check').onclick = () => { highlight = !highlight; cancel(); redraw(); };
 for (const tool of Object.keys(help)) $(tool).onclick = () => { mode = tool; cancel(); redraw(); };
 window.addEventListener('resize', () => { cancel(); resize(); });
@@ -248,7 +272,7 @@ async function applyDraft(data) {
     const next = data.masks.map(coords => ({tool:'mask',box:box(coords)}));
     if (data.crop != null && (data.crop[0] || data.crop[1] || data.crop[2] !== image.width || data.crop[3] !== image.height))
       next.push({tool:'crop',box:box(data.crop)});
-    pending = data.pending.map(box);
+    markIndex = -1; pending = data.pending.map(box);
     edits = next; count = edits.length; before = dirty = false; mode = 'mask'; zoom = 1; highlight = true;
     redraw();
 }

@@ -119,6 +119,8 @@ async def create_floorplan_asset(
     segments = payload.object_key.split("/")
     if (
         not payload.object_key.startswith(expected_prefix)
+        or segments[2:3] == ["work"]
+        or "." in segments
         or ".." in segments
         or "" in segments
     ):

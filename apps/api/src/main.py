@@ -18,6 +18,7 @@ from .routers.agent import router as agent_router
 from .routers.auth import router as auth_router
 from .routers.chat import router as chat_router
 from .routers.faq import router as faq_router
+from .routers.work_relay import router as work_relay_router
 from .routers.floorplans import router as floorplans_router
 from .routers.healthz import router as healthz_router
 from .routers.home_check import router as home_check_router
@@ -121,6 +122,7 @@ def create_app() -> FastAPI:
     # 백엔드 플래그와 분리되므로 게이트를 두면 프로덕션에서 /sessions 가 404 가 된다.
     app.include_router(sessions_router)
     app.include_router(floorplans_router)
+    app.include_router(work_relay_router)
     app.include_router(chat_router)
     # 에이전트 세션 (사전검토 대화형 에이전트) — agent_enabled 환경에만 등록한다
     # (config validator 가 agent_enabled 시 direct :5432 DATABASE_URL·OPENAI 키를 요구.

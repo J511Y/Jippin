@@ -259,7 +259,7 @@ export function FloorplanRequestCard({
       }
       // raw 에러(예: "Request failed with status code 422", 백엔드 내부 메시지)를 그대로
       // 노출하지 않는다 — 사용자에겐 친화적 안내로 치환하고, 원인은 콘솔에만 남긴다.
-      console.error('[floorplan-upload] failed', err);
+      // 업로드 오류에는 비공개 객체 경로가 포함될 수 있다.
       setError(friendlyUploadError(err));
     } finally {
       setBusy(false);
@@ -361,6 +361,12 @@ export function FloorplanRequestCard({
                 disabled={disabled}
                 size="sm"
               />
+              {currentTurn && !file && !hasPriorFloorplan && !actions?.simulateUploads && (
+                <Button variant="subtle" mih={44} disabled={disabled}
+                  onClick={() => void actions?.sendMessage('직접 올릴 평면도가 없어요. 도면 없이 상담하는 방법을 알려 주세요.')}>
+                  도면 없이 상담하는 방법 보기
+                </Button>
+              )}
               {/* 재제출 안내 — 세션에 도면이 이미 있으면, 새 업로드가 기존 도면을
                   대체(재분석)함을 알린다. 기존 도면 삭제 아님. */}
               {hasPriorFloorplan ? (

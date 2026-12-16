@@ -1271,23 +1271,40 @@ async def segment_session_floorplan(
             error_code="SEGMENTATION_NOT_SCANNED",
             summary="도면 보안 검사가 끝난 뒤 분석할 수 있습니다.",
         )
-    signed = await storage.sign_object_url(
-        settings,
-        bucket=asset["bucket"],
-        object_path=asset["object_key"],
-        operation="sign_floorplan_asset",
+    # Re-detecting walls on a simplified drawing loses structural context.
+    # Use only geometry inferred locally from the original at full resolution.
+    layout = (
+        asset["object_key"].endswith(".layout.jpg") and "/work/" in asset["object_key"]
     )
-    if not signed:
-        return _result(
-            False,
-            error_code="SEGMENTATION_ENDPOINT_UNAVAILABLE",
-            summary="도면 접근 URL 발급에 실패했습니다.",
+    if layout:
+        from ...services.work_floorplans import saved_layout
+
+        original = await saved_layout(settings, asset)
+        if not original:
+            return _result(
+                False,
+                error_code="SEGMENTATION_ENDPOINT_UNAVAILABLE",
+                summary="평면도 분석 정보를 불러오지 못했어요. 잠시 후 다시 시도하거나 다른 도면을 올려 주세요.",
+            )
+        result = _parse_ok(original, expected_vocab=4)
+    else:
+        signed = await storage.sign_object_url(
+            settings,
+            bucket=asset["bucket"],
+            object_path=asset["object_key"],
+            operation="sign_floorplan_asset",
         )
-    if progress is not None:
-        progress("도면에서 벽과 공간을 찾고 있어요")
-    result = await segment_floorplan_impl(
-        image_url=signed, settings=settings, client=client
-    )
+        if not signed:
+            return _result(
+                False,
+                error_code="SEGMENTATION_ENDPOINT_UNAVAILABLE",
+                summary="도면 접근 URL 발급에 실패했습니다.",
+            )
+        if progress is not None:
+            progress("도면에서 벽과 공간을 찾고 있어요")
+        result = await segment_floorplan_impl(
+            image_url=signed, settings=settings, client=client
+        )
     if not result.get("ok"):
         return result
     if not result.get("regions"):
@@ -1356,12 +1373,13 @@ async def segment_session_floorplan(
     supplement: dict[str, Any] | None = None
     if progress is not None:
         progress("벽의 종류와 도면 구성을 확인하고 있어요")
-    with contextlib.suppress(Exception):
-        from .vlm import interpret_floorplan_impl
+    if not layout:
+        with contextlib.suppress(Exception):
+            from .vlm import interpret_floorplan_impl
 
-        supplement = await interpret_floorplan_impl(
-            image_url=signed, regions=regions, image=image, settings=settings
-        )
+            supplement = await interpret_floorplan_impl(
+                image_url=signed, regions=regions, image=image, settings=settings
+            )
 
     # VLM 이 "평면도가 아니다(is_floorplan=false)"라고 판단하면, 사진·스크린샷 등에서 나온
     # 오탐 영역으로 오버레이/판정까지 흘러가지 않게 여기서 degrade 한다 — 다른(진짜) 도면을
@@ -1518,7 +1536,9 @@ async def segment_session_floorplan(
     summary = summarize_counts(_counts_by_class(regions))
     from .vlm import is_low_confidence
 
-    low_conf = is_low_confidence(supplement)
+    low_conf = layout or is_low_confidence(supplement)
+    if layout:
+        summary += " 원본에서 추출한 구조를 단순화한 참고도예요. 실제 집과 다른 부분은 전문가 확인이 필요해요."
     if supplement:
         summary = (summary or "") + " VLM 문맥 검토도 함께 반영했어요."
         if vlm_ids:

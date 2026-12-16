@@ -61,6 +61,7 @@ class Settings(BaseSettings):
             and not (url.username or url.password or url.query or url.fragment)
             and (
                 url.scheme == "https"
+                or self.work_floorplan_url == "relay://work"
                 or (
                     self.app_env in {"development", "test"}
                     and url.scheme == "http"

@@ -52,6 +52,23 @@ async function openPlan() {
 }
 
 describe('평면도 선택', () => {
+  it('주소가 없는 첫 요청도 주소 찾기와 상담을 제공하고 빈 주소로 조회하지 않는다', async () => {
+    render(card({ revision: 'needs_address' }));
+    expect(screen.getByRole('button', {name: '주소 찾기'})).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', {name: '도면 없이 상담하는 방법 보기'}));
+    expect(sendMessage).toHaveBeenCalledWith(expect.stringContaining('도면 없이 상담'));
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('자동 참고도는 실물 일치 확인 전에는 분석하지 않는다', async () => {
+    post.mockResolvedValueOnce({data: {status:'found', candidates:[{...candidate,kind:'layout'}]}});
+    render(card());
+    fireEvent.click(await screen.findByRole('button',{name:/AI 참고도 비교하기/}));
+    expect(await screen.findByText(/다시 그린 참고도/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'돌아가기'}));
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
   it('중복을 한 번만 보여 주고, 크게 확인한 뒤 선택해야 분석한다', async () => {
     post.mockResolvedValueOnce(found).mockResolvedValueOnce({ data: { id: 'asset' } });
     render(card());
@@ -114,7 +131,7 @@ describe('평면도 선택', () => {
     fireEvent.load(img);
     fireEvent.click(confirm);
     fireEvent.click(await screen.findByRole('button', { name: '다시 찾기' }));
-    expect(await screen.findByText(/지금은 이 주소의 평면도를 확인하기 어려워요/)).toBeTruthy();
+    expect(await screen.findByText(/아직 검토를 마친 평면도/)).toBeTruthy();
     expect(screen.getByTestId('floorplan-dropzone')).toBeTruthy();
     expect(sendMessage).not.toHaveBeenCalled();
     expect(post).toHaveBeenCalledTimes(3);
@@ -152,7 +169,7 @@ describe('평면도 선택', () => {
     const signal = post.mock.calls[0]![2].signal;
     view.rerender(card({ revision: 'changed' }));
     expect(signal.aborted).toBe(true);
-    expect(await screen.findByText(/이 주소로 찾은 평면도가 없어요/)).toBeTruthy();
+    expect(await screen.findByText(/이 주소로 바로 보여 드릴 평면도/)).toBeTruthy();
     expect(screen.getByTestId('floorplan-dropzone')).toBeTruthy();
   });
 });

@@ -117,6 +117,10 @@ def parameters(address: Address) -> dict | None:
 
 
 def query(params: dict) -> list[dict]:
+    if os.getenv("WORK_PSQL_COMMAND"):
+        from host_db import query as local_query
+
+        return local_query(params)
     with psycopg.connect(
         os.environ["WORK_FLOORPLANS_DSN"],
         row_factory=dict_row,
@@ -153,7 +157,7 @@ def read_file(root: Path, relative: str) -> bytes:
     path = root
     for part in parts:
         path = path / part
-        if path.is_symlink() or path.is_junction():
+        if path.is_symlink() or (os.name == "nt" and path.is_junction()):
             raise ValueError("link")
     path = path.resolve(strict=True)
     if not path.is_relative_to(root) or not path.is_file():

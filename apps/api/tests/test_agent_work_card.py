@@ -106,7 +106,10 @@ async def test_disabled_or_missing_address_allows_upload(monkeypatch, enabled):
     await tools["emit_floorplan_request"].ainvoke({})
     cards, _ = ctx.drain_ui()
     assert len(cards) == 1
-    assert cards[0]["elements"]["fp"]["props"] == {"prior_asset_id": None}
+    props = {"prior_asset_id": None}
+    if enabled:
+        props["work_address_revision"] = "needs_address"
+    assert cards[0]["elements"]["fp"]["props"] == props
 
 
 async def test_existing_asset_skips_search_and_permits_replacement(monkeypatch):
