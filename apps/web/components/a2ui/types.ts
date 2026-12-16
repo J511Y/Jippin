@@ -12,6 +12,8 @@ export type ChatMessage = {
   role: Role;
   content: string;
   createdAt: string;
+  /** 이전 도면에 근거한 답변이 제외된 사용자 입력. 복원 API에서만 받는다. */
+  replyRetired?: boolean;
   /** AI가 결정한 동적 컴포넌트 슬롯 (단일, 하위호환). 가능하면 dynamics 사용. */
   dynamic?: A2uiComponent;
   /** AI가 응답에 첨부한 A2UI 컴포넌트 목록. json-render(`A2uiSurface`)로 렌더된다. */

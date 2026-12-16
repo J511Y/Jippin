@@ -32,7 +32,8 @@ import {
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import { useChatActions } from '@/components/agent/chat-actions';
+import { overlayKey, savedWorkOverlay } from '@/components/a2ui/work-overlay';
+import { hasNoPlanTargets, isSessionSnapshot, useChatActions } from '@/components/agent/chat-actions';
 import {
   trackPrecheckOverlayView,
   trackPrecheckWallSelect
@@ -166,16 +167,27 @@ function sameStringSet(left: ReadonlySet<string>, right: ReadonlySet<string>): b
   return true;
 }
 
-export function FloorplanOverlayCard({ payload }: { payload: FloorplanOverlayPayload }) {
+export function FloorplanOverlayCard({
+  payload, fromSaved = false
+}: { payload: FloorplanOverlayPayload; fromSaved?: boolean }) {
   const actions = useChatActions();
   const [attempt, setAttempt] = useState(0);
   const broadcast = actions?.selectedFloorplanAssetId;
   const replaced = broadcast !== undefined && broadcast !== payload.asset_id;
+  const current = useMemo(() => savedWorkOverlay(actions?.session), [actions?.session]);
+  const signature = useMemo(() => overlayKey(payload), [payload]);
+  // 재분석으로 후보가 사라지거나 같은 번호의 위치·분류가 바뀐 이전 카드도 숨긴다.
+  if (!actions?.simulateUploads && broadcast && !replaced &&
+      (hasNoPlanTargets(actions?.session) || (current && overlayKey(current) !== signature))) {
+    return null;
+  }
   // 도면이 바뀌거나 읽기를 재시도할 때 직전 이미지와 선택 상태를 재사용하지 않는다.
   return (
     <FloorplanSelection
       key={JSON.stringify([actions?.sessionId, actions?.simulateUploads, payload.asset_id, replaced, attempt])}
       payload={payload}
+      signature={signature}
+      verifySaved={fromSaved}
       replaced={replaced}
       onRetry={() => setAttempt((n) => n + 1)}
     />
@@ -184,10 +196,14 @@ export function FloorplanOverlayCard({ payload }: { payload: FloorplanOverlayPay
 
 function FloorplanSelection({
   payload,
+  signature,
+  verifySaved,
   replaced,
   onRetry
 }: {
   payload: FloorplanOverlayPayload;
+  signature: string | null;
+  verifySaved: boolean;
   replaced: boolean;
   onRetry: () => void;
 }) {
@@ -365,8 +381,13 @@ function FloorplanSelection({
         ]);
         if (ignore) return;
         // 선택이 해제·교체된 뒤 같은 region id를 새 도면과 혼동하지 않는다.
-        const liveAssetId = session?.selected_floorplan_asset_id;
-        if (liveAssetId !== undefined && liveAssetId !== assetId) {
+        if (!session || !isSessionSnapshot(session, sessionId)) {
+          setImageFailed(true);
+          return;
+        }
+        const saved = savedWorkOverlay(session);
+        if (session.selected_floorplan_asset_id !== assetId || hasNoPlanTargets(session) ||
+            (saved ? overlayKey(saved) !== signature : verifySaved)) {
           setStale(true);
           return;
         }
@@ -400,7 +421,7 @@ function FloorplanSelection({
     return () => {
       ignore = true;
     };
-  }, [sessionId, assetId, selectableIds, reselect, preview, effectiveStale, imageFailed]);
+  }, [sessionId, assetId, selectableIds, reselect, preview, effectiveStale, imageFailed, signature, verifySaved]);
 
   // 토글은 **로컬 상태만** 바꾼다(자동 저장 안 함) — 아래 '제출' 버튼으로 확정한다.
   const toggle = useCallback((regionId: string) => {

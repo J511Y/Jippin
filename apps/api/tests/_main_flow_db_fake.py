@@ -341,7 +341,12 @@ class FakeMainFlowDb:
     def _visible(self, row):
         asset = self.floorplan_assets.get(row.get("selected_floorplan_asset_id")) or {}
         return main_flow._visible_session(
-            {**row, "_selected_key": asset.get("object_key")}
+            {
+                **row,
+                "_selected_key": asset.get("object_key"),
+                "_selected_width": asset.get("width_px"),
+                "_selected_height": asset.get("height_px"),
+            }
         )
 
     async def _db_clear_owner_sessions_expiry(self, owner_user_id: uuid.UUID) -> None:

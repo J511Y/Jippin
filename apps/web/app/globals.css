@@ -896,6 +896,38 @@ a[data-faq-row]:focus-visible {
   max-width: 56em;
 }
 
+.chat-previous-inputs {
+  color: var(--jippin-brand-copy);
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--jippin-brand-border);
+}
+
+.chat-previous-inputs summary {
+  min-height: 44px;
+  padding-block: var(--mantine-spacing-xs);
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.chat-previous-inputs ol {
+  margin-block: 0 var(--mantine-spacing-md);
+  padding-inline-start: var(--mantine-spacing-xl);
+  color: var(--jippin-brand-ink);
+  white-space: pre-wrap;
+  line-height: 1.7;
+}
+
+.chat-previous-inputs li + li {
+  margin-top: var(--mantine-spacing-xs);
+}
+
+/* 더 이상 유효한 카드가 없는 답변은 아바타나 간격만 남기지 않는다. */
+.chat-thread .chat-tools:empty,
+.chat-thread .chat-assistant:has(> * > .chat-tools:only-child:empty) {
+  display: none;
+}
+
 .chat-thread .chat-markdown > * + * {
   margin-top: 0.75em;
 }
@@ -1096,6 +1128,7 @@ a[data-faq-row]:focus-visible {
 }
 
 @media (min-width: 48em) {
+  .chat-plan-actions,
   .chat-review {
     margin-inline-start: calc(24px + var(--mantine-spacing-sm));
   }

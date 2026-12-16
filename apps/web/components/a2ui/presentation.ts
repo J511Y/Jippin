@@ -1,5 +1,6 @@
 import type { A2uiComponent, ChatMessage } from './types';
 import { toSpec } from './adapt';
+import { overlayKey } from './work-overlay';
 
 /** 저장 포맷(native spec/legacy)에 관계없이 카드의 최상위 타입을 읽는다. */
 export function a2uiRootType(component: unknown): string | null {
@@ -33,14 +34,25 @@ export type ThreadCard = {
   consultation?: { id: string; duplicate: boolean };
 };
 
-/** 첨부 전 단독 검색 요청만 묶는다. 다른 카드와 재첨부 요청은 별도 단계다. */
-function planRevision(turn: ThreadCard[]): string | null {
-  if (turn.length !== 1) return null;
-  const spec = toSpec(turn[0]?.component);
+export function hasOverlay(cards: ThreadCard[][], key: string) {
+  return cards.some((turn) => turn.some((card) => {
+    const spec = toSpec(card.component);
+    const root = spec?.elements[spec.root];
+    return root?.type === 'FloorplanOverlay' && root.props && overlayKey(root.props) === key;
+  }));
+}
+
+export function requestRevision(card: ThreadCard): string | null {
+  const spec = toSpec(card.component);
   const root = spec?.elements[spec.root];
   const revision = root?.props?.work_address_revision;
   return root?.type === 'FloorplanRequest' && root.props?.prior_asset_id === null &&
     typeof revision === 'string' && revision.length > 0 ? revision : null;
+}
+
+/** 첨부 전 단독 검색 요청만 묶는다. 다른 카드와 재첨부 요청은 별도 단계다. */
+function planRevision(turn: ThreadCard[]): string | null {
+  return turn.length === 1 && turn[0] ? requestRevision(turn[0]) : null;
 }
 
 /** 첫 신청서를 유지해 작성 중인 입력과 성공 안내를 보존한다. 주소는 DOM에 쓰지 않는다. */
