@@ -45,7 +45,12 @@ def test_real_pixel_redaction_revalidation_and_withdrawal(
         calls.append(True)
         masks = [[195, 115, 225, 145]]
         body = asbuilt.encode(work.source_image(data), masks)
-        return {"crop": [0, 0, 700, 600], "masks": masks, "output": work.digest(body)}
+        return {
+            "crop": [0, 0, 700, 600],
+            "masks": masks,
+            "output": work.digest(body),
+            "preview": work.digest(asbuilt.preview_bytes(body)),
+        }
 
     monkeypatch.setattr(processor, "prepare_original", prepare)
     for module in (processor, bridge):
@@ -174,7 +179,7 @@ def test_worker_spreads_coverage_and_avoids_repeating_held_redaction(
         calls[data] += 1
         if data == b"hold":
             raise ValueError("insufficient evidence")
-        return {"output": work.digest(data)}
+        return {"output": work.digest(data), "preview": work.digest(b"thumbnail")}
 
     monkeypatch.setattr(processor, "prepare_original", infer)
     monkeypatch.setattr(processor, "source", lambda r: ("as_built", r["data"]))
@@ -317,7 +322,7 @@ def test_reconsider_previous_policy_hold_once_per_hash(tmp_path, monkeypatch):
 
     def inference(model, data):
         calls.append(data)
-        return {"output": work.digest(data)}
+        return {"output": work.digest(data), "preview": work.digest(b"thumbnail")}
 
     monkeypatch.setattr(processor, "source", lambda r: ("as_built", b"same"))
     monkeypatch.setattr(processor, "prepare_original", inference)
