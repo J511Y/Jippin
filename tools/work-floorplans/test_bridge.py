@@ -4,13 +4,16 @@ import argparse
 import base64
 import json
 from io import BytesIO
+from random import Random
 from uuid import uuid4
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
 import bridge
+import connector
 import duplicate_audit
 import review
 import work
@@ -84,6 +87,46 @@ def add(env, x=96, quality=94, approve=True, name="준공도면.jpg"):
             ),
         )
     return row
+
+
+def test_large_reviewed_plan_is_selectable_through_encrypted_relay(env, monkeypatch):
+    _, _, root = env
+    row = add(env, approve=False)
+    target = root / "reviewed.jpg"
+    size = (1600, 1280)
+    img = Image.frombytes("RGB", size, Random(7).randbytes(1600 * 1280 * 3))
+    img.save(target, "JPEG", quality=97)
+    masked = target.read_bytes()
+    large = work.jpeg(work.image(masked), 4096, 94, 10 * 1024 * 1024)
+    assert len(large) > 1_400_000
+    review.review(
+        work.Address(**ADDRESS),
+        argparse.Namespace(
+            command="approve",
+            file_id=row["file_id"],
+            sha256=work.digest((root / row["local_path"]).read_bytes()),
+            masked=target,
+        ),
+    )
+    cipher = Fernet(Fernet.generate_key())
+
+    def call(action, data):
+        frame = cipher.encrypt(json.dumps(["nonce", action, data]).encode())
+        reply = cipher.decrypt(connector.dispatch(frame, cipher))
+        assert reply.startswith(b"nonce:")
+        return reply[6:]
+
+    (candidate,) = json.loads(call("search", ADDRESS))["candidates"]
+    selected = call("select", {**ADDRESS, "sha256": candidate["sha256"]})
+    assert work.digest(selected) == candidate["sha256"]
+    assert len(selected) <= 1_400_000
+    out = work.image(selected)
+    assert abs(out.height - out.width * size[1] / size[0]) <= 1
+    assert (root / "masked" / (work.digest(masked) + ".jpg")).read_bytes() == masked
+
+    # A future oversized producer still cannot bypass the connector guard.
+    monkeypatch.setattr(connector, "select", lambda _: bridge.Response(large))
+    assert call("select", {**ADDRESS, "sha256": candidate["sha256"]}) == b"unavailable"
 
 
 def test_status_and_auth(env, monkeypatch):
