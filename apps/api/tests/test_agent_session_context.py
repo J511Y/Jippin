@@ -197,7 +197,26 @@ def test_floorplan_windows_only_still_reviewable() -> None:
     ctx = build_session_state_context(session, None)
     assert ctx is not None
     assert "창호 1곳" in ctx
+    assert "창호만 선택 가능" in ctx
+    assert "벽 철거 문의에 창호 선택을 권하지" in ctx
     assert "emit_floorplan_request" not in ctx
+
+
+def test_work_plan_bearing_only_does_not_ask_for_selection_or_an_upload() -> None:
+    ctx = build_session_state_context(
+        {
+            "work_attached": True,
+            "selected_floorplan_asset_id": "asset-1",
+            "judgment_schema": {
+                "wall_objects": [{"id": "rc", "wall_type": "LOAD_BEARING"}],
+                "window_objects": [],
+            },
+        },
+        None,
+    )
+    assert ctx and "선택 가능한 대상 없음" in ctx
+    assert "전문가 확인" in ctx and "선택·재첨부 요청과 리포트 생성을 보류" in ctx
+    assert "위치 선택은 가능" not in ctx and "emit_floorplan_request" not in ctx
 
 
 def test_floorplan_attached_without_analysis_stays_pending() -> None:

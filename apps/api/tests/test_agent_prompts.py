@@ -40,6 +40,12 @@ def test_work_lookup_is_card_only() -> None:
     assert "검색을 약속하거나" in system_prompt(work_enabled=False)
 
 
+def test_selection_requires_visible_choices_and_matching_intent() -> None:
+    assert "overlay_emitted=true일 때만" in SYSTEM_PROMPT
+    assert "창호를 대신 고르도록 하지" in SYSTEM_PROMPT
+    assert "내력벽 후보만 검출된 경우 재첨부로 유도하지" in SYSTEM_PROMPT
+
+
 def test_no_plan_and_privacy_followup_guidance_is_scoped() -> None:
     enabled = system_prompt(work_enabled=True)
     disabled = system_prompt(work_enabled=False)

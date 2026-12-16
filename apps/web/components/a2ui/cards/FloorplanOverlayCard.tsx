@@ -20,7 +20,7 @@
  * 안전 어휘(모델 카드 + BRAND): '후보/추정/검토 필요'만, '철거 가능 확정/내력벽 확정' 금지.
  */
 
-import { ActionIcon, Box, Button, Group, Loader, Stack, Text } from '@mantine/core';
+import { ActionIcon, Box, Button, Group, Loader, Stack, Text, VisuallyHidden } from '@mantine/core';
 import {
   IconCircleCheck,
   IconHammer,
@@ -30,7 +30,7 @@ import {
   IconVectorTriangle,
   IconZoomReset
 } from '@tabler/icons-react';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { useChatActions } from '@/components/agent/chat-actions';
 import {
@@ -168,6 +168,31 @@ function sameStringSet(left: ReadonlySet<string>, right: ReadonlySet<string>): b
 
 export function FloorplanOverlayCard({ payload }: { payload: FloorplanOverlayPayload }) {
   const actions = useChatActions();
+  const [attempt, setAttempt] = useState(0);
+  const broadcast = actions?.selectedFloorplanAssetId;
+  const replaced = broadcast !== undefined && broadcast !== payload.asset_id;
+  // 도면이 바뀌거나 읽기를 재시도할 때 직전 이미지와 선택 상태를 재사용하지 않는다.
+  return (
+    <FloorplanSelection
+      key={JSON.stringify([actions?.sessionId, actions?.simulateUploads, payload.asset_id, replaced, attempt])}
+      payload={payload}
+      replaced={replaced}
+      onRetry={() => setAttempt((n) => n + 1)}
+    />
+  );
+}
+
+function FloorplanSelection({
+  payload,
+  replaced,
+  onRetry
+}: {
+  payload: FloorplanOverlayPayload;
+  replaced: boolean;
+  onRetry: () => void;
+}) {
+  const actions = useChatActions();
+  const preview = actions?.simulateUploads === true;
   const titleId = useId();
   const sessionId = actions?.sessionId;
   const assetId = typeof payload.asset_id === 'string' ? payload.asset_id : undefined;
@@ -284,12 +309,16 @@ export function FloorplanOverlayCard({ payload }: { payload: FloorplanOverlayPay
 
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [imageFailed, setImageFailed] = useState(false);
-  const [loading, setLoading] = useState<boolean>(() => Boolean(sessionId));
+  // 개발용 카드 미리보기 외에는 서명 URL 발급과 SVG 이미지 로드가 모두 필요하다.
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+  const imageReady = preview || (!!imageUrl && loadedUrl === imageUrl);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const inFlight = useRef(false);
+  const submitArea = useRef<HTMLDivElement>(null);
+  const revealFirstPick = useRef(false);
   // 서버가 409 로 거절했거나(SELECTION_STALE/ANALYSIS_INPUT_STALE) 복원 시점에 도면
   // 교체가 확인된 카드 — 대체된 옛 분석 결과다.
   const [stale, setStale] = useState(false);
@@ -298,13 +327,9 @@ export function FloorplanOverlayCard({ payload }: { payload: FloorplanOverlayPay
   // asset(컨텍스트 브로드캐스트, #floorplan-cards-broadcast)이 다르면 이 오버레이는
   // 이전 도면의 분석이다. region id(pred:N)는 도면이 달라도 재사용되므로 제출뿐
   // 아니라 선택 표시도 신뢰할 수 없다(#overlay-asset-fingerprint 의 복원 짝).
-  // 스탬프나 브로드캐스트가 없으면(구 카드/호스트 미제공) 종전 동작 유지.
-  const broadcastAssetId = actions?.selectedFloorplanAssetId;
-  const replacedByBroadcast =
-    typeof assetId === 'string' &&
-    typeof broadcastAssetId === 'string' &&
-    broadcastAssetId !== assetId;
-  const effectiveStale = stale || replacedByBroadcast;
+  // 도면을 식별할 수 없는 예전 카드도 새 도면의 선택을 복원하지 않는다.
+  const effectiveStale = stale || (!preview && (!sessionId || !assetId || replaced));
+  const canUsePlan = imageReady && !imageFailed && !effectiveStale;
 
   const interactive = actions !== null;
   const streaming = actions?.busy ?? false;
@@ -313,48 +338,43 @@ export function FloorplanOverlayCard({ payload }: { payload: FloorplanOverlayPay
   // 정본이라 창호를 섞지 않고 window_count 로 따로 집계한다(#wall-metric-purity).
   const viewedRef = useRef(false);
   useEffect(() => {
-    if (viewedRef.current) return;
+    if (viewedRef.current || !canUsePlan || preview) return;
     viewedRef.current = true;
     trackPrecheckOverlayView(
       wallRegions.length,
       windowRegions.length,
       uncertainWallRegions.length
     );
-  }, [wallRegions.length, windowRegions.length, uncertainWallRegions.length]);
+  }, [canUsePlan, preview, wallRegions.length, windowRegions.length, uncertainWallRegions.length]);
+
+  useEffect(() => {
+    if (effectiveStale || imageReady || imageFailed) return;
+    const timeout = setTimeout(() => setImageFailed(true), 25000);
+    return () => clearTimeout(timeout);
+  }, [effectiveStale, imageReady, imageFailed]);
 
   // 표시용 서명 URL 발급 + 기존 선택 복원(judgment_schema.selected_walls/windows).
   useEffect(() => {
-    if (!sessionId) return;
+    if (preview || !sessionId || !assetId || effectiveStale || imageFailed) return;
     let ignore = false;
     void (async () => {
       try {
         const [url, session] = await Promise.all([
-          assetId
-            ? getFloorplanAssetSignedUrl(sessionId, assetId).catch(() => null)
-            : Promise.resolve(null),
+          getFloorplanAssetSignedUrl(sessionId, assetId).catch(() => null),
           getSession(sessionId).catch(() => null)
         ]);
         if (ignore) return;
-        if (url) {
-          setImageUrl(url);
-          setImageFailed(false);
-        } else {
-          setImageFailed(true);
-        }
-        // 복원 전 asset 지문 대조 — 이 카드 발행 뒤 도면이 교체됐으면, 세션에 저장된
-        // 선택은 **새 도면의 것**이다. region id(pred:N)가 도면 간 재사용되어 id
-        // 교집합만으로는 이 옛 카드에 남의 선택이 '제출됨'으로 되살아날 수 있으므로
-        // 복원하지 않고 만료 표시한다(#overlay-asset-fingerprint 의 복원 짝).
-        // 이미지(이 카드 자신의 도면)는 그대로 보여 준다. 스탬프 없는 구 카드는 종전 동작.
+        // 선택이 해제·교체된 뒤 같은 region id를 새 도면과 혼동하지 않는다.
         const liveAssetId = session?.selected_floorplan_asset_id;
-        if (
-          typeof assetId === 'string' &&
-          typeof liveAssetId === 'string' &&
-          liveAssetId !== assetId
-        ) {
+        if (liveAssetId !== undefined && liveAssetId !== assetId) {
           setStale(true);
           return;
         }
+        if (!url) {
+          setImageFailed(true);
+          return;
+        }
+        setImageUrl(url);
         const prevWalls = session?.judgment_schema?.selected_walls;
         const prevWindows = session?.judgment_schema?.selected_windows;
         // 이 카드에 실제로 존재하는 선택 가능 영역만 복원한다 — 재분석으로 id 가 바뀐
@@ -375,18 +395,17 @@ export function FloorplanOverlayCard({ payload }: { payload: FloorplanOverlayPay
         setSubmitted(!reselect && restoredSet.size > 0);
       } catch {
         if (!ignore) setImageFailed(true);
-      } finally {
-        if (!ignore) setLoading(false);
       }
     })();
     return () => {
       ignore = true;
     };
-  }, [sessionId, assetId, selectableIds, reselect]);
+  }, [sessionId, assetId, selectableIds, reselect, preview, effectiveStale, imageFailed]);
 
   // 토글은 **로컬 상태만** 바꾼다(자동 저장 안 함) — 아래 '제출' 버튼으로 확정한다.
   const toggle = useCallback((regionId: string) => {
-    if (inFlight.current || effectiveStale) return;
+    if (inFlight.current || !canUsePlan) return;
+    revealFirstPick.current = selected.size === 0;
     setSubmitError(null);
     setSubmitted(false);
     setSelected((cur) => {
@@ -395,7 +414,24 @@ export function FloorplanOverlayCard({ payload }: { payload: FloorplanOverlayPay
       else next.add(regionId);
       return next;
     });
-  }, [effectiveStale]);
+  }, [canUsePlan, selected.size]);
+
+  // 작은 화면에서 직접 첫 위치를 골랐을 때만 가려진 버튼을 드러낸다.
+  // 도면이 잘리거나 선택을 복원하는 경우, 추가 선택과 스크롤 중에는 이동하지 않는다.
+  useLayoutEffect(() => {
+    if (!revealFirstPick.current) return;
+    revealFirstPick.current = false;
+    if (effectiveStale || selected.size !== 1) return;
+    const panel = submitArea.current;
+    const scroll = panel?.closest<HTMLElement>('.chat-scroll');
+    const drawing = panel?.parentElement?.querySelector('.plan-selection__drawing');
+    if (!panel || !scroll || !drawing) return;
+    const viewport = scroll.getBoundingClientRect();
+    const dy = Math.ceil(panel.getBoundingClientRect().bottom - viewport.bottom);
+    if (dy > 0 && drawing.getBoundingClientRect().top - dy >= viewport.top) {
+      scroll.scrollTop += dy;
+    }
+  }, [effectiveStale, selected]);
 
   const clearSelection = useCallback(() => {
     setSubmitError(null);
@@ -403,9 +439,20 @@ export function FloorplanOverlayCard({ payload }: { payload: FloorplanOverlayPay
     setSelected(new Set());
   }, []);
 
+  // 고객이 제출 전에 확인한 종류와 수를 그대로 대화에 전달한다.
+  const picked = [...selected];
+  const uncertainCount = picked.filter((id) => uncertainWallIds.has(id)).length;
+  const windowCount = picked.filter((id) => windowIds.has(id)).length;
+  const candidateCount = picked.length - uncertainCount - windowCount;
+  const selection = [
+    candidateCount > 0 && `비내력벽 후보 ${candidateCount}곳`,
+    uncertainCount > 0 && `미확정 벽 ${uncertainCount}곳`,
+    windowCount > 0 && `창호 ${windowCount}곳`
+  ].filter(Boolean).join(', ');
+
   // 저장이 확인된 선택만 대화에 보낸다. 실패 시 선택은 남겨 같은 자리에서 재시도한다.
   const submit = useCallback(async () => {
-    if (!actions || !selected.size || inFlight.current || streaming || effectiveStale) return;
+    if (!actions || !selected.size || inFlight.current || streaming || !canUsePlan) return;
     inFlight.current = true;
     setSubmitting(true);
     setSubmitError(null);
@@ -440,16 +487,6 @@ export function FloorplanOverlayCard({ payload }: { payload: FloorplanOverlayPay
         }
       }
       trackPrecheckWallSelect(selected.size);
-      // 선택 구성에 맞는 자연어 발화 — 창호가 섞이면 에이전트가 경계(외기/발코니-실)
-      // 판단 플로우를 타도록 창호를, 미확정 벽이 섞이면 '확인 필요' 흐름을 타도록
-      // 미확정 벽을 각각 명시한다(전부 '비내력벽'으로 뭉뚱그리지 않는다).
-      const nonloadIds = wallIds.filter((id) => !uncertainWallIds.has(id));
-      const uncertainIds = wallIds.filter((id) => uncertainWallIds.has(id));
-      const parts: string[] = [];
-      if (nonloadIds.length > 0) parts.push(`비내력벽 후보 ${nonloadIds.length}곳`);
-      if (uncertainIds.length > 0)
-        parts.push(`미확정 벽 ${uncertainIds.length}곳`);
-      if (winIds.length > 0) parts.push(`창호 ${winIds.length}곳`);
       const onFailure = () => {
         setSubmitted(false);
         setSubmitError('검토가 끝나지 않았어요. 다시 요청해 주세요.');
@@ -457,7 +494,7 @@ export function FloorplanOverlayCard({ payload }: { payload: FloorplanOverlayPay
       try {
         setSubmitted(true);
         await actions.sendMessage(
-          `도면에서 고른 ${parts.join(', ')}의 철거 가능성을 검토해 주세요.`,
+          `도면에서 고른 ${selection}의 철거 가능성을 검토해 주세요.`,
           onFailure
         );
       } catch {
@@ -467,80 +504,103 @@ export function FloorplanOverlayCard({ payload }: { payload: FloorplanOverlayPay
       inFlight.current = false;
       setSubmitting(false);
     }
-  }, [actions, sessionId, assetId, selected, windowIds, uncertainWallIds, effectiveStale, streaming]);
+  }, [actions, sessionId, assetId, selected, windowIds, selection, canUsePlan, streaming]);
+
+  if (effectiveStale || imageFailed) {
+    return (
+      <CardShell accent="blueprint" labelledBy={titleId}>
+        <CardHeader
+          icon={<IconPhotoExclamation size={17} aria-hidden />}
+          title={effectiveStale ? '이전 도면이에요' : '도면을 불러오지 못했어요'}
+          titleId={titleId}
+        />
+        {effectiveStale ? (
+          <Text size="sm">최신 도면에서 위치를 골라 주세요.</Text>
+        ) : (
+          <Button variant="light" mih={44} onClick={onRetry}>도면 다시 불러오기</Button>
+        )}
+      </CardShell>
+    );
+  }
 
   const hasSelectable = selectableRegions.length > 0;
+  const canPickWall = wallRegions.length + uncertainWallRegions.length > 0;
+  const target = canPickWall ? (windowRegions.length ? '벽·창호' : '벽') : '창호';
+  const title = hasSelectable
+    ? `검토할 ${target} ${reselect ? '다시 선택' : '선택'}`
+    : bearingWallRegions.length
+      ? '내력벽 후보만 표시됐어요'
+      : '벽과 창호를 구분하기 어려워요';
+  // 실물 준공도면을 선택한 고객에게도 보이는 카드다. 재첨부는 요청하지 않는다.
+  const guide = !hasSelectable
+    ? '철거 여부는 전문가 확인이 필요해요.'
+    : !canPickWall
+      ? '벽은 전문가 확인이 필요해요.'
+      : reselect
+        ? '점선을 누르면 선택을 바꿀 수 있어요.'
+        : 'AI가 표시한 점선에서 골라 주세요.';
+  const session = actions?.session;
+  const offerHelp =
+    !hasSelectable && actions && !preview &&
+    !actions.hasReport && !actions.hasConsultation &&
+    session?.completion_decision !== 'HOLD_OR_HANDOFF' &&
+    session?.review_form?.status !== 'hold' &&
+    session?.register_state?.status !== 'failed' &&
+    session?.register_state?.status !== 'needs_input';
   const submitDisabled =
-    selected.size === 0 ||
-    submitting ||
-    submitted ||
-    streaming ||
-    !interactive ||
-    effectiveStale;
-  const submitLabel = effectiveStale
-    ? '이 카드는 이전 분석 결과예요'
-    : submitting
-      ? '제출 중…'
-      : submitError
-        ? '다시 시도'
-        : submitted
-          ? `철거 검토 요청을 보냈어요 · ${selected.size}곳`
-          : selected.size > 0
-            ? `선택한 ${selected.size}곳 철거 검토하기`
-            : '검토할 곳을 선택해 주세요';
+    selected.size === 0 || submitting || submitted || streaming || !interactive || !canUsePlan;
+  const submitLabel = submitting
+    ? '제출 중…'
+    : submitError
+      ? '다시 시도'
+      : submitted
+        ? `철거 검토 요청을 보냈어요 · ${selected.size}곳`
+        : selected.size > 0
+          ? <><VisuallyHidden>선택한 {selected.size}곳 </VisuallyHidden>철거 검토하기</>
+          : '검토할 곳을 선택해 주세요';
 
   return (
     <CardShell accent="blueprint" labelledBy={titleId}>
       <CardHeader
         icon={<IconVectorTriangle size={17} aria-hidden />}
-        title={
-          !hasSelectable
-            ? '선택할 벽·창호가 없어요'
-            : reselect
-              ? '검토할 벽·창호 다시 선택'
-              : '검토할 벽·창호 선택'
-        }
+        title={imageReady ? title : '도면을 불러오고 있어요'}
         titleId={titleId}
       />
       <CardRule />
 
       <div className="plan-selection">
-        <Stack className="plan-selection__guide" gap="xs">
-          {reselectReason && <Text fw={600}>{reselectReason}</Text>}
-          <Text size="md" c="var(--jippin-brand-ink)">
-            {effectiveStale
-              ? '이 카드의 선택은 더 이상 쓸 수 없어요. 최신 도면에서 다시 골라 주세요.'
-              : !hasSelectable
-                ? '벽 두께가 보이는 다른 도면을 올려 주세요.'
-                : reselect
-                  ? '점선을 누르면 선택을 바꿀 수 있어요.'
-                  : '철거를 검토할 점선을 눌러 주세요. 여러 곳을 고를 수 있어요.'}
-          </Text>
-          {/* 화면에 있는 종류만 안내한다. 색 외에도 실선·점선으로 선택 가능 여부를 구분. */}
-          <ul className="plan-selection__legend">
-            {wallRegions.length > 0 && (
-              <li><i style={{ borderColor: 'var(--floorplan-wall-nonload)' }} />비내력벽 후보</li>
-            )}
+        {imageReady && (
+          <Stack className="plan-selection__guide" gap="xs">
+            {reselectReason && <Text fw={600}>{reselectReason}</Text>}
+            <Text size="md" c="var(--jippin-brand-ink)">
+              {guide}
+            </Text>
+            {/* 화면에 있는 종류만 안내한다. 색 외에도 실선·점선으로 선택 가능 여부를 구분. */}
+            <ul className="plan-selection__legend">
+              {wallRegions.length > 0 && (
+                <li><i style={{ borderColor: 'var(--floorplan-wall-nonload)' }} />비내력벽 후보</li>
+              )}
+              {windowRegions.length > 0 && (
+                <li><i style={{ borderColor: 'var(--floorplan-window)' }} />창호</li>
+              )}
+              {uncertainWallRegions.length > 0 && (
+                <li><i style={{ borderColor: 'var(--floorplan-wall-uncertain)' }} />미확정 벽 · 추가 확인</li>
+              )}
+              {bearingWallRegions.length > 0 && (
+                <li><i style={{ borderColor: 'var(--floorplan-wall-load)', borderStyle: 'solid' }} />내력벽 후보 · 선택 불가</li>
+              )}
+            </ul>
             {windowRegions.length > 0 && (
-              <li><i style={{ borderColor: 'var(--floorplan-window)' }} />창호</li>
+              <Text size="sm">바깥 공기와 바로 닿는 창은 철거할 수 없어요.</Text>
             )}
-            {uncertainWallRegions.length > 0 && (
-              <li><i style={{ borderColor: 'var(--floorplan-wall-uncertain)' }} />미확정 벽 · 추가 확인</li>
-            )}
-            {bearingWallRegions.length > 0 && (
-              <li><i style={{ borderColor: 'var(--floorplan-wall-load)', borderStyle: 'solid' }} />내력벽 후보 · 선택 불가</li>
-            )}
-          </ul>
-          {windowRegions.length > 0 && (
-            <Text size="sm">바깥 공기와 바로 닿는 창은 철거할 수 없어요.</Text>
-          )}
-        </Stack>
+          </Stack>
+        )}
 
         <div
           className="plan-selection__drawing"
           style={{ maxWidth: `min(100%, ${(frame.w / frame.h) * 48}dvh)` }}
         >
-          {loading ? (
+          {!imageUrl && !preview ? (
             <div
               className="fp-skeleton"
               style={{ aspectRatio: `${frame.w} / ${frame.h}` }}
@@ -552,62 +612,76 @@ export function FloorplanOverlayCard({ payload }: { payload: FloorplanOverlayPay
               key={`${frame.x},${frame.y},${frame.w},${frame.h}:${selectableRegions.length}:${bearingWallRegions.length}`}
               frame={frame}
               imgDims={imgDims}
-              regions={selectableRegions}
-              bearingRegions={bearingWallRegions}
+              regions={imageReady ? selectableRegions : []}
+              bearingRegions={imageReady ? bearingWallRegions : []}
               imageUrl={imageUrl}
-              imageFailed={imageFailed}
+              imageReady={imageReady}
+              onImageLoad={() => setLoadedUrl(imageUrl)}
               selected={selected}
-              locked={submitting || effectiveStale}
+              locked={submitting || !canUsePlan}
               onToggle={toggle}
               onImageError={() => setImageFailed(true)}
             />
           )}
         </div>
 
-        <Stack className="plan-selection__submit" gap="xs">
-          <Text size="sm" c="var(--jippin-brand-copy)">
-            AI가 표시한 후보예요. 실제 구조는 현장에서 확인해야 해요.
-          </Text>
-          {submitError && !effectiveStale && (
-            <Text role="alert" size="sm" c="var(--mantine-color-danger-8)">{submitError}</Text>
-          )}
-          {hasSelectable && (
-            <Group gap="xs">
-              {selected.size > 0 && !effectiveStale && (
-                <Button
-                  variant="subtle"
-                  size="sm"
-                  mih={44}
-                  px="xs"
-                  onClick={clearSelection}
-                  disabled={submitting}
-                >
-                  선택 해제
-                </Button>
-              )}
+        {imageReady && (
+          <Stack ref={submitArea} className="plan-selection__submit" gap="xs">
+            {offerHelp && (
               <Button
-                color="jippin"
-                size="md"
-                radius="md"
+                variant="light"
                 mih={44}
-                style={{ flex: '1 0 auto' }}
-                disabled={submitDisabled}
-                onClick={submit}
-                leftSection={
-                  submitting ? (
-                    <Loader size={16} color="white" />
-                  ) : submitted ? (
-                    <IconCircleCheck size={18} />
-                  ) : (
-                    <IconHammer size={18} />
-                  )
-                }
+                disabled={streaming}
+                onClick={() => void actions.sendMessage('전문가 확인을 받고 싶어요.')}
               >
-                {submitLabel}
+                전문가 상담
               </Button>
-            </Group>
-          )}
-        </Stack>
+            )}
+            {selection && !submitted && (
+              <Text size="sm" fw={600} role="status">{selection}</Text>
+            )}
+            {submitError && (
+              <Text role="alert" size="sm" c="var(--mantine-color-danger-8)">{submitError}</Text>
+            )}
+            {hasSelectable && (
+              <Group gap="xs">
+                {selected.size > 0 && (
+                  <Button
+                    variant="subtle"
+                    size="sm"
+                    mih={44}
+                    px="xs"
+                    onClick={clearSelection}
+                    disabled={submitting}
+                  >
+                    선택 해제
+                  </Button>
+                )}
+                <Button
+                  color="jippin"
+                  size="md"
+                  px="sm"
+                  radius="md"
+                  mih={44}
+                  style={{ flex: '1 0 auto' }}
+                  disabled={submitDisabled}
+                  onClick={submit}
+                  leftSection={
+                    submitting ? (
+                      <Loader size={16} color="white" />
+                    ) : submitted ? (
+                      <IconCircleCheck size={18} />
+                    ) : selected.size ? null : (
+                      <IconHammer size={18} />
+                    )
+                  }
+                >
+                  {submitLabel}
+                </Button>
+              </Group>
+            )}
+          </Stack>
+        )}
       </div>
     </CardShell>
   );
@@ -624,7 +698,8 @@ function OverlayCanvas({
   regions,
   bearingRegions,
   imageUrl,
-  imageFailed,
+  imageReady,
+  onImageLoad,
   selected,
   locked,
   onToggle,
@@ -636,7 +711,8 @@ function OverlayCanvas({
   /** 내력벽 후보(wall_reinforced_concrete) — 표시 전용, 클릭/포커스 없음. */
   bearingRegions: OverlayRegion[];
   imageUrl: string | null;
-  imageFailed: boolean;
+  imageReady: boolean;
+  onImageLoad: () => void;
   selected: Set<string>;
   locked: boolean;
   onToggle: (regionId: string) => void;
@@ -780,6 +856,7 @@ function OverlayCanvas({
         viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`}
         role="group"
         aria-label="도면 분석 오버레이"
+        aria-busy={!imageReady}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
@@ -794,7 +871,7 @@ function OverlayCanvas({
           background: '#ffffff'
         }}
       >
-        {imageUrl && !imageFailed ? (
+        {imageUrl ? (
           <image
             href={imageUrl}
             x={0}
@@ -802,6 +879,7 @@ function OverlayCanvas({
             width={imgDims.w}
             height={imgDims.h}
             preserveAspectRatio="xMidYMid meet"
+            onLoad={onImageLoad}
             onError={onImageError}
           />
         ) : null}
@@ -853,7 +931,8 @@ function OverlayCanvas({
               fillOpacity={isSel ? 0.7 : 0.22}
               stroke={isSel ? '#ffffff' : color}
               strokeOpacity={0.95}
-              strokeWidth={isSel ? 4 : 1.6}
+              strokeWidth={isSel ? 3 : 2}
+              strokeLinejoin="round"
               strokeDasharray={isSel ? undefined : '5 3'}
               tabIndex={locked ? -1 : 0}
               role="button"
@@ -907,41 +986,37 @@ function OverlayCanvas({
           })}
       </svg>
 
-      <Group className="plan-selection__toolbar" gap={0} wrap="nowrap">
-        <Text size="sm" c="var(--jippin-brand-copy)" mr="auto" pl="sm" aria-live="polite">
-          {Math.round(zoom * 100)}%
-        </Text>
-        <ActionIcon
-          variant="subtle"
-          size={44}
-          aria-label="축소"
-          disabled={zoom <= MIN_ZOOM}
-          onClick={() => zoomCenter(1 / 1.4)}
-        >
-          <IconMinus size={18} />
-        </ActionIcon>
-        <ActionIcon
-          variant="subtle"
-          size={44}
-          aria-label="확대"
-          disabled={zoom >= MAX_ZOOM}
-          onClick={() => zoomCenter(1.4)}
-        >
-          <IconPlus size={18} />
-        </ActionIcon>
-        <ActionIcon
-          variant="subtle"
-          size={44}
-          aria-label="원래 크기로"
-          onClick={() => setView(full)}
-        >
-          <IconZoomReset size={18} />
-        </ActionIcon>
-      </Group>
-      {imageFailed && (
-        <Group px="sm" pb="sm" gap={6} wrap="nowrap" role="status">
-          <IconPhotoExclamation size={16} color="var(--mantine-color-warning-7)" />
-          <Text size="sm">도면을 불러오지 못해 분석 영역만 표시해요.</Text>
+      {imageReady && (
+        <Group className="plan-selection__toolbar" gap={0} wrap="nowrap">
+          <Text size="sm" c="var(--jippin-brand-copy)" mr="auto" pl="sm" aria-live="polite">
+            {Math.round(zoom * 100)}%
+          </Text>
+          <ActionIcon
+            variant="subtle"
+            size={44}
+            aria-label="축소"
+            disabled={zoom <= MIN_ZOOM}
+            onClick={() => zoomCenter(1 / 1.4)}
+          >
+            <IconMinus size={18} />
+          </ActionIcon>
+          <ActionIcon
+            variant="subtle"
+            size={44}
+            aria-label="확대"
+            disabled={zoom >= MAX_ZOOM}
+            onClick={() => zoomCenter(1.4)}
+          >
+            <IconPlus size={18} />
+          </ActionIcon>
+          <ActionIcon
+            variant="subtle"
+            size={44}
+            aria-label="원래 크기로"
+            onClick={() => setView(full)}
+          >
+            <IconZoomReset size={18} />
+          </ActionIcon>
         </Group>
       )}
     </Box>
