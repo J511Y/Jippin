@@ -7,7 +7,16 @@ WITH completed AS (
     GROUP BY case_id
 )
 SELECT c.id AS case_id, c.smb_folder_path, f.id AS file_id, f.local_path,
-       f.size_bytes, f.filesystem_modified_at
+       f.size_bytes, f.filesystem_modified_at,
+       -- Bulk scheduling only. Send a presence flag, never the address itself.
+       -- lookup.sql and work.matches still validate every customer match.
+       (nullif(trim(c.dong), '') IS NOT NULL
+        AND nullif(trim(c.ho), '') IS NOT NULL
+        AND coalesce(
+            nullif(trim(c.road_address_normalized->>'road_addr_part1'), ''),
+            nullif(trim(c.road_addr), ''),
+            nullif(trim(c.jibun_addr), '')
+        ) IS NOT NULL) AS has_locator
 FROM completed p JOIN cases c ON c.id = p.case_id
 JOIN files f ON f.case_id = c.id
 WHERE c.deleted_at IS NULL AND c.status <> 'canceled'
