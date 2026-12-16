@@ -865,6 +865,20 @@ async def test_handoff_emits_consultation_card(monkeypatch) -> None:
     assert props["from_session"] == str(session_id)
 
 
+async def test_same_turn_handoff_shows_one_form(monkeypatch) -> None:
+    session_id, run_id, _, ctx = await _session_run_ctx(monkeypatch)
+    for repeat in (False, True):
+        outcome = await domain.set_completion_decision_impl(
+            session_id=session_id,
+            completion_decision="HOLD_OR_HANDOFF",
+            run_context=ctx,
+            run_id=run_id,
+        )
+        assert outcome.get("duplicate", False) is repeat
+        assert outcome["handoff_emitted"]
+    assert len(ctx.drain_ui()[0]) == 1
+
+
 async def test_handoff_prefill_falls_back_to_apartment(monkeypatch) -> None:
     # 도로명/지번이 없고 아파트명+동+호만 있는 세션도 prefill_address 가 채워져야 한다
     # (상담 리드 주소 공란 방지, 0019).

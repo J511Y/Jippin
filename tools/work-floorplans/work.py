@@ -190,7 +190,12 @@ def source(row: dict) -> tuple[str, bytes]:
     mount = Path(os.environ["CASE_FOLDER_STORAGE_ROOT"])
     if not mount.is_absolute():
         raise ValueError("absolute mount required")
-    raw = read_file(mount, path)
+    if os.getenv("WORK_DOCKER_BIN"):
+        from mounted import mounted_bytes
+
+        raw = mounted_bytes(path)
+    else:
+        raw = read_file(mount, path)
     if len(raw) != row["size_bytes"]:
         raise ValueError("stale")
     return KINDS[name], raw

@@ -40,16 +40,29 @@ def version(row):
     )
 
 
+class LayoutHeld(ValueError):
+    """The current model rejected these bytes. Retry on file or model change."""
+
+
 def make_layout(row, folder, handler):
     _, raw = source(row)
     key = digest(raw)
     target = folder / (key + ".json")
     cached = read(target)
     changed = cached.get("version") != VERSION or cached.get("source_sha256") != key
-    if changed:
-        cached = {"version": VERSION, **infer(handler(), raw)}
-    data = geometry(cached["result"])
-    render(data)
+    if not changed and cached.get("held"):
+        raise LayoutHeld()
+    model = handler() if changed else None
+    try:
+        if changed:
+            cached = {"version": VERSION, **infer(model, raw)}
+        data = geometry(cached["result"])
+        render(data)
+    except ValueError:
+        # A failed quality check must not consume another inference per duplicate.
+        # Model startup, mount and I/O failures remain retryable.
+        atomic(target, {"version": VERSION, "source_sha256": key, "held": True})
+        raise LayoutHeld() from None
     if changed:
         atomic(target, cached)
     return {"sha": key, "case": str(row["case_id"]), "version": version(row)}
@@ -60,10 +73,17 @@ def cycle(rows, folder, handler, *, bulk=False, new_cases=(), limit=1, now=time.
     index = folder / "ready.json"
     errors = folder / "deferred.json"
     active = {str(UUID(str(r["file_id"]))): r for r in rows}
+    priority_dir = folder / "priority"
+    priority_keys = (
+        {item.name for item in priority_dir.iterdir()}
+        if priority_dir.is_dir()
+        else set()
+    )
     ready = {
         k: v
         for k, v in read(index).items()
         if k in active
+        and k not in priority_keys
         and v["version"] == version(active[k])
         and (folder / (v["sha"] + ".json")).is_file()
     }
@@ -75,16 +95,24 @@ def cycle(rows, folder, handler, *, bulk=False, new_cases=(), limit=1, now=time.
     counts = {"processed": 0, "held": 0}
     jobs = []
     for key, row in active.items():
-        if key in ready or delayed.get(key, {}).get("until", 0) > now():
+        failure = delayed.get(key, {})
+        if (
+            key in ready
+            or failure.get("reason") == "LayoutHeld"
+            or failure.get("until", 0) > now()
+        ):
             continue
-        priority = (folder / "priority" / key).is_file()
+        priority = key in priority_keys
         fresh = str(row["case_id"]) in new_cases
         if not (priority or fresh or bulk):
             continue
         jobs.append((0 if priority else 1 if fresh else 2, key))
+    # Offer more addresses a first candidate before filling in variations.
+    served = {v["case"] for v in ready.values()}
+    jobs.sort(key=lambda t: (t[0], str(active[t[1]]["case_id"]) in served))
     # Publish removals before slow inference; never expose a partial manifest.
     atomic(index, ready)
-    for _, key in sorted(jobs, key=lambda t: t[0])[:limit]:
+    for _, key in jobs[:limit]:
         row = active[key]
         try:
             ready[key] = make_layout(row, folder, handler)

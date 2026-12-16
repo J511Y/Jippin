@@ -25,6 +25,8 @@ SELECT c.smb_folder_path, f.local_path, f.size_bytes,
            nullif(trim(split_part(c.jibun_addr,'(',1)),'')), NFC) COLLATE "C" AS address
 FROM cases c JOIN files f ON f.case_id=c.id
 WHERE c.deleted_at IS NULL AND c.status <> 'canceled'
+  AND EXISTS (SELECT 1 FROM services s WHERE s.case_id=c.id AND s.deleted_at IS NULL
+              AND s.service_type='permit' AND s.status='done')
   AND f.storage_scope='case_folder' AND f.deleted_at IS NULL AND f.missing_at IS NULL
   AND lower(normalize(trim(regexp_replace(f.local_path,'^.*/','')), NFC))
       IN ('준공도면.jpg','변경전-모형.jpg')
@@ -33,6 +35,11 @@ ORDER BY address NULLS LAST, f.id LIMIT %s
 
 
 def rows(full):
+    if os.getenv("WORK_PSQL_COMMAND"):
+        from host_db import rows as local_rows
+
+        yield from local_rows(SQL.replace("%s", "ALL" if full else "100"))
+        return
     # WITH HOLD avoids keeping the original transaction open while reading SMB.
     with psycopg.connect(
         os.environ["WORK_FLOORPLANS_DSN"],

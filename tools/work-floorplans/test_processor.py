@@ -118,3 +118,85 @@ def test_event_replay_late_export_and_failure_isolation():
     assert calls == [1, 2, 1, 2] and "private" not in json.dumps(state)
     assert state["2"]["pass"] == 2
     assert state["1"]["pass"] == 0
+
+
+def test_mount_paths_use_stdin_only_and_reject_traversal(monkeypatch):
+    import mounted
+
+    calls = []
+
+    def handle(payload):
+        calls.append(payload)
+        return b"data"
+
+    monkeypatch.setattr(mounted, "_request", handle)
+    for path in ("", "/abs", "a/b/../c", "a\\b/c", "a\x00b/c", "a:b/c", "a//b"):
+        with pytest.raises(ValueError):
+            mounted.mounted_bytes(path)
+    assert not calls
+    name = "2020/PRIVATE/준공도면.jpg"
+    assert mounted.mounted_bytes(name) == b"data"
+    assert json.loads(calls[0]) == name.split("/")
+    monkeypatch.setattr(mounted, "_request", lambda p: b"")
+    with pytest.raises(OSError):
+        mounted.mounted_bytes(name)
+
+
+def test_connector_health_is_aggregate_only(monkeypatch, tmp_path):
+    import connector
+
+    path = tmp_path / "health.json"
+    monkeypatch.setenv("WORK_CONNECTOR_HEALTH", str(path))
+    for ok in (True, False):
+        connector.heartbeat(ok)
+        record = json.loads(path.read_bytes())
+        assert record["ok"] is ok and set(record) == {"ok", "at"}
+        assert record["at"] > 0
+
+
+def test_worker_spreads_coverage_and_avoids_repeating_held_inference(
+    tmp_path, monkeypatch
+):
+    from collections import Counter
+
+    first = uuid4()
+    rows = [
+        {
+            "case_id": case,
+            "file_id": uuid4(),
+            "size_bytes": 4,
+            "local_path": "fake",
+            "filesystem_modified_at": 1,
+            "data": data,
+        }
+        for case, data in [
+            (first, b"good"),
+            (first, b"same"),
+            (uuid4(), b"hold"),
+            (uuid4(), b"hold"),
+        ]
+    ]
+    calls = Counter()
+
+    def infer(model, data):
+        calls[data] += 1
+        if data == b"hold":
+            raise ValueError()
+        return {"source_sha256": work.digest(data), "result": result()}
+
+    monkeypatch.setattr(processor, "infer", infer)
+    monkeypatch.setattr(processor, "source", lambda r: ("before", r["data"]))
+
+    def step(t):
+        return processor.cycle(rows, tmp_path, lambda: None, now=lambda: t, bulk=True)
+
+    assert step(0)["available"] == 1
+    assert step(1)["held"] == 1
+    assert step(2)["held"] == 1
+    assert step(3)["available"] == 2
+    assert step(100000)["held"] == 0
+    assert calls[b"hold"] == 1
+    assert layout.load_layout(tmp_path, b"hold") is None
+    rows[2].update(data=b"next", filesystem_modified_at=2)
+    assert step(100001)["available"] == 3
+    assert calls[b"next"] == 1

@@ -64,7 +64,7 @@ COPY --from=builder --chown=app:app /build/migrations ./migrations
 USER app
 EXPOSE 8000
 
-CMD ["gunicorn", "src.main:app", \
+CMD ["gunicorn", "--config", "python:src.gunicorn_config", "src.main:app", \
      "--worker-class", "uvicorn.workers.UvicornWorker", \
      "--bind", "0.0.0.0:8000", \
      "--workers", "2", \

@@ -91,6 +91,8 @@ def load_layout(folder: Path, raw: bytes):
     record = json.loads(path.read_bytes())
     if record["source_sha256"] != key or record["version"] != VERSION:
         raise ValueError("outdated layout")
+    if record.get("held"):
+        return None
     # Rebuild the allowlist even for cached derivatives.
     data = geometry(record["result"])
     return render(data), data

@@ -203,6 +203,16 @@ async def set_completion_decision_impl(
         and run_context is not None
         and run_id is not None
     ):
+        # Parallel model tool calls in one turn must not show two application forms.
+        if run_context.handoff_requested:
+            return _ok(
+                completion_decision=completion_decision,
+                status=row.get("status"),
+                reason=reason,
+                handoff_emitted=True,
+                duplicate=True,
+            )
+        run_context.handoff_requested = True
         prefill_address: str | None = None
         try:
             # 도로명/지번이 없으면 아파트명+동+호로 폴백한다 — prefill 이 비어 상담 리드
@@ -222,6 +232,8 @@ async def set_completion_decision_impl(
             handoff_emitted = True
             log.info("consultation_handoff_emitted", session_id=str(session_id))
         except Exception:  # noqa: BLE001 - 카드 방출 실패는 결정 기록을 막지 않는다
+            handoff_emitted = spec in run_context.pending_ui_components
+            run_context.handoff_requested = handoff_emitted
             log.warning("consultation_handoff_emit_failed", session_id=str(session_id))
 
     return _ok(
@@ -1282,6 +1294,7 @@ class RunContext:
     def __init__(self) -> None:
         self.pending_ui_components: list[dict[str, Any]] = []
         self.pending_judgment_snapshot: dict[str, Any] | None = None
+        self.handoff_requested = False
         self.floorplan_requests: set[tuple[bool, str | None, str | None]] = set()
         # 분석을 시작한 시점의 세션 입력 지문 (selected_floorplan_asset_id, address_id).
         # 첫 분석 도구(segment_floorplan)가 기록하고, evaluate_rules 가 verdict 영속을

@@ -131,10 +131,19 @@ describe('평면도 선택', () => {
     fireEvent.load(img);
     fireEvent.click(confirm);
     fireEvent.click(await screen.findByRole('button', { name: '다시 찾기' }));
-    expect(await screen.findByText(/아직 검토를 마친 평면도/)).toBeTruthy();
+    expect(await screen.findByText(/지금 바로 보여 드릴 수 있는 평면도/)).toBeTruthy();
     expect(screen.getByTestId('floorplan-dropzone')).toBeTruthy();
     expect(sendMessage).not.toHaveBeenCalled();
     expect(post).toHaveBeenCalledTimes(3);
+  });
+
+  it('이전 주소의 서명이 만료되면 주소 찾기와 직접 첨부를 함께 안내한다', async () => {
+    post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 409 } });
+    render(card());
+    expect(await screen.findByText(/이전 검색이 만료/)).toBeTruthy();
+    expect(screen.getByLabelText('지역과 아파트 이름')).toBeTruthy();
+    expect(screen.getByTestId('floorplan-dropzone')).toBeTruthy();
+    expect(post).toHaveBeenCalledTimes(1);
   });
 
   it('주소가 부족하면 선택한 도로명주소만 대화로 보낸다', async () => {

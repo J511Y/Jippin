@@ -7,6 +7,12 @@ primary_region = "nrt"
 [build]
   dockerfile = "Dockerfile"
 
+# The fingerprint identifies a public key. Its private half never leaves Work.
+[env]
+  WORK_FLOORPLAN_URL = "relay://work"
+  WORK_FLOORPLAN_RELAY_APP = "jippin"
+  WORK_FLOORPLAN_PEER_SHA256 = "8c16414d6f07c71e3f050f8bf23358f1068fd56316e34317c731cbe7edc33f23"
+
 [http_service]
   internal_port = 8000          # Dockerfile EXPOSE 8000 / gunicorn --bind 0.0.0.0:8000
   force_https = true
