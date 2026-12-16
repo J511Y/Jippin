@@ -13,7 +13,7 @@ import psycopg
 from PIL import Image
 from psycopg.rows import dict_row
 
-from work import Fingerprint, image, source
+from work import Fingerprint, source, source_image
 
 # Sorting keeps just one address group in RAM. No address coalescing across
 # road and lot strings, and no global bucket for unknown addresses.
@@ -28,8 +28,8 @@ WHERE c.deleted_at IS NULL AND c.status <> 'canceled'
   AND EXISTS (SELECT 1 FROM services s WHERE s.case_id=c.id AND s.deleted_at IS NULL
               AND s.service_type='permit' AND s.status='done')
   AND f.storage_scope='case_folder' AND f.deleted_at IS NULL AND f.missing_at IS NULL
-  AND lower(normalize(trim(regexp_replace(f.local_path,'^.*/','')), NFC))
-      IN ('준공도면.jpg','변경전-모형.jpg')
+  AND lower(normalize(regexp_replace(f.local_path,'^.*/',''), NFC))
+      IN ('준공도면.jpg','준공도면.jpeg','준공도면.png')
 ORDER BY address NULLS LAST, f.id LIMIT %s
 """
 
@@ -84,7 +84,7 @@ def audit(records, delay=0.05):
             time.sleep(delay)
             try:
                 _, raw = source(row)
-                fp = Fingerprint.of(image(raw))
+                fp = Fingerprint.of(source_image(raw))
             except (OSError, ValueError, Image.DecompressionBombError):
                 totals["unreadable"] += 1
                 continue

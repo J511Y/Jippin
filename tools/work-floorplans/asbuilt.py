@@ -15,7 +15,7 @@ from PIL import Image, ImageDraw
 
 from mask_draft import detect, numeric, read_words
 from plan_bounds import _bounds
-from work import digest, image, jpeg, read_file
+from work import digest, image, jpeg, read_file, source_image
 
 VERSION = "as-built-1"
 LIMIT = 1_400_000
@@ -225,7 +225,7 @@ def encode(cropped, masks):
 
 
 def prepare_original(handler, raw, *, reader=local_reader):
-    img = image(raw)
+    img = source_image(raw)
     crop = locate(handler, img)
     cropped = img.crop(crop)
     boxes = privacy_boxes(cropped, reader)
@@ -264,7 +264,7 @@ def read_masked(folder, record, raw):
         or recipe.get("held")
     ):
         raise ValueError("unverified sheet")
-    img = image(raw)
+    img = source_image(raw)
     left, top, right, bottom = recipe["crop"]
     if not (0 <= left < right <= img.width and 0 <= top < bottom <= img.height):
         raise ValueError("invalid crop")

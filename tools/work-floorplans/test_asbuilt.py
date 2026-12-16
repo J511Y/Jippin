@@ -7,7 +7,7 @@ from PIL import Image, ImageDraw
 import pytest
 
 import asbuilt
-from work import digest, image
+from work import digest, image, source_image
 
 
 def plan():
@@ -108,3 +108,41 @@ def test_no_use_of_stale_cache(tmp_path):
     )
     with pytest.raises(ValueError, match="unverified sheet"):
         asbuilt.read_masked(tmp_path, {}, raw)
+
+
+@pytest.mark.parametrize("mode", ["RGBA", "LA", "P", "RGB", "L"])
+def test_transparency_cannot_reveal_hidden_ink_or_metadata(mode):
+    from PIL.PngImagePlugin import PngInfo
+
+    im = Image.new(mode, (64, 32))
+    if mode == "P":
+        im.putpalette([0, 0, 0, 255, 255, 255])
+    if mode == "RGB":
+        im.info["transparency"] = (0, 0, 0)
+    if mode in ("P", "L"):
+        im.info["transparency"] = 0
+    info = PngInfo()
+    info.add_text("Comment", "PRIVATE")
+    stream = io.BytesIO()
+    im.save(stream, "PNG", pnginfo=info)
+    raw = stream.getvalue()
+    assert b"PRIVATE" in raw
+    result = source_image(raw)
+    assert result.mode == "RGB" and result.info == {}
+    assert result.getextrema() == ((255, 255),) * 3
+    with pytest.raises(OSError):
+        image(raw)
+
+
+def test_reject_animation_and_corrupt_original():
+    first = Image.new("RGB", (64, 32))
+    out = io.BytesIO()
+    first.save(
+        out, "PNG", save_all=True, append_images=[Image.new("RGB", first.size, "white")]
+    )
+    with pytest.raises(ValueError, match="unsupported sheet"):
+        source_image(out.getvalue())
+    simple = io.BytesIO()
+    first.save(simple, "PNG")
+    with pytest.raises(ValueError, match="unsupported sheet"):
+        source_image(simple.getvalue()[:-14])
