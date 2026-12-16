@@ -107,6 +107,7 @@ function AssistantTurn({
   const hasActivity = activity != null && activity.length > 0;
   const hasContent = content != null && content.length > 0;
   const hasDynamics = cards.length > 0;
+  if (!hasActivity && !hasContent && !hasDynamics && !typing) return null;
   return (
     <Group align="flex-start" gap="sm" wrap="nowrap" style={{ alignSelf: 'stretch' }}>
       <Avatar />
