@@ -222,6 +222,7 @@ type HistoryItem = {
   id: string;
   role: string;
   content: string;
+  reply_retired?: boolean;
   ui_components?: Record<string, unknown>[];
   created_at?: string;
 };
@@ -247,6 +248,7 @@ async function fetchHistory(
       id: String(m.id),
       role: m.role === 'assistant' ? 'assistant' : 'user',
       content: typeof m.content === 'string' ? m.content : '',
+      ...(m.role === 'user' && m.reply_retired === true ? { replyRetired: true } : {}),
       createdAt: m.created_at ?? new Date().toISOString(),
       // A2UI 컴포넌트는 raw 그대로 보존한다 — A2uiSurface 가 json-render spec /
       // 레거시 {kind,payload} 양쪽을 해석한다.

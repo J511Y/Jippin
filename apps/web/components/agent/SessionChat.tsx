@@ -294,7 +294,9 @@ function Conversation({
 
               <MessageThread
                 messages={messages}
-                awaitingSession={!sessionRow}
+                awaitingSession={!sessionRow || (historyState === 'loading' && messages.length === 0)}
+                restoredWorkId={historyState === 'ready' && initial?.work_attached
+                  ? initial.selected_floorplan_asset_id : undefined}
                 streamingText={streamingText}
                 activity={activity}
                 streaming={busy}

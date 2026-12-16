@@ -2,6 +2,7 @@
 
 import asyncio
 import uuid
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -12,6 +13,7 @@ from src.agent.plan_actions import plan_action
 from src.agent.tools import domain
 from src.errors import ZippinException
 from src.routers import sessions
+from src.schemas.agent import AgentMessageItem
 from src.services import (
     home_check,
     main_flow,
@@ -230,6 +232,26 @@ async def test_background_sync_closes_even_without_a_second_tool_call(monkeypatc
     assert view.review_form["questions"][-1]["key"] == "history"
 
 
+async def test_work_coordinate_frame_follows_current_verified_attachment(monkeypatch):
+    db, args, sid, owner, _, _ = await staged(monkeypatch)
+    first = await select_plan(args)
+    asset = db.floorplan_assets[first]
+    for width, height in ((None, 450), (1000, 0), (-1, 800)):
+        asset.update(width_px=width, height_px=height)
+        assert (await sessions.get_session(sid, owner)).work_plan_size is None
+    asset.update(width_px=1000, height_px=800)
+    view = await sessions.get_session(sid, owner)
+    assert view.work_plan_size == (1000, 800)
+    assert view.model_dump(mode="json")["work_plan_size"] == [1000, 800]
+    for key in ("user/photo.jpg", "user/work/old.layout.jpg"):
+        asset["object_key"] = key
+        assert (await sessions.get_session(sid, owner)).work_plan_size is None
+    asset["object_key"] = "user/work/first.as-built.jpg"
+    replacement = await select_plan(args)
+    assert replacement != first
+    assert (await sessions.get_session(sid, owner)).work_plan_size is None
+
+
 async def test_legacy_asset_is_read_only_and_can_be_replaced(monkeypatch):
     db, args, sid, owner, address, _ = await staged(monkeypatch)
     old = await select_plan(args)
@@ -391,6 +413,56 @@ async def test_unit_correction_cannot_leave_an_unstarted_job(monkeypatch, reuse)
     assert not (await main_flow.get_session_judgment_schema(sid)).get(
         "register_request"
     )
+
+
+@pytest.mark.parametrize("size", [1, 2, 7, 200])
+async def test_retiring_replies_keeps_pages_full_and_current_inputs_visible(
+    monkeypatch, size
+):
+    db, args, sid, owner, _, _ = await staged(monkeypatch)
+    old = await select_plan(args)
+    db.floorplan_assets[old]["object_key"] = f"{owner.user_id}/{sid}/work/old.jpg"
+    start = db.floorplan_assets[old]["created_at"]
+    db.chat_messages.clear()
+
+    # Include enough turns to cross the real 200-row boundary too.
+    count = 204 if size == 200 else 7
+    for n in range(count):
+        await main_flow.append_chat_message(**args, payload={"content": str(n)})
+        await main_flow.append_internal_chat_message(
+            session_id=sid, role="assistant", content="이전 도면 판정"
+        )
+    for msg in db.chat_messages.values():
+        msg["metadata"].pop("plan_policy", None)
+    await main_flow.append_chat_message(**args, payload={"content": "새 질문"})
+    await main_flow.append_internal_chat_message(
+        session_id=sid, role="assistant", content="현재 답변"
+    )
+    await main_flow.append_chat_message(
+        **args,
+        payload={"content": "답변 대기", "metadata": {"reply_retired": True}},
+    )
+    for n, msg in enumerate(db.chat_messages.values()):
+        msg["created_at"] = start + timedelta(seconds=n + 1)
+    visible: list[AgentMessageItem] = []
+    cursor = None
+    for _ in range(count + 4):
+        page = await main_flow.list_session_chat_messages(
+            **args, limit=size, after_message_id=cursor
+        )
+        assert len(page) <= size
+        visible.extend(AgentMessageItem.model_validate(m) for m in page)
+        if len(page) < size:
+            break
+        cursor = page[-1]["id"]
+    assert [m.content for m in visible] == [
+        *(str(n) for n in range(count)),
+        "새 질문",
+        "현재 답변",
+        "답변 대기",
+    ]
+    assert [m.reply_retired for m in visible] == [True] * count + [False] * 3
+    assert all("reply_retired" not in row for row in db.chat_messages.values())
 
 
 def test_history_filter_accepts_old_cards_with_non_mapping_elements():

@@ -9,6 +9,7 @@ const apiMocks = vi.hoisted(() => ({
   getSession: vi.fn(
     (): Promise<Record<string, unknown>> =>
       Promise.resolve({
+        id: 'session-1', selected_floorplan_asset_id: 'asset-1',
         judgment_schema: { selected_walls: ['wall:1'], selected_windows: [] }
       })
   ),
@@ -108,7 +109,9 @@ describe('실제 도면 로드', () => {
     const view = render(<Card payload={wallPayload} />);
     await showPlan(view);
     expect(view.container.querySelector('polygon')).toBeTruthy();
-    apiMocks.getSession.mockResolvedValueOnce({ judgment_schema: {} });
+    apiMocks.getSession.mockResolvedValueOnce({
+      id: 'session-1', selected_floorplan_asset_id: 'asset-2', judgment_schema: {}
+    });
     view.rerender(<Card payload={{ ...wallPayload, asset_id: 'asset-2' }} />);
     const group = await view.findByRole('group', { name: '도면 분석 오버레이' });
     expect(group.querySelector('polygon')).toBeNull();
@@ -116,8 +119,41 @@ describe('실제 도면 로드', () => {
     expect(view.getByRole('button', { name: /비내력벽 후보, 누르면/ }).getAttribute('aria-pressed')).toBe('false');
   });
 
+  it.each([
+    { id: 'elsewhere', selected_floorplan_asset_id: 'asset-1' },
+    { id: 'session-1' },
+    { id: 'session-1', selected_floorplan_asset_id: 'asset-1', floorplan_needs_refresh: true }
+  ])('서명돼도 현재 세션과 첨부를 확인하기 전에는 오버레이를 사용하지 않는다 %j', async (row) => {
+    apiMocks.getSession.mockResolvedValueOnce(row);
+    const view = render(<Card payload={wallPayload} />);
+    const retry = await view.findByRole('button', { name: '도면 다시 불러오기' });
+    expect(view.container.querySelector('image')).toBeNull();
+    fireEvent.click(retry);
+    await showPlan(view);
+    expect(view.container.querySelector('polygon')).toBeTruthy();
+  });
+
+  it('세션 조회 오류가 나면 그 전 도면의 선택 상태로 계속하지 않는다', async () => {
+    apiMocks.getSession.mockRejectedValueOnce(new Error('temporarily unavailable'));
+    const view = render(<Card payload={wallPayload} />);
+    await view.findByRole('button', { name: '도면 다시 불러오기' });
+    expect(view.container.querySelector('image')).toBeNull();
+    expect(apiMocks.updateSelectedWalls).not.toHaveBeenCalled();
+  });
+
+  it('같은 도면을 다시 분석한 결과가 비어도 과거 후보를 재사용하지 않는다', async () => {
+    apiMocks.getSession.mockResolvedValueOnce({
+      id: 'session-1', selected_floorplan_asset_id: 'asset-1',
+      judgment_schema: { wall_objects: [], window_objects: [] }
+    });
+    const view = render(<Card payload={wallPayload} />);
+    await view.findByText('이전 도면이에요');
+    expect(view.container.querySelector('image')).toBeNull();
+    expect(view.queryByRole('button')).toBeNull();
+  });
+
   it('연결이 해제된 도면은 표시하지 않는다', async () => {
-    apiMocks.getSession.mockResolvedValueOnce({ selected_floorplan_asset_id: null });
+    apiMocks.getSession.mockResolvedValueOnce({ id: 'session-1', selected_floorplan_asset_id: null });
     const view = render(<Card payload={wallPayload} />);
     expect(await view.findByText('이전 도면이에요')).toBeTruthy();
     expect(view.container.querySelector('image')).toBeNull();
@@ -138,7 +174,9 @@ describe('실제 도면 로드', () => {
 
 describe('도면의 선택 안내', () => {
   it('표시된 범례만 읽히며 키보드 선택과 줌이 서로 간섭하지 않는다', async () => {
-    apiMocks.getSession.mockResolvedValueOnce({ judgment_schema: {} });
+    apiMocks.getSession.mockResolvedValueOnce({
+      id: 'session-1', selected_floorplan_asset_id: 'asset-1', judgment_schema: {}
+    });
     const view = render(<Card payload={wallPayload} />);
     const group = await showPlan(view);
     const wall = view.getByRole('button', { name: /비내력벽 후보, 누르면/ });
@@ -203,7 +241,9 @@ describe('도면의 선택 안내', () => {
   });
 
   it('창호만 보이면 벽을 고르도록 유도하지 않고 창호 선택은 유지한다', async () => {
-    apiMocks.getSession.mockResolvedValueOnce({ judgment_schema: {} });
+    apiMocks.getSession.mockResolvedValueOnce({
+      id: 'session-1', selected_floorplan_asset_id: 'asset-1', judgment_schema: {}
+    });
     const view = render(<Card payload={{
       ...wallPayload,
       regions: [{ region_id: 'win:1', class_name: 'window', polygon: [30, 30, 44, 30, 44, 40] }]
@@ -239,7 +279,9 @@ describe('도면의 선택 안내', () => {
     { drawingTop: 80, firstScroll: 40 },
     { drawingTop: 10, firstScroll: 0 }
   ])('도면을 자르지 않을 때만 첫 선택에서 제출 버튼을 보인다 ($drawingTop)', async ({ drawingTop, firstScroll }) => {
-    apiMocks.getSession.mockResolvedValueOnce({ judgment_schema: {} });
+    apiMocks.getSession.mockResolvedValueOnce({
+      id: 'session-1', selected_floorplan_asset_id: 'asset-1', judgment_schema: {}
+    });
     const view = render(
       <div className="chat-scroll">
         <Card payload={{
@@ -270,7 +312,9 @@ describe('도면의 선택 안내', () => {
 describe('선택 확인과 재시도', () => {
   function mountSelection() {
     const sendMessage = vi.fn();
-    apiMocks.getSession.mockResolvedValueOnce({ judgment_schema: {} });
+    apiMocks.getSession.mockResolvedValueOnce({
+      id: 'session-1', selected_floorplan_asset_id: 'asset-1', judgment_schema: {}
+    });
     const view = render(
       <ChatActionsProvider value={{ sessionId: 'session-1', busy: false, sendMessage }}>
         <FloorplanOverlayCard payload={wallPayload} />
@@ -355,6 +399,7 @@ describe('FloorplanOverlayCard 도면 복원', () => {
 
   it('세션의 선택이 이 카드의 도면 기준이면 제출됨 상태로 복원한다', async () => {
     apiMocks.getSession.mockResolvedValueOnce({
+      id: 'session-1',
       selected_floorplan_asset_id: 'asset-1',
       judgment_schema: { selected_walls: ['wall:1'], selected_windows: [] }
     });
@@ -375,6 +420,7 @@ describe('FloorplanOverlayCard 도면 교체 감지 (#overlay-asset-fingerprint 
     // 교체된 새 도면(asset-2)의 것이지만 id 교집합만으로는 이 옛 카드(asset-1)에
     // '제출됨'으로 되살아난다. asset 지문 대조가 이를 막는다.
     apiMocks.getSession.mockResolvedValueOnce({
+      id: 'session-1',
       selected_floorplan_asset_id: 'asset-2',
       judgment_schema: { selected_walls: ['wall:1'], selected_windows: [] }
     });
@@ -412,6 +458,7 @@ describe('FloorplanOverlayCard 도면 교체 감지 (#overlay-asset-fingerprint 
 describe('FloorplanOverlayCard 재제공(재선택) 모드 (#overlay-reshow)', () => {
   it('reason 이 있으면 머리말과 안내를 보여 주고, 복원된 선택을 제출됨으로 잠그지 않는다', async () => {
     apiMocks.getSession.mockResolvedValueOnce({
+      id: 'session-1',
       selected_floorplan_asset_id: 'asset-1',
       judgment_schema: { selected_walls: ['wall:1'], selected_windows: [] }
     });
@@ -434,6 +481,7 @@ describe('FloorplanOverlayCard 재제공(재선택) 모드 (#overlay-reshow)', (
 
   it('reason 이 없으면 종전대로 복원된 선택을 제출됨으로 표시한다', async () => {
     apiMocks.getSession.mockResolvedValueOnce({
+      id: 'session-1',
       selected_floorplan_asset_id: 'asset-1',
       judgment_schema: { selected_walls: ['wall:1'], selected_windows: [] }
     });
