@@ -104,6 +104,17 @@ describe('평면도 선택', () => {
     expect(screen.getByText('평면도를 받았어요')).toBeTruthy();
   });
 
+  it('후보가 있더라도 첨부하지 않고 다른 주소를 찾을 수 있다', async () => {
+    post.mockResolvedValueOnce(found);
+    render(card());
+    fireEvent.click(await screen.findByRole('button', { name: '다른 주소로 찾기' }));
+    expect(screen.getByLabelText('지역과 아파트 이름')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '주소 찾기 닫기' }));
+    expect(screen.queryByLabelText('지역과 아파트 이름')).toBeNull();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
   it('열리지 않는 도면으로 분석을 시작하지 않는다', async () => {
     post.mockResolvedValueOnce(found);
     render(card());

@@ -12,10 +12,34 @@ checkpointer, post_model_hook)``. 시스템 프롬프트 인자명은 ``instruct
 
 from __future__ import annotations
 
+import asyncio
+import time
 from typing import Any
 
 from ..config import get_settings
+from ..logging import get_logger
 from .prompts import system_prompt
+
+
+def _load_agent_libraries() -> None:
+    # lazy import 패키지는 실제로 쓰는 심볼까지 가져와야 최초 호출 지연이 줄어든다.
+    # 대화·모델·도구·연결은 생성하지 않는다.
+    from deepagents import create_deep_agent  # noqa: F401
+    from langchain_openai import ChatOpenAI  # noqa: F401
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver  # noqa: F401
+
+
+async def warm_agent_libraries() -> None:
+    log = get_logger("zippin.agent.graph")
+    start = time.monotonic()
+    try:
+        await asyncio.to_thread(_load_agent_libraries)
+    except Exception as exc:  # noqa: BLE001 - 기존 요청 시점 로딩을 유지한다.
+        log.warning("agent_preload_failed", error_type=type(exc).__name__)
+        return
+    log.info(
+        "agent_libraries_ready", duration_ms=round((time.monotonic() - start) * 1000)
+    )
 
 
 def build_agent(

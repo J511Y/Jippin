@@ -378,7 +378,7 @@ class AgentRunner:
         self._run_context = RunContext()
         self._run_model: str | None = None
 
-    async def _build_agent(self) -> Any:
+    async def _build_agent(self, *, checkpoint_only: bool = False) -> Any:
         settings = get_settings()
         from .checkpointer import get_checkpointer
         from .graph import build_agent
@@ -386,7 +386,7 @@ class AgentRunner:
         # resume 로 RunContext 가 새로 생긴 경우, 분석 시작 시점에 segment 가 런에
         # 내구화한 입력 지문을 복원한다 — evaluate_rules 가 현재 세션 입력으로 폴백해
         # stale 판정을 새 입력에 영속하는 걸 막는다(#analysis-input-fingerprint).
-        if self._run_context.analysis_inputs is None:
+        if not checkpoint_only and self._run_context.analysis_inputs is None:
             restored = await main_flow.get_run_analysis_inputs(run_id=self.run_id)
             if restored is not None:
                 self._run_context.analysis_inputs = restored
@@ -399,6 +399,14 @@ class AgentRunner:
             run_id=self.run_id,
             settings=settings,
         )
+        if checkpoint_only:
+            # 버튼 대화는 같은 그래프의 메시지 채널만 갱신한다. 도구·모델을
+            # 실행하지 않아 입력 지문 복구 및 프롬프트용 세션·주소 재조회가 필요 없다.
+            return build_agent(
+                tools=tools,
+                checkpointer=await get_checkpointer(),
+                run_model=self._run_model,
+            )
         # 현재 세션 상태 스냅샷을 system prompt 에 주입 — 에이전트가 OVERLAY 선택·확정
         # 주소·도면 분석 상태(REST/타경로로 갱신되어 체크포인터엔 없는 사실)를 알게 한다.
         # 조회 실패는 무시하고 컨텍스트 없이 진행한다(런을 막지 않음).
@@ -775,7 +783,7 @@ class AgentRunner:
                 raise RuntimeError("plan question unavailable")
             user_message = saved["content"]
         if agent is None:
-            agent = await self._build_agent()
+            agent = await self._build_agent(checkpoint_only=True)
         await agent.aupdate_state(
             {"configurable": {"thread_id": str(self.session_id)}},
             {

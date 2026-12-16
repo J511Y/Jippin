@@ -4,18 +4,21 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@/test-utils';
 const mocks = vi.hoisted(() => {
   vi.stubEnv('NEXT_PUBLIC_AGENT_ENABLED', 'true');
   return {
+    searchAddress: vi.fn(),
+    track: vi.fn(),
     createSession: vi.fn(),
     getSession: vi.fn(),
     send: vi.fn()
   };
 });
 
+vi.mock('@/lib/leads/api', () => ({ searchAddress: mocks.searchAddress }));
 vi.mock('@/lib/leads/ensure-anonymous-session', () => ({
   ensureAnonymousSession: vi.fn(async () => ({}))
 }));
 vi.mock('@/lib/sessions/api', () => ({ ...mocks, warmupSegmentation: vi.fn() }));
 vi.mock('@/lib/analytics/sessions-funnel', () => ({
-  trackPrecheckSessionStart: vi.fn(),
+  trackPrecheckSessionStart: mocks.track,
   trackPrecheckAddressSelect: vi.fn()
 }));
 vi.mock('@/lib/agent/useAgentStream', () => ({
@@ -43,6 +46,73 @@ const input = () => screen.getByRole('textbox', { name: '메시지 입력' }) as
 const submit = () => fireEvent.click(screen.getByRole('button', { name: '메시지 보내기' }));
 
 describe('사전검토 대화', () => {
+  it('첫 화면 검색은 주소를 고른 뒤에만 대화를 한 번 만들고 선택한 도로명만 보낸다', async () => {
+    mocks.searchAddress.mockResolvedValue({
+      total_count: 2,
+      items: [
+        { road_addr_part1: '', bd_nm: '제외' },
+        { road_addr_part1: ' 서울특별시 강서구 가상로 12 ', bd_nm: ' 가상아파트 ', jibun_addr: '무관한 지번' }
+      ]
+    });
+    mocks.createSession.mockResolvedValue({ id: 's1' });
+    mocks.getSession.mockResolvedValue({ address_id: null, has_report: false });
+    render(<SessionChat />);
+    fireEvent.click(screen.getByRole('button', { name: '주소로 평면도 찾기' }));
+    const field = screen.getByLabelText('지역과 아파트 이름');
+    expect(document.activeElement).toBe(field);
+    fireEvent.change(field, { target: { value: ' 강서구 가상 ' } });
+    fireEvent.click(screen.getByRole('button', { name: '주소 찾기' }));
+    const option = await screen.findByRole('button', { name: /가상로 12/ });
+    expect(mocks.searchAddress).toHaveBeenCalledWith('강서구 가상');
+    expect(mocks.createSession).not.toHaveBeenCalled();
+    expect(mocks.track).not.toHaveBeenCalled();
+    expect(screen.queryByText(/제외/)).toBeNull();
+    fireEvent.click(option);
+    fireEvent.click(option);
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+    expect(mocks.createSession).toHaveBeenCalledOnce();
+    expect(mocks.track.mock.calls).toEqual([['address']]);
+    expect(mocks.send).toHaveBeenCalledWith(
+      '이 주소로 평면도를 찾아 주세요. 서울특별시 강서구 가상로 12 (가상아파트)', undefined,
+      { road_address: '서울특별시 강서구 가상로 12', apartment_name: '가상아파트' }
+    );
+    expect(window.location.pathname).toBe('/sessions/s1');
+  });
+
+  it('검색 실패 시 돌아갈 수 있고 초안을 작성하면 주소 선택으로 가려지지 않는다', async () => {
+    mocks.searchAddress.mockRejectedValue(new Error('내부 오류'));
+    render(<SessionChat />);
+    const entry = () => screen.queryByRole('button', { name: '주소로 평면도 찾기' });
+    fireEvent.click(entry()!);
+    fireEvent.change(screen.getByLabelText('지역과 아파트 이름'), { target: { value: '가상단지' } });
+    fireEvent.click(screen.getByRole('button', { name: '주소 찾기' }));
+    expect(await screen.findByText(/지금은 주소 검색이 어려워요/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '질문으로 돌아가기' }));
+    await waitFor(() => expect(document.activeElement).toBe(input()));
+    fireEvent.change(input(), { target: { value: '제가 쓴 질문' } });
+    expect(entry()).toBeNull();
+    expect(input().value).toBe('제가 쓴 질문');
+    expect(mocks.createSession).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it('주소 선택 후 세션 생성에 실패해도 같은 후보에서 다시 시작할 수 있다', async () => {
+    mocks.searchAddress.mockResolvedValue({ total_count: 1, items: [{ road_addr_part1: '서울특별시 강서구 가상로 12' }] });
+    mocks.createSession.mockRejectedValueOnce(new Error()).mockResolvedValueOnce({ id: 's2' });
+    mocks.getSession.mockResolvedValue({ address_id: null, has_report: false });
+    render(<SessionChat />);
+    fireEvent.click(screen.getByRole('button', { name: '주소로 평면도 찾기' }));
+    fireEvent.change(screen.getByLabelText('지역과 아파트 이름'), { target: { value: '강서 가상' } });
+    fireEvent.click(screen.getByRole('button', { name: '주소 찾기' }));
+    fireEvent.click(await screen.findByRole('button', { name: /가상로 12/ }));
+    await screen.findByRole('alert');
+    expect(mocks.send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /가상로 12/ }));
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+    expect(mocks.send.mock.calls[0]?.[2]).toEqual({ road_address: '서울특별시 강서구 가상로 12' });
+    expect(mocks.searchAddress).toHaveBeenCalledOnce();
+  });
+
   it('주소 후보를 단지명으로 구분해 키보드로 선택할 수 있는 버튼으로 표시한다', () => {
     const candidate = { id: 'a', building_name: '별빛아파트', road_address: '별빛로 10' };
     render(
