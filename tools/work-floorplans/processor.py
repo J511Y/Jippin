@@ -201,7 +201,16 @@ def cycle(
         case = str(active[key]["case_id"])
         (variants if case in served else first).append((rank, key))
         served.add(case)
-    jobs = sorted(first + variants, key=lambda t: t[0])
+
+    # Keep live requests and new completions first. In the historic backlog,
+    # even a second sheet at a searchable address is more useful than a
+    # sheet nobody can find yet. Never discard a job or persist the hint.
+    def order(job):
+        rank, key = job
+        missing = rank == 2 and active[key].get("has_locator") is False
+        return rank, missing
+
+    jobs = sorted(first + variants, key=order)
     # Publish removals before slow inference; never expose a partial manifest.
     atomic(index, ready)
     for i, (rank, key) in enumerate(jobs[:limit]):
