@@ -47,6 +47,12 @@ export function MessageComposer({
 }: Props) {
   const [value, setValue] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  // 서버 HTML이 먼저 보일 때 붙여 넣은 첫 질문도 전송할 수 있도록 복원한다.
+  const attachTextarea = useCallback((node: HTMLTextAreaElement | null) => {
+    textareaRef.current = node;
+    const initial = node?.value;
+    if (initial) setValue((draft) => draft || initial);
+  }, []);
 
   // 터치 기기 감지(hover:none / pointer:coarse) — Enter=줄바꿈으로 바꾸는 기준.
   // SSR 에서는 false(데스크톱 동작)로 시작하고 마운트 후 미디어쿼리로 확정한다.
@@ -127,7 +133,7 @@ export function MessageComposer({
       }}
     >
       <Textarea
-        ref={textareaRef}
+        ref={attachTextarea}
         aria-label="메시지 입력"
         autosize={false}
         disabled={disabled}
