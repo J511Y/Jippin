@@ -263,14 +263,12 @@ def test_intake_defers_sync_during_backfill_and_resumes_after(tmp_path, monkeypa
     seen = []
     monkeypatch.setenv("WORK_SYNC_COMMAND", "internal")
     monkeypatch.setattr(watch, "rows", lambda sql: [{"case_id": "case", "event": 124}])
-    monkeypatch.setattr(
-        watch, "catch_up", lambda events, state, now: seen.append(len(events))
-    )
+    monkeypatch.setattr(watch, "sync", lambda event: seen.append(event["event"]))
     assert watch.intake(tmp_path) == ({"case"}, {"events": 1, "sync_errors": 0})
     assert not seen
     flag.unlink()
     watch.intake(tmp_path)
-    assert seen == [1]
+    assert seen == [124]
 
 
 def test_progress_never_exposes_source_or_raw_errors():
@@ -444,3 +442,144 @@ def test_six_sheet_backlog_shares_one_snapshot(tmp_path, monkeypatch):
     assert calls == [rows[0], *rows[2:]]
     assert result["held"] == result["deferred"] == 6
     assert result["queued"] == 1 and result["processing"] == 0
+
+
+def test_event_sync_does_not_block_a_requested_sheet(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    rows = synthetic_rows(2)
+    started, release = Event(), Event()
+    intakes = []
+    model_calls = []
+    bridge.prioritize(tmp_path, str(rows[1]["file_id"]))
+
+    def slow(state):
+        intakes.append(state)
+        started.set()
+        assert release.wait(5)
+        return {str(rows[0]["case_id"])}, {"events": 1, "sync_errors": 0}
+
+    def verify(row, folder, handler):
+        assert started.wait(1)
+        model_calls.append(row)
+        raise processor.DrawingHeld("privacy")
+
+    monkeypatch.setattr(watch, "intake", slow)
+    monkeypatch.setattr(watch, "rows", lambda q: rows)
+    monkeypatch.setattr(processor, "prepare_drawing", verify)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        poller = watch.EventPoller(pool, tmp_path)
+        try:
+            first = watch.run_cycle(tmp_path, None, pool, poller=poller)
+            assert first["held"] == 1 and model_calls == [rows[1]]
+            assert not poller.ready()
+            assert watch.run_cycle(tmp_path, None, pool, poller=poller)["held"] == 0
+            assert not poller.pending.done()
+        finally:
+            release.set()
+        poller.pending.result(timeout=3)
+        assert poller.ready()
+        watch.wait_for_request(tmp_path, poller=poller)
+        assert watch.run_cycle(tmp_path, None, pool, poller=poller)["held"] == 1
+        assert model_calls == [rows[1], rows[0]]
+        assert intakes == [tmp_path]
+    status = processor.read(tmp_path / "status.json")
+    assert status["events"] == 1 and not status["intake_errors"]
+
+
+def test_event_poll_failure_recovers_without_overlapping_sync(
+    tmp_path, monkeypatch, capsys
+):
+    from concurrent.futures import Future
+    from types import SimpleNamespace
+
+    tasks = []
+    clock = [800]
+    monkeypatch.setattr(watch.time, "monotonic", lambda: clock[0])
+
+    def submit(fn, state):
+        assert fn is watch.intake and state == tmp_path
+        job = Future()
+        tasks.append(job)
+        return job
+
+    processor.atomic(tmp_path / "status.json", {"events": 5, "sync_errors": 1})
+    poller = watch.EventPoller(SimpleNamespace(submit=submit), tmp_path)
+    assert poller.ready()
+    assert poller.refresh(tmp_path)[1]["events"] == 5
+    tasks[0].set_exception(OSError("secret raw input"))
+    assert poller.refresh(tmp_path)[1] == {
+        "events": 5,
+        "sync_errors": 1,
+        "intake_errors": 1,
+    }
+    assert capsys.readouterr().out.strip() == "OSError"
+    clock[0] += 119
+    assert not poller.ready()
+    poller.refresh(tmp_path)
+    assert len(tasks) == 1
+    clock[0] += 1
+    assert poller.ready()
+    poller.refresh(tmp_path)
+    clock[0] += 240
+    poller.refresh(tmp_path)
+    assert len(tasks) == 2
+    tasks[1].set_result(({"current"}, {"events": 6, "sync_errors": 0}))
+    assert poller.refresh(tmp_path) == (
+        {"current"},
+        {"events": 6, "sync_errors": 0, "intake_errors": 0},
+    )
+    assert len(tasks) == 3
+
+
+def test_backlog_yields_to_refresh_after_current_item(tmp_path, monkeypatch):
+    rows = synthetic_rows(4)
+    seen = []
+
+    def prepare(row, folder, handler):
+        seen.append(row)
+        raise processor.DrawingHeld()
+
+    monkeypatch.setattr(processor, "prepare_drawing", prepare)
+    stats = processor.cycle(
+        rows, tmp_path, None, bulk=True, limit=4, refresh_due=lambda: True
+    )
+    assert seen == [rows[0]]
+    assert stats["queued"] == 3 and stats["held"] == 1
+
+
+def test_indexing_started_mid_sync_preserves_checkpoint_and_pauses(
+    tmp_path, monkeypatch
+):
+    marker = tmp_path / "events.json"
+    processor.atomic(marker, {"baseline": 2, "events": {"1": {"error": "old"}}})
+    flag = tmp_path / "indexing"
+    monkeypatch.setenv("WORK_SYNC_COMMAND", "internal")
+    monkeypatch.setattr(
+        watch, "rows", lambda _: [{"case_id": str(i), "event": i} for i in (4, 3)]
+    )
+    seen = []
+
+    def attempt(event):
+        seen.append(event["event"])
+        if len(seen) == 1:
+            flag.touch()
+        else:
+            raise OSError("sensitive")
+
+    monkeypatch.setattr(watch, "sync", attempt)
+    _, stats = watch.intake(tmp_path)
+    assert stats == {"events": 2, "sync_errors": 0}
+    assert seen == [4] and processor.read(marker)["events"]["4"]["pass"] == 1
+    assert "3" not in processor.read(marker)["events"]
+    watch.intake(tmp_path)
+    assert seen == [4]
+    flag.unlink()
+    _, stats = watch.intake(tmp_path)
+    assert stats["sync_errors"] == 1 and seen == [4, 3]
+    record = processor.read(marker)["events"]["3"]
+    assert record["pass"] == 0 and record["error"] == "OSError"
+    assert "sensitive" not in marker.read_text()
+    watch.intake(tmp_path)
+    assert seen == [4, 3]
