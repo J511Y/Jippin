@@ -12,7 +12,6 @@
 import { Alert, Box, Group, Loader, Stack, Text } from '@mantine/core';
 import { IconAlertTriangle, IconCheck } from '@tabler/icons-react';
 import Image from 'next/image';
-import { useEffect, useRef } from 'react';
 
 import {
   A2uiSurface,
@@ -25,6 +24,7 @@ import { maskStreamingJson } from '@/lib/agent/streaming-text';
 import type { ToolActivityStep } from '@/lib/agent/useAgentStream';
 
 import { ChatMarkdown } from './ChatMarkdown';
+import { CurrentAssistantTurn } from './chat-actions';
 
 function Avatar() {
   return (
@@ -52,7 +52,7 @@ function Avatar() {
 /** 도구 활동 단계 목록(아바타 없음 — AssistantTurn 이 감싼다). */
 function ActivitySteps({ steps }: { steps: ChatActivityStep[] }) {
   return (
-    <Stack gap={6} style={{ minWidth: 0 }}>
+    <Stack role="status" gap={6} style={{ minWidth: 0 }}>
       {steps.map((step) => (
         <Group key={step.id} gap={8} wrap="nowrap" align="center">
           {step.status === 'started' ? (
@@ -78,7 +78,7 @@ function ActivitySteps({ steps }: { steps: ChatActivityStep[] }) {
 /** 타이핑 인디케이터(아직 토큰도 활동도 없을 때). */
 function TypingDots() {
   return (
-    <Group gap={5} className="chat-typing" aria-label="응답 생성 중">
+    <Group role="status" gap={5} className="chat-typing" aria-label="응답 생성 중">
       <span className="chat-typing-dot" />
       <span className="chat-typing-dot" />
       <span className="chat-typing-dot" />
@@ -163,12 +163,6 @@ type Props = {
 };
 
 export function MessageThread({ messages, streamingText, activity, streaming, error }: Props) {
-  const endRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages, streamingText, activity, streaming, error]);
-
   // 스트리밍 프리뷰는 JSON 덤프(내부 LLM 누수/모델 오동작)를 가린 표시용 텍스트를 쓴다 —
   // 카드는 완료 message 의 ui_components 채널로만 렌더한다(#raw-json-mask).
   const displayText = maskStreamingJson(streamingText);
@@ -180,17 +174,21 @@ export function MessageThread({ messages, streamingText, activity, streaming, er
 
   return (
     <Stack gap="md" style={{ width: '100%' }}>
-      {messages.map((message) =>
+      {messages.map((message, index) =>
         message.role === 'user' ? (
           <UserBubble key={message.id} message={message} />
         ) : (
-          <AssistantTurn
+          <CurrentAssistantTurn.Provider
             key={message.id}
-            bubbleKey={message.id}
-            activity={message.activity}
-            content={message.content}
-            dynamics={message.dynamics ?? (message.dynamic ? [message.dynamic] : [])}
-          />
+            value={index === messages.length - 1 && message.role === 'assistant'}
+          >
+            <AssistantTurn
+              bubbleKey={message.id}
+              activity={message.activity}
+              content={message.content}
+              dynamics={message.dynamics ?? (message.dynamic ? [message.dynamic] : [])}
+            />
+          </CurrentAssistantTurn.Provider>
         )
       )}
 
@@ -204,12 +202,10 @@ export function MessageThread({ messages, streamingText, activity, streaming, er
       ) : null}
 
       {error ? (
-        <Alert color="danger" variant="light" radius="md">
+        <Alert color="danger" variant="light" radius="md" icon={<IconAlertTriangle aria-hidden />}>
           {error}
         </Alert>
       ) : null}
-
-      <div ref={endRef} />
     </Stack>
   );
 }

@@ -55,6 +55,7 @@ _SEAM_NAMES: tuple[str, ...] = (
     "_db_list_chat_messages",
     "_db_update_session_fields",
     "_db_insert_agent_run",
+    "_db_last_agent_model",
     "_db_select_agent_run",
     "_db_select_active_agent_run",
     "_db_mark_agent_run_running",
@@ -379,6 +380,9 @@ class FakeMainFlowDb:
             ),
             None,
         )
+        location_changed = existing is not None and main_flow._work_location_changed(
+            existing, address_values
+        )
         # migration 0016 trg_session_addresses_invalidate_verdict 미러: INSERT(새 주소)는
         # 항상, UPDATE 는 식별 주소 필드가 실제로 바뀔 때만 verdict 를 무효화한다. 같은
         # 주소 재확인(no-op upsert)은 리포트를 떨어뜨리지 않는다(#address-noop-update).
@@ -420,6 +424,22 @@ class FakeMainFlowDb:
 
         session = self.sessions[session_id]
         session["address_id"] = row["id"]
+        asset = self.floorplan_assets.get(session.get("selected_floorplan_asset_id"))
+        if (
+            location_changed
+            and asset
+            and asset["object_key"].startswith(
+                f"{address_values['user_id']}/{session_id}/work/"
+            )
+        ):
+            session["selected_floorplan_asset_id"] = None
+            session["judgment_schema"] = {
+                k: v
+                for k, v in (session["judgment_schema"] or {}).items()
+                if k not in main_flow._FLOORPLAN_ANALYSIS_KEYS
+            }
+            if session["status"] not in {"handoff", "expired", "deleted"}:
+                session["status"] = "address_ready"
         # status(draft→address_ready) 전이는 public upsert_session_address 가
         # advance_session_status 로 처리한다(real seam 미러) — 여기선 포인터만.
         if address_changed:
@@ -450,7 +470,11 @@ class FakeMainFlowDb:
     # -- floorplan_assets --------------------------------------------------
 
     async def _db_insert_and_link_floorplan_asset(
-        self, session_id: uuid.UUID, asset_values: dict[str, Any]
+        self,
+        session_id: uuid.UUID,
+        asset_values: dict[str, Any],
+        *,
+        expected_work_address: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], bool]:
         """asset insert + 세션 링크(+교체 리셋·배지 재개) 원자 수행(real seam 미러,
         #atomic-asset-link) — 세션이 없으면 asset 을 남기지 않고 404(전체 롤백 미러).
@@ -460,6 +484,14 @@ class FakeMainFlowDb:
         session = self.sessions.get(session_id)
         if session is None:
             raise main_flow._not_found("Session not found.", code="SESSION_NOT_FOUND")
+        if expected_work_address is not None:
+            address = await self._db_select_session_address(session_id)
+            if (
+                not address
+                or session.get("selected_floorplan_asset_id")
+                or any(address.get(k) != v for k, v in expected_work_address.items())
+            ):
+                raise main_flow.stale_work_floorplan()
         now = _now()
         asset: dict[str, Any] = {
             "id": uuid.uuid4(),
@@ -825,6 +857,12 @@ class FakeMainFlowDb:
         }
         self.agent_runs[row["id"]] = row
         return dict(row)
+
+    async def _db_last_agent_model(self, session_id: uuid.UUID) -> str | None:
+        for row in reversed(self.agent_runs.values()):
+            if row["session_id"] == session_id and row["started_at"] is not None:
+                return row["model"]
+        return None
 
     async def _db_select_agent_run(self, run_id: uuid.UUID) -> dict[str, Any] | None:
         row = self.agent_runs.get(run_id)

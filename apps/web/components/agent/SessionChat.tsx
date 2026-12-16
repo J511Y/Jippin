@@ -9,15 +9,18 @@
  * activeId 가 있으면 곧장 대화 레이아웃(Conversation)을 마운트한다.
  */
 
-import { ActionIcon, Box, Button, Loader, Stack, Text } from '@mantine/core';
+import { ActionIcon, Alert, Box, Button, Group, Loader, Stack, Text } from '@mantine/core';
 import {
+  IconAlertTriangle,
   IconArrowDown,
   IconArrowRight,
+  IconCheck,
+  IconChevronRight,
   IconExternalLink,
   IconReportAnalytics
 } from '@tabler/icons-react';
 import Link from 'next/link';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { ChatActionsProvider } from '@/components/agent/chat-actions';
 import { trackPrecheckSessionStart } from '@/lib/analytics/sessions-funnel';
@@ -33,12 +36,35 @@ import { PlanPanel } from './PlanPanel';
 const AGENT_ENABLED = process.env.NEXT_PUBLIC_AGENT_ENABLED === 'true';
 
 const EXAMPLE_QUESTIONS = [
-  '우리집 거실 벽을 철거할 수 있는지 확인해줘',
-  '내력벽인지 아닌지 도면으로 봐줄 수 있어?',
-  '확장 공사를 하려는데 가능한 구조인지 봐줘'
+  '발코니를 확장하고 싶어요',
+  '거실 벽을 허물고 싶어요',
+  '도면이 없어요. 어떻게 시작하나요?'
 ];
 
-const GREETING = '우리집 구조, 무엇이든 물어보세요';
+// 서버에 저장된 주소와 도면을 기준으로 현재 위치를 표시한다.
+const STEPS = ['주소 확인', '도면 선택', '사전검토'];
+
+function SessionSteps({ hasAddress, hasFloorplan }: { hasAddress: boolean; hasFloorplan: boolean }) {
+  const current = !hasAddress ? 0 : !hasFloorplan ? 1 : 2;
+  return (
+    <Box className="chat-column">
+      <ol className="chat-steps" aria-label="사전검토 순서">
+        {STEPS.map((label, i) => {
+          const complete = (i === 0 && hasAddress) || (i === 1 && hasFloorplan);
+          return (
+            <li key={label} aria-current={i === current ? 'step' : undefined}>
+              {i > 0 ? <IconChevronRight size={14} aria-hidden /> : null}
+              <span className="chat-steps__number" data-complete={complete}>
+                {complete ? <IconCheck size={15} aria-label="완료" /> : i + 1}
+              </span>
+              {label}
+            </li>
+          );
+        })}
+      </ol>
+    </Box>
+  );
+}
 
 // 도면 추론 엔드포인트 keep-alive 재핑 간격 — 서버 scale-to-zero idle(15분)보다 짧게
 // 잡아 세션이 활성인 동안 잠들지 않게 한다(백엔드 /health 핑이 idle 타이머를 리셋).
@@ -54,8 +80,9 @@ function Conversation({
   pendingFirstMessage?: string | null;
   onConsumePending?: () => void;
 }) {
-  const { messages, streamingText, activity, plan, status, error, send } =
+  const { messages, streamingText, activity, plan, status, error, send, historyState } =
     useAgentStream(sessionId);
+  const [hasAddress, setHasAddress] = useState<boolean>();
   // undefined = 아직 조회 전/조회 실패(모름). 카드는 이때 payload.rule_backed 로 폴백한다 —
   // false 를 성급히 브로드캐스트하면 일시적 메타 조회 실패가 리포트 진입점을 전부 지운다.
   const [hasReport, setHasReport] = useState<boolean | undefined>(undefined);
@@ -71,22 +98,45 @@ function Conversation({
 
   // 스크롤이 최하단이 아닐 때만 "맨 아래로" 플로팅 버튼을 노출한다(모바일/PC 공통).
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const columnRef = useRef<HTMLDivElement | null>(null);
+  const following = useRef(true);
+  const lastId = useRef<string | undefined>(undefined);
   const [atBottom, setAtBottom] = useState(true);
   const recomputeAtBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     // 임계값 80px — 거의 바닥이면 버튼을 숨겨 깜빡임을 막는다.
-    setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
+    following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    setAtBottom(following.current);
   }, []);
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    el.scrollTo({
+      top: el.scrollHeight,
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+    });
   }, []);
-  // 새 메시지/스트리밍으로 높이가 바뀌면 바닥 여부를 재계산한다.
-  useEffect(() => {
+  // 이전 답변이나 도면을 읽는 동안 새 토큰이 와도 스크롤을 빼앗지 않는다.
+  // 직접 질문을 보내거나 하단에 있을 때만 대화 영역 내부를 따라간다.
+  const last = messages.at(-1);
+  const followThread = useCallback(() => {
+    const el = scrollRef.current;
+    if (el && following.current) el.scrollTop = el.scrollHeight;
     recomputeAtBottom();
-  }, [messages, streamingText, activity, recomputeAtBottom]);
+  }, [recomputeAtBottom]);
+  useLayoutEffect(() => {
+    if (last?.role === 'user' && last.id !== lastId.current) following.current = true;
+    lastId.current = last?.id;
+    followThread();
+  }, [last, streamingText, activity, error, busy, followThread]);
+  // 이미지 로드, 가상 키보드, 입력창 줄 수 변경도 스크롤 가능 영역에 영향을 준다.
+  useEffect(() => {
+    const observer = new ResizeObserver(followThread);
+    if (columnRef.current) observer.observe(columnRef.current);
+    if (scrollRef.current) observer.observe(scrollRef.current);
+    return () => observer.disconnect();
+  }, [followThread]);
 
   // 마운트 시 보관된 첫 메시지를 1회 전송한다.
   // StrictMode(개발)의 mount→unmount→remount 동안 첫 send 의 fetch 가 useAgentStream
@@ -115,6 +165,7 @@ function Conversation({
   const applySessionRow = useCallback(
     (seq: number, row: Awaited<ReturnType<typeof getSession>>) => {
       if (seq !== sessionFetchSeq.current) return; // 더 새 조회가 이미 시작됨 — 폐기.
+      setHasAddress(Boolean(row.address_id));
       setHasReport(row.has_report);
       setFloorplanReplaced(row.floorplan_replaced === true);
       setSelectedFloorplanAssetId(row.selected_floorplan_asset_id ?? null);
@@ -205,13 +256,32 @@ function Conversation({
                 리포트 보기
               </Button>
             </Box>
+          ) : hasAddress !== undefined ? (
+            <SessionSteps hasAddress={hasAddress} hasFloorplan={Boolean(selectedFloorplanAssetId)} />
           ) : null}
 
-          <Box className="chat-scroll" ref={scrollRef} onScroll={recomputeAtBottom}>
-            <Box className="chat-column">
+          <Box
+            className="chat-scroll"
+            ref={scrollRef}
+            onScroll={recomputeAtBottom}
+            role="region"
+            aria-label="사전검토 대화"
+            tabIndex={0}
+          >
+            <Box className="chat-column" ref={columnRef}>
+              {historyState === 'failed' && !busy ? (
+                <Alert color="danger" icon={<IconAlertTriangle aria-hidden />} mb="sm">
+                  이전 대화를 모두 불러오지 못했어요. 연결을 확인한 뒤 새로고침해 주세요.
+                </Alert>
+              ) : historyState === 'loading' && !busy && messages.length === 0 ? (
+                <Group role="status" gap="xs" justify="center">
+                  <Loader size="xs" />
+                  <Text size="sm" c="dimmed">대화를 불러오고 있어요.</Text>
+                </Group>
+              ) : null}
               {/* 진행 계획은 모바일에서만 접이식으로 노출한다. PC에서는 채팅 폭을
                   온전히 사용하도록 부모와 PlanPanel 양쪽에서 숨긴다. */}
-              {hasPlan ? (
+              {hasPlan && busy ? (
                 <Box className="plan-mobile-bar">
                   <PlanPanel plan={plan} />
                 </Box>
@@ -233,7 +303,7 @@ function Conversation({
                 className="chat-scroll-btn"
                 onClick={scrollToBottom}
                 radius="xl"
-                size={38}
+                size={44}
                 variant="default"
                 aria-label="맨 아래로 이동"
               >
@@ -245,7 +315,14 @@ function Conversation({
                 onSend={send}
                 busy={busy}
                 variant="dock"
-                placeholder="메시지를 입력하세요 (예: 우리집 내력벽 확인해줘)"
+                recoverText={error && last?.role === 'user' ? last.content : undefined}
+                placeholder={
+                  busy
+                    ? '다음 질문을 미리 적어 두세요'
+                    : hasAddress === false
+                      ? '주소나 아파트 이름을 입력하세요'
+                      : '답변이나 궁금한 점을 적어 주세요'
+                }
               />
               <Text size="xs" c="dimmed" ta="center" mt={6}>
                 집핀은 참고용 정보를 제공해요. 실제 시공 전 전문가 확인이 필요합니다.
@@ -261,10 +338,12 @@ function Conversation({
 /** 비활성(compose) 단계 — 중앙 인사말 + 큰 입력창 + 예시 칩. */
 function Compose({
   onFirstSend,
-  starting
+  starting,
+  startError
 }: {
   onFirstSend: (text: string, entry: 'example' | 'typed') => void | Promise<void>;
   starting: boolean;
+  startError: string | null;
 }) {
   return (
     <Box className="chat-shell">
@@ -283,6 +362,7 @@ function Compose({
               variant="outline"
               color="jippin"
               radius="xl"
+              mih={44}
               rightSection={<IconExternalLink size={16} />}
               mb={4}
             >
@@ -290,12 +370,18 @@ function Compose({
             </Button>
             {/* 원-퀘스천 헤딩 — display 토큰(판정·대화형 헤딩 전용 단계)만 쓴다. */}
             <Text
+              component="h1"
               fz="var(--jippin-fz-display)"
               fw={700}
               ta="center"
               style={{ wordBreak: 'keep-all' }}
             >
-              {GREETING}
+              어떤 공사를 생각하고 계세요?
+            </Text>
+            <Text c="dimmed" ta="center" style={{ wordBreak: 'keep-all' }}>
+              주소와 도면을 확인한 뒤 공사 가능성을 살펴봐요.
+              <br />
+              도면이 없어도 질문부터 시작할 수 있어요.
             </Text>
           </Stack>
 
@@ -305,9 +391,19 @@ function Compose({
               onExample={(text) => onFirstSend(text, 'example')}
               busy={starting}
               variant="compose"
-              placeholder="무엇이든 물어보세요"
+              placeholder="예) 거실 벽을 허물고 싶어요"
               examples={EXAMPLE_QUESTIONS}
             />
+            {startError ? (
+              <Alert color="danger" icon={<IconAlertTriangle aria-hidden />} mt="sm">
+                {startError}
+              </Alert>
+            ) : null}
+            {starting ? (
+              <Text role="status" size="sm" ta="center" c="dimmed" mt="xs">
+                대화를 준비하고 있어요.
+              </Text>
+            ) : null}
           </Box>
         </Stack>
       </Box>
@@ -319,6 +415,7 @@ export function SessionChat({ sessionId }: { sessionId?: string }) {
   const [activeId, setActiveId] = useState<string | null>(sessionId ?? null);
   const [pendingFirstMessage, setPendingFirstMessage] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const startingRef = useRef(false);
   const [startError, setStartError] = useState<string | null>(null);
 
   // /sessions/* 진입 시 도면 추론 엔드포인트를 미리 깨운다(콜드스타트 ~26초 체감 제거).
@@ -345,24 +442,29 @@ export function SessionChat({ sessionId }: { sessionId?: string }) {
   // 첫 전송: 익명 세션 보장 → 세션 생성 → URL 교체(리마운트 없음) → 대화 전환.
   const handleFirstSend = useCallback(
     async (text: string, entry: 'example' | 'typed' = 'typed') => {
-    setStarting(true);
-    setStartError(null);
-    try {
-      // 퍼널: 사전검토 세션 시작(예시칩/직접입력). createSession 직전에 발화.
-      trackPrecheckSessionStart(entry);
-      await ensureAnonymousSession();
-      const session = await createSession();
-      // Next 라우터 네비게이션을 트리거하지 않고 URL 만 교체한다(부드러운 전환 유지).
-      if (typeof window !== 'undefined') {
-        window.history.replaceState(null, '', `/sessions/${session.id}`);
+      if (startingRef.current) return;
+      startingRef.current = true;
+      setStarting(true);
+      setStartError(null);
+      try {
+        // 퍼널: 사전검토 세션 시작(예시칩/직접입력). createSession 직전에 발화.
+        trackPrecheckSessionStart(entry);
+        await ensureAnonymousSession();
+        const session = await createSession();
+        // Next 라우터 네비게이션을 트리거하지 않고 URL 만 교체한다(부드러운 전환 유지).
+        if (typeof window !== 'undefined') {
+          window.history.replaceState(null, '', `/sessions/${session.id}`);
+        }
+        setPendingFirstMessage(text);
+        setActiveId(session.id);
+      } catch {
+        setStartError('일시적으로 대화를 시작하지 못했어요. 잠시 후 다시 보내 주세요.');
+        startingRef.current = false;
+        setStarting(false);
       }
-      setPendingFirstMessage(text);
-      setActiveId(session.id);
-    } catch {
-      setStartError('대화를 시작하지 못했어요. 잠시 후 다시 시도해 주세요.');
-      setStarting(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   if (!AGENT_ENABLED) {
     return (
@@ -387,19 +489,7 @@ export function SessionChat({ sessionId }: { sessionId?: string }) {
       data-mode={activeId == null ? 'compose' : 'conversation'}
     >
       {activeId == null ? (
-        <Stack gap="md" style={{ flex: 1, minHeight: 0 }}>
-          <Compose onFirstSend={handleFirstSend} starting={starting} />
-          {startError ? (
-            <Text c="danger.7" size="sm" ta="center">
-              {startError}
-            </Text>
-          ) : null}
-          {starting ? (
-            <Box ta="center">
-              <Loader size="sm" color="jippin" />
-            </Box>
-          ) : null}
-        </Stack>
+        <Compose onFirstSend={handleFirstSend} starting={starting} startError={startError} />
       ) : (
         <Conversation
           key={activeId}

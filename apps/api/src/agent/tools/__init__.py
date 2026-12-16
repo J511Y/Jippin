@@ -33,13 +33,8 @@ if TYPE_CHECKING:
 
 # 도구 이름 → chat_tool_calls.tool_kind 매핑. 런너의 투영 writer 가 ledger row 의
 # tool_kind 를 채울 때 참조한다(astream tool 이벤트엔 kind 가 없으므로).
-#
-# ``lookup_floorplan_candidates``(내부 보유 도면 조회)는 **당분간 등록하지 않는다**
-# (2026-09, #internal-floorplan-lookup-disabled): 사내 도면이 카탈로그(``floorplans``)에
-# 0건이라 호출해도 항상 "보유 도면 없음"인데, 상담 단계의 사람은 도면이 있다고 답해
-# 에이전트와 사람의 대답이 어긋나 서비스 신뢰를 깎았다. 카탈로그가 실제로 적재된 뒤
-# impl(``domain.lookup_floorplan_candidates_impl``)을 다시 래핑하고 프롬프트의 도면 단계에
-# '보유 도면 확인'을 되살리면 된다.
+# 후보 조회는 FloorplanRequest에서 세션 권한으로 수행한다. 모델에 별도 검색 도구,
+# 타 의뢰 정보, 선택 토큰을 노출하지 않는다.
 TOOL_KINDS: dict[str, str] = {
     "search_address": "external_api",
     "confirm_address": "external_api",
@@ -75,6 +70,8 @@ def build_tools(
 
     from langchain_core.tools import tool
 
+    work_enabled = getattr(settings, "work_floorplan_enabled", False)
+
     @tool
     async def search_address(keyword: str) -> dict[str, Any]:
         """도로명주소 API로 주소 후보를 검색한다. 사용자가 정확한 주소를 모를 때 사용."""
@@ -91,8 +88,9 @@ def build_tools(
         exclusive_area_m2: float | None = None,
     ) -> dict[str, Any]:
         """사용자의 주소/동·호/전용면적을 세션에 확정한다. 충분하면 분석 단계로 진행 가능.
-        도로명/지번을 몰라도 **아파트명+동+호** 만으로 확정·저장된다(도로명 강요 금지)."""
-        return await confirm_address_impl(
+        도로명/지번을 몰라도 아파트명+동+호만으로 확정·저장된다(도로명 강요 금지).
+        floorplan_card=true면 도면 카드가 준비됐다. 다시 요청하지 말고 첨부를 기다린다."""
+        result = await confirm_address_impl(
             session_id=session_id,
             owner_user_id=owner_user_id,
             owner_is_anonymous=owner_is_anonymous,
@@ -104,6 +102,18 @@ def build_tools(
             floor_no=floor_no,
             exclusive_area_m2=exclusive_area_m2,
         )
+        if work_enabled and result["ok"]:
+            # 카드 요청을 모델의 추가 도구 호출에 의존하지 않는다.
+            card = await emit_floorplan_request_impl(
+                run_context=run_context,
+                run_id=run_id,
+                session_id=session_id,
+                work_enabled=True,
+                after_address_confirmation=True,
+            )
+            if card.get("floorplan_card"):
+                result.update(floorplan_card=True, await_attachment=True)
+        return result
 
     @tool
     async def segment_floorplan() -> dict[str, Any]:
@@ -185,7 +195,15 @@ def build_tools(
         components: list[dict[str, Any]],
         judgment_snapshot: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """다음 답변에 첨부할 A2UI 컴포넌트/판단 스냅샷을 등록한다(자유 텍스트로 렌더하지 말 것)."""
+        """A2UI 컴포넌트/판단 스냅샷을 등록한다. 도면 요청은 emit_floorplan_request 전용."""
+        for component in components:
+            elements = component.get("elements")
+            nodes = elements.values() if isinstance(elements, dict) else ()
+            if component.get("type") == "FloorplanRequest" or any(
+                isinstance(node, dict) and node.get("type") == "FloorplanRequest"
+                for node in nodes
+            ):
+                return {"ok": False, "error_code": "USE_EMIT_FLOORPLAN_REQUEST"}
         return await emit_ui_component_impl(
             run_context=run_context,
             run_id=run_id,
@@ -195,20 +213,16 @@ def build_tools(
 
     @tool
     async def emit_floorplan_request(reason: str | None = None) -> dict[str, Any]:
-        """평면도가 필요한데 아직 첨부되지 않았을 때, **또는 다른 평면도로 재업로드가
-        필요할 때**(분석 결과 벽·창호 후보 0, 평면도 아님 판정, 사용자가 교체를 원할 때)
-        사용자에게 **도면 업로드 카드**를 띄운다. 카드에는 **단위세대 평면도 예시 사진
-        2장**(클릭하면 확대)과 촬영 안내(전체가 잘리지 않게·글자가 읽힐 만큼 선명하게)가
-        함께 표시되니 본문에 업로드 방법을 텍스트로 설명하지 말고 이 도구를 호출하라.
-        이미 도면이 첨부돼 있어도 새 도면을 받아야 하면 다시 호출하라(새로 올라온 도면이
-        기존 도면을 대체한다). reason 은 사용자에게 그대로 보이는 생활어 한 문장 — 재요청이면
-        왜 이전 도면으로는 안 되는지(예: 벽이 선 하나로만 그려진 부동산 앱 평면도라 벽 구조를
-        가를 수 없음)와 "예시처럼 단위세대 평면도를 올려 달라"는 뜻을 담아라."""
+        """평면도 첨부가 필요하거나 다른 도면이 필요할 때 카드를 한 번 띄운다.
+        floorplan_card=true면 다시 호출하지 않는다. 제공할 수 있는 도면과 업로드 방법은
+        카드에서 안내한다. 이 도구의 성공은 도면 확보나 검색 성공을 뜻하지 않는다.
+        reason은 다시 올려야 하는 이유가 분명할 때만 짧은 생활어 한 문장으로 쓴다."""
         return await emit_floorplan_request_impl(
             run_context=run_context,
             run_id=run_id,
             session_id=session_id,
             reason=reason,
+            work_enabled=work_enabled,
         )
 
     @tool

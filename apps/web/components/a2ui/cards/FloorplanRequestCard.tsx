@@ -8,7 +8,7 @@
  * 카메라 — `FloorplanDropInput`) 첨부하면 업로드 → asset 등록 → `sendMessage` 로
  * 분석을 이어 가게 한다.
  *
- * payload: { reason?: string, prior_asset_id?: string | null }
+ * work_address_revision 이 있는 새 카드에서는 승인된 평면도도 찾아 선택할 수 있다.
  *
  * `prior_asset_id` 는 서버가 카드 발행 시점의 selected_floorplan_asset_id 를 스탬프한
  * 값(#floorplan-request-prior-asset). "세션에 도면이 하나라도 있으면 첨부 완료"가 아니라
@@ -33,22 +33,25 @@ import {
   IconPhotoUp,
   IconUpload
 } from '@tabler/icons-react';
-import { useEffect, useId, useState } from 'react';
+import { useContext, useEffect, useId, useState } from 'react';
 import { trackPrecheckFloorplanAttach } from '@/lib/analytics/sessions-funnel';
-import { useChatActions } from '@/components/agent/chat-actions';
+import { CurrentAssistantTurn, useChatActions } from '@/components/agent/chat-actions';
 import { FloorplanDropInput } from '@/components/inputs/FloorplanDropInput';
 import { ensureAnonymousSession } from '@/lib/leads/ensure-anonymous-session';
 import { MAX_UPLOAD_BYTES } from '@/lib/leads/upload-policy';
 import { createFloorplanAsset, getSession } from '@/lib/sessions/api';
+import { selectWorkFloorplan } from '@/lib/sessions/work-floorplans';
 import {
   deleteSessionFloorplan,
   uploadSessionFloorplan
 } from '@/lib/sessions/upload';
 import { CardHeader, CardRule, CardShell } from './CardShell';
 import { FloorplanSampleGuide } from './FloorplanSampleGuide';
+import { WorkFloorplans } from './WorkFloorplans';
 
 export type FloorplanRequestPayload = {
   reason?: string;
+  work_address_revision?: string;
   /** 카드 발행 시점에 세션에 이미 선택돼 있던 asset id (서버 스탬프). null=발행
    *  시점에 도면 없음, undefined=스탬프 없는 구 카드(#floorplan-request-prior-asset). */
   prior_asset_id?: string | null;
@@ -71,6 +74,9 @@ export function isFloorplanRequestPayload(
   if (payload.reason !== undefined && typeof payload.reason !== 'string') {
     return false;
   }
+  if (payload.work_address_revision !== undefined && typeof payload.work_address_revision !== 'string') {
+    return false;
+  }
   return (
     payload.prior_asset_id === undefined ||
     payload.prior_asset_id === null ||
@@ -79,7 +85,7 @@ export function isFloorplanRequestPayload(
 }
 
 const DEFAULT_REASON =
-  '정확한 판단을 위해 평면도(도면) 이미지가 필요해요. 등기상 구조와 실제 구조를 비교해 분석합니다.';
+  '벽 구조를 살펴볼 수 있도록 우리 집 전체가 보이는 평면도를 올려 주세요.';
 
 /** 업로드 실패 시 raw 에러 대신 보여 줄 친화적 문구(원인 추정으로 분기). */
 function friendlyUploadError(err: unknown): string {
@@ -96,9 +102,12 @@ export function FloorplanRequestCard({
   payload: FloorplanRequestPayload;
 }) {
   const actions = useChatActions();
+  const currentTurn = useContext(CurrentAssistantTurn);
   const titleId = useId();
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const [resumeFailed, setResumeFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // 이 카드에서 방금 업로드에 성공했는지(세션 재조회가 돌아오기 전의 낙관 상태).
   const [locallyAttached, setLocallyAttached] = useState(false);
@@ -162,7 +171,49 @@ export function FloorplanRequestCard({
   // 세션에 (어떤 카드로든) 도면이 이미 존재하는지 — 폼 상태에서 "새 도면이 기존 도면을
   // 대체한다"는 안내를 붙일지 결정한다(재제출 UX).
   const hasPriorFloorplan = currentAssetId != null || locallyAttached;
-  const disabled = busy || streaming || attached || !interactive;
+  const disabled = busy || selecting || streaming || attached || !interactive;
+  // 세션 조회가 끝나고 실제로 비어 있는 최신 요청에만 연결한다.
+  const revision = payload.work_address_revision;
+  const search =
+    currentTurn &&
+    !actions?.simulateUploads &&
+    sessionId &&
+    priorAssetId === null &&
+    currentAssetId === null &&
+    reopenedAtAssetId === undefined &&
+    typeof revision === 'string' &&
+    revision.length > 0;
+
+  async function requestAnalysis() {
+    if (!actions) return;
+    setResumeFailed(false);
+    try {
+      await actions.refreshSession?.();
+      await actions.sendMessage('도면을 첨부했어요. 분석해 주세요.', () => setResumeFailed(true));
+    } catch {
+      // 도면 등록은 이미 끝났다. 분석 요청만 재개할 수 있도록 한다.
+      setResumeFailed(true);
+    }
+  }
+
+  async function onRegistered() {
+    setLocallyAttached(true);
+    setFile(null);
+    trackPrecheckFloorplanAttach();
+    await requestAnalysis();
+  }
+
+  async function handleConfirm(token: string) {
+    if (!actions || disabled || !search || file) return;
+    setSelecting(true);
+    setError(null);
+    try {
+      await selectWorkFloorplan(actions.sessionId, token);
+      await onRegistered();
+    } finally {
+      setSelecting(false);
+    }
+  }
 
   // 이미지 MIME·용량 검증은 드롭 입력이 한 번만 한다 — 통과한 파일만 여기로 온다.
   function handlePick(picked: File | null) {
@@ -176,7 +227,7 @@ export function FloorplanRequestCard({
   }
 
   async function handleSubmit() {
-    if (!actions || !file) {
+    if (!actions || !file || disabled) {
       return;
     }
     if (actions.simulateUploads) {
@@ -200,11 +251,7 @@ export function FloorplanRequestCard({
       });
       // 등록까지 성공 — 정리 대상 아님.
       uploadedKey = null;
-      setLocallyAttached(true);
-      setFile(null);
-      trackPrecheckFloorplanAttach();
-      await actions.refreshSession?.();
-      await actions.sendMessage('도면을 첨부했어요. 분석해 주세요.');
+      await onRegistered();
     } catch (err) {
       if (uploadedKey) {
         // asset 등록 실패 — 방금 올린 object 를 정리(best-effort).
@@ -212,7 +259,7 @@ export function FloorplanRequestCard({
       }
       // raw 에러(예: "Request failed with status code 422", 백엔드 내부 메시지)를 그대로
       // 노출하지 않는다 — 사용자에겐 친화적 안내로 치환하고, 원인은 콘솔에만 남긴다.
-      console.error('[floorplan-upload] failed', err);
+      // 업로드 오류에는 비공개 객체 경로가 포함될 수 있다.
       setError(friendlyUploadError(err));
     } finally {
       setBusy(false);
@@ -230,7 +277,7 @@ export function FloorplanRequestCard({
           )
         }
         eyebrow={attached ? '첨부 완료' : '도면 검토'}
-        title={attached ? '평면도를 받았어요' : '평면도를 올려 주세요'}
+        title={attached ? '평면도를 받았어요' : search ? '우리 집 평면도를 확인해 주세요' : '평면도를 올려 주세요'}
         titleId={titleId}
       />
 
@@ -238,9 +285,18 @@ export function FloorplanRequestCard({
 
       {attached ? (
         <Stack gap="xs">
-          <Text size="sm" c="var(--jippin-brand-copy)" style={{ lineHeight: 1.55 }}>
-            도면을 첨부했어요. 이어서 비내력벽 후보를 분석할게요.
-          </Text>
+          {resumeFailed ? (
+            <Stack gap="xs">
+              <Text size="sm" role="alert">평면도는 첨부됐지만 분석을 마치지 못했어요.</Text>
+              <Button size="md" mih={44} disabled={streaming || busy || selecting} onClick={requestAnalysis}>
+                분석 다시 요청하기
+              </Button>
+            </Stack>
+          ) : (
+            <Text size="sm" c="var(--jippin-brand-copy)" style={{ lineHeight: 1.55 }}>
+              도면을 첨부했어요. 이어서 벽 구조를 분석할게요.
+            </Text>
+          )}
           {/* 재제출 — 첨부 완료로 잠긴 카드에서도 폼을 되열어 다른 도면을 올릴 수 있다.
               기존 도면은 삭제되지 않고 새 도면이 대체한다(분석도 새 도면 기준으로 재실행).
               3차 액션이라 subtle, 단 모바일 터치 타깃 ≥44px(AGENTS.md)는 minHeight 로 보장. */}
@@ -258,7 +314,7 @@ export function FloorplanRequestCard({
                 setFile(null);
                 setError(null);
               }}
-              disabled={busy || streaming}
+              disabled={busy || selecting || streaming}
               styles={{ root: { alignSelf: 'flex-start', minHeight: 44 } }}
             >
               다른 도면으로 다시 올리기
@@ -267,17 +323,31 @@ export function FloorplanRequestCard({
         </Stack>
       ) : (
         <Stack gap="sm">
-          <Text
-            size="sm"
-            c="var(--jippin-brand-copy)"
-            style={{ lineHeight: 1.55 }}
-          >
-            {reason}
-          </Text>
-
-          {/* 어떤 도면을 올려야 하는지 — 단위세대 평면도 예시(클릭 → 확대/줌) + 촬영 안내.
-              첨부 완료로 잠긴 카드에는 보이지 않는다(폼 상태 전용). */}
-          <FloorplanSampleGuide />
+          {search ? (
+            <>
+              <WorkFloorplans
+                key={sessionId + revision}
+                sessionId={sessionId}
+                revision={revision}
+                disabled={disabled || !!file}
+                selecting={selecting}
+                onConfirm={handleConfirm}
+              />
+              <CardRule />
+              <Text fw={600} size="sm">직접 올리기</Text>
+              <details>
+                <summary style={{ minHeight: 44, cursor: 'pointer' }}>어떤 평면도를 올리면 되나요?</summary>
+                <FloorplanSampleGuide />
+              </details>
+            </>
+          ) : (
+            <>
+              <Text size="sm" c="var(--jippin-brand-copy)" style={{ lineHeight: 1.55 }}>
+                {reason}
+              </Text>
+              <FloorplanSampleGuide />
+            </>
+          )}
 
           {interactive ? (
             <Stack gap="xs">
@@ -288,9 +358,15 @@ export function FloorplanRequestCard({
                 onChange={handlePick}
                 onReject={handleReject}
                 maxBytes={MAX_UPLOAD_BYTES}
-                disabled={busy || streaming}
+                disabled={disabled}
                 size="sm"
               />
+              {currentTurn && !file && !hasPriorFloorplan && !actions?.simulateUploads && (
+                <Button variant="subtle" mih={44} disabled={disabled}
+                  onClick={() => void actions?.sendMessage('직접 올릴 평면도가 없어요. 도면 없이 상담하는 방법을 알려 주세요.')}>
+                  도면 없이 상담하는 방법 보기
+                </Button>
+              )}
               {/* 재제출 안내 — 세션에 도면이 이미 있으면, 새 업로드가 기존 도면을
                   대체(재분석)함을 알린다. 기존 도면 삭제 아님. */}
               {hasPriorFloorplan ? (
@@ -348,6 +424,7 @@ export function FloorplanRequestCard({
                   )
                 }
                 disabled={!file || disabled}
+                mih={44}
                 onClick={handleSubmit}
                 fullWidth
               >

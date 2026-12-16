@@ -15,11 +15,15 @@ from __future__ import annotations
 from typing import Any
 
 from ..config import get_settings
-from .prompts import SYSTEM_PROMPT
+from .prompts import system_prompt
 
 
 def build_agent(
-    *, tools: list[Any], checkpointer: Any, session_context: str | None = None
+    *,
+    tools: list[Any],
+    checkpointer: Any,
+    session_context: str | None = None,
+    run_model: str | None = None,
 ) -> Any:
     """우리집 체크 deep agent 를 조립해 반환한다(compiled LangGraph).
 
@@ -31,18 +35,20 @@ def build_agent(
     from deepagents import create_deep_agent
 
     settings = get_settings()
-    instructions = SYSTEM_PROMPT
+    instructions = system_prompt(
+        work_enabled=getattr(settings, "work_floorplan_enabled", False)
+    )
     if session_context:
-        instructions = f"{SYSTEM_PROMPT}\n\n{session_context}"
+        instructions = f"{instructions}\n\n{session_context}"
     return create_deep_agent(
-        model=_build_model(settings),
+        model=_build_model(settings, run_model=run_model),
         tools=tools,
         instructions=instructions,
         checkpointer=checkpointer,
     )
 
 
-def _build_model(settings: Any) -> Any:
+def _build_model(settings: Any, *, run_model: str | None = None) -> Any:
     """모델 인스턴스/문자열을 만든다.
 
     pydantic ``env_file`` 로 읽은 OPENAI_API_KEY 는 os.environ 에 export 되지 않으므로,
@@ -50,7 +56,7 @@ def _build_model(settings: Any) -> Any:
     부팅 실패). openai 모델이면 키를 명시적으로 주입한 ChatOpenAI 인스턴스를 만든다.
     """
 
-    model_str = settings.agent_model
+    model_str = run_model or settings.agent_model
     api_key = settings.openai_api_key
     if model_str.startswith("openai:") and api_key:
         from langchain_openai import ChatOpenAI

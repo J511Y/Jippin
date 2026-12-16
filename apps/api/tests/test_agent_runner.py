@@ -23,6 +23,7 @@ from src.agent.runner import (
     AgentRunner,
     TokenSignal,
     ToolProgress,
+    _present_turn_ui,
     _runtime_error_code,
     translate_stream,
 )
@@ -33,6 +34,18 @@ from tests._main_flow_db_fake import FakeMainFlowDb, install_main_flow_fake
 @pytest.fixture
 def fake(monkeypatch) -> FakeMainFlowDb:
     return install_main_flow_fake(monkeypatch)
+
+
+def test_buffer_only_shows_latest_floorplan_request() -> None:
+    def request(props):
+        return {
+            "root": "fp",
+            "elements": {"fp": {"type": "FloorplanRequest", "props": props}},
+        }
+
+    current = request({"work_address_revision": "latest"})
+    other = {"type": "AddressCandidates"}
+    assert _present_turn_ui([request({}), other, current]) == [other, current]
 
 
 async def _aiter(items: list[Any]):
@@ -882,7 +895,7 @@ async def test_runner_resume_claims_in_generator(fake: FakeMainFlowDb) -> None:
         user_id=owner, is_anonymous_owner=False, judgment_schema_version=None
     )
     run = await main_flow.create_agent_run(
-        session_id=session["id"], owner_user_id=owner, model="openai:gpt-5.4-mini"
+        session_id=session["id"], owner_user_id=owner, model=main_flow.SOL_MODEL
     )
     # 이전 마감으로 finished_at 이 남아 있다.
     await main_flow.update_agent_run(
@@ -900,6 +913,7 @@ async def test_runner_resume_claims_in_generator(fake: FakeMainFlowDb) -> None:
             user_message="계속", agent=_FakeAgent(_chunks()), resume=True
         )
     ]
+    assert runner._run_model == main_flow.SOL_MODEL
     assert fake.agent_runs[run["id"]]["status"] == "succeeded"
     events = _parse(frames)
     assert events[-1][0] == "done" and events[-1][1]["run_status"] == "succeeded"
