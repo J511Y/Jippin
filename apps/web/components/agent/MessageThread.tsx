@@ -9,17 +9,17 @@
  * 한-아바타 블록으로 임시 활동 + 스트리밍 텍스트/타이핑을 보여 준다.
  */
 
-import { Alert, Box, Group, Loader, Stack, Text } from '@mantine/core';
+import { Alert, Box, Button, Group, Loader, Stack, Text } from '@mantine/core';
 import { IconAlertTriangle, IconCheck } from '@tabler/icons-react';
 import Image from 'next/image';
+import { useId } from 'react';
 
 import {
   A2uiSurface,
-  type A2uiComponent,
   type ChatActivityStep,
   type ChatMessage
 } from '@/components/a2ui';
-import { presentTurnDynamics } from '@/components/a2ui/presentation';
+import { presentThreadCards, type ThreadCard } from '@/components/a2ui/presentation';
 import { maskStreamingJson } from '@/lib/agent/streaming-text';
 import type { ToolActivityStep } from '@/lib/agent/useAgentStream';
 
@@ -93,20 +93,19 @@ function TypingDots() {
 function AssistantTurn({
   activity,
   content,
-  dynamics,
+  cards = [],
   typing,
   bubbleKey
 }: {
   activity?: ChatActivityStep[];
   content?: string;
-  dynamics?: A2uiComponent[];
+  cards?: ThreadCard[];
   typing?: boolean;
   bubbleKey: string;
 }) {
   const hasActivity = activity != null && activity.length > 0;
   const hasContent = content != null && content.length > 0;
-  const visibleDynamics = presentTurnDynamics(dynamics ?? []);
-  const hasDynamics = visibleDynamics.length > 0;
+  const hasDynamics = cards.length > 0;
   return (
     <Group align="flex-start" gap="sm" wrap="nowrap" style={{ alignSelf: 'stretch' }}>
       <Avatar />
@@ -118,9 +117,30 @@ function AssistantTurn({
             카드)가 새로고침 시 사라지던 문제 해소(#ui-only-render). */}
         {hasDynamics ? (
           <Stack gap="xs" mt={2}>
-            {visibleDynamics.map((component, index) => (
-              <A2uiSurface key={`${bubbleKey}-dyn-${index}`} component={component} />
-            ))}
+            {cards.map(({ component, consultation }, index) => {
+              const key = `${bubbleKey}-dyn-${index}`;
+              if (!consultation) return <A2uiSurface key={key} component={component} />;
+              const { id, duplicate } = consultation;
+              return duplicate ? (
+                <Button
+                  key={key}
+                  variant="light"
+                  mih={44}
+                  aria-controls={id}
+                  onClick={() => {
+                    const target = document.getElementById(id);
+                    target?.focus({ preventScroll: true });
+                    target?.scrollIntoView?.({ block: 'start' });
+                  }}
+                >
+                  기존 상담 신청서 보기
+                </Button>
+              ) : (
+                <div key={key} id={id} tabIndex={-1}>
+                  <A2uiSurface component={component} />
+                </div>
+              );
+            })}
           </Stack>
         ) : null}
         {!hasContent && !hasDynamics && typing ? <TypingDots /> : null}
@@ -166,6 +186,7 @@ export function MessageThread({ messages, streamingText, activity, streaming, er
   // 스트리밍 프리뷰는 JSON 덤프(내부 LLM 누수/모델 오동작)를 가린 표시용 텍스트를 쓴다 —
   // 카드는 완료 message 의 ui_components 채널로만 렌더한다(#raw-json-mask).
   const displayText = maskStreamingJson(streamingText);
+  const cards = presentThreadCards(messages, useId());
   // 진행 중(스트리밍) 턴을 보여 줄지: 임시 활동이 있거나 스트리밍 텍스트가 있거나,
   // 아직 둘 다 없지만 응답 대기 중일 때. 메시지가 커밋되면 활동은 메시지로 귀속되고
   // 임시 활동/스트리밍 텍스트가 비워져 이 블록은 사라진다(아바타 중복 방지).
@@ -186,7 +207,7 @@ export function MessageThread({ messages, streamingText, activity, streaming, er
               bubbleKey={message.id}
               activity={message.activity}
               content={message.content}
-              dynamics={message.dynamics ?? (message.dynamic ? [message.dynamic] : [])}
+              cards={cards[index]}
             />
           </CurrentAssistantTurn.Provider>
         )

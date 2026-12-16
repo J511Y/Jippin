@@ -88,6 +88,7 @@ function Conversation({
   const { messages, streamingText, activity, plan, status, error, send, historyState } =
     useAgentStream(sessionId);
   const [hasAddress, setHasAddress] = useState<boolean>();
+  const [hasConsultation, setHasConsultation] = useState(false);
   // undefined = 아직 조회 전/조회 실패(모름). 카드는 이때 payload.rule_backed 로 폴백한다 —
   // false 를 성급히 브로드캐스트하면 일시적 메타 조회 실패가 리포트 진입점을 전부 지운다.
   const [hasReport, setHasReport] = useState<boolean | undefined>(undefined);
@@ -173,6 +174,7 @@ function Conversation({
       if (seq !== sessionFetchSeq.current) return; // 더 새 조회가 이미 시작됨 — 폐기.
       setHasAddress(Boolean(row.address_id));
       setHasReport(row.has_report);
+      setHasConsultation(row.status === 'handoff');
       setFloorplanReplaced(row.floorplan_replaced === true);
       setSelectedFloorplanAssetId(row.selected_floorplan_asset_id ?? null);
     },
@@ -227,6 +229,7 @@ function Conversation({
         refreshSession,
         selectedFloorplanAssetId,
         hasReport,
+        hasConsultation,
         floorplanReplaced
       }}
     >

@@ -13,10 +13,11 @@
  * payload: { reason?: string; prefill_address?: string; from_session?: string }
  */
 
-import { Stack, Text } from '@mantine/core';
+import { Button, Stack, Text } from '@mantine/core';
 import { IconHeadset } from '@tabler/icons-react';
 import { useId, useState } from 'react';
 
+import { useChatActions } from '@/components/agent/chat-actions';
 import { QuickPrecheckConsultForm } from '@/components/leads/QuickPrecheckConsultForm';
 
 import { CardHeader, CardRule, CardShell } from './CardShell';
@@ -46,7 +47,11 @@ export function ConsultationHandoffCard({
   payload: ConsultationHandoffPayload;
 }) {
   const titleId = useId();
+  const actions = useChatActions();
   const [submitted, setSubmitted] = useState(false);
+  const [editing, setEditing] = useState(false);
+  // 뒤늦게 세션 조회가 도착해도 작성 중인 입력은 유지한다.
+  const prior = actions?.hasConsultation && actions.sessionId === payload.from_session && !editing;
 
   const reason =
     typeof payload.reason === 'string' && payload.reason.trim().length > 0
@@ -60,17 +65,37 @@ export function ConsultationHandoffCard({
       <CardHeader
         icon={<IconHeadset size={17} aria-hidden />}
         eyebrow="전문가 상담"
-        title={submitted ? '상담 신청이 접수되었어요' : '전문가 상담으로 도와드릴게요'}
+        title={
+          submitted
+            ? '상담 신청이 접수되었어요'
+            : prior
+              ? '이 대화에서 상담을 신청한 기록이 있어요'
+              : '전문가 상담으로 도와드릴게요'
+        }
         titleId={titleId}
       />
       <CardRule />
 
-      {submitted ? (
-        <Text size="sm" c="var(--jippin-brand-copy)" style={{ lineHeight: 1.6 }}>
-          신청이 접수되었어요. 담당자가 영업일 기준 1일 이내에 연락드릴게요.
-        </Text>
-      ) : (
+      {submitted || prior ? (
         <Stack gap="sm">
+          <Text size="sm" c="var(--jippin-brand-copy)" style={{ lineHeight: 1.6 }}>
+            {submitted
+              ? '담당자가 영업일 기준 1일 이내에 연락드릴게요.'
+              : '같은 내용이라면 다시 신청하지 않으셔도 돼요.'}
+          </Text>
+          <Button
+            variant="light"
+            mih={44}
+            onClick={() => {
+              setEditing(true);
+              setSubmitted(false);
+            }}
+          >
+            다른 내용으로 상담 신청하기
+          </Button>
+        </Stack>
+      ) : (
+        <Stack gap="sm" onInputCapture={() => setEditing(true)}>
           <Text size="sm" c="var(--jippin-brand-copy)" style={{ lineHeight: 1.6 }}>
             {reason}
           </Text>
@@ -81,7 +106,10 @@ export function ConsultationHandoffCard({
               typeof payload.from_session === 'string' ? payload.from_session : undefined
             }
             ctaId="precheck_handoff"
-            onSubmitted={() => setSubmitted(true)}
+            onSubmitted={() => {
+              setSubmitted(true);
+              void actions?.refreshSession?.();
+            }}
           />
         </Stack>
       )}

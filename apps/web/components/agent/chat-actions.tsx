@@ -35,6 +35,8 @@ export interface ChatActions {
    * 호스트(테스트·미리보기)에서는 카드가 payload.rule_backed 로 폴백한다.
    */
   hasReport?: boolean;
+  /** 현재 대화에 이전 상담 접수 기록이 있음. 개별 카드의 제출 여부와는 별개다. */
+  hasConsultation?: boolean;
   /**
    * 세션의 도면 교체 이력(단건 GET 의 floorplan_replaced) — 스탬프 없는 옛 결과 카드가 리포트
    * 링크를 띄워도 되는지 판단하는 데 쓴다. undefined = 아직 모름(조회 전/실패).

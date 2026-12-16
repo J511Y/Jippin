@@ -1,4 +1,4 @@
-import type { A2uiComponent } from './types';
+import type { A2uiComponent, ChatMessage } from './types';
 import { toSpec } from './adapt';
 
 /** 저장 포맷(native spec/legacy)에 관계없이 카드의 최상위 타입을 읽는다. */
@@ -25,5 +25,42 @@ export function presentTurnDynamics(
   return dynamics.filter((_, index) => {
     if (types[index] === 'FloorplanRequest') return index === lastFloorplan;
     return !(hasJudgmentSummary && types[index] === 'ConsultationHandoff');
+  });
+}
+
+export type ThreadCard = {
+  component: A2uiComponent;
+  consultation?: { id: string; duplicate: boolean };
+};
+
+/** 첫 신청서를 유지해 작성 중인 입력과 성공 안내를 보존한다. 주소는 DOM에 쓰지 않는다. */
+export function presentThreadCards(messages: ChatMessage[], prefix: string): ThreadCard[][] {
+  const forms = new Map<string, string>();
+  return messages.map((message) => {
+    if (message.role === 'user') return [];
+    const visible = presentTurnDynamics(message.dynamics ?? (message.dynamic ? [message.dynamic] : []));
+    const inTurn = new Set<string>();
+    const cards: ThreadCard[] = [];
+    for (const component of visible) {
+      const spec = toSpec(component);
+      const root = spec?.elements[spec.root];
+      if (root?.type !== 'ConsultationHandoff') {
+        cards.push({ component });
+        continue;
+      }
+      const session = root.props?.from_session ?? root.props?.session_id;
+      const address = root.props?.prefill_address;
+      const key = JSON.stringify([
+        typeof session === 'string' ? session : '',
+        typeof address === 'string' ? address.trim() : ''
+      ]);
+      if (inTurn.has(key)) continue;
+      inTurn.add(key);
+      const first = forms.get(key);
+      const id = first ?? `${prefix}-consult-${forms.size}`;
+      if (!first) forms.set(key, id);
+      cards.push({ component, consultation: { id, duplicate: Boolean(first) } });
+    }
+    return cards;
   });
 }

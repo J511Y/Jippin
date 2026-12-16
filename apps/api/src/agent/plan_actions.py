@@ -86,9 +86,12 @@ async def handle_plan_action(
         )
         if not result.get("handoff_emitted"):
             raise RuntimeError("handoff unavailable")
-        return (
-            "도면 없이도 상담할 수 있어요. 아래에서 내용을 확인하고 직접 신청해 주세요."
-        )
+        if session.get("status") == "handoff":
+            return (
+                "이 대화에서 상담을 신청한 기록이 있어요. 같은 내용은 다시 신청하지 "
+                "않으셔도 돼요. 다른 내용이라면 상담 신청서에서 새로 신청할 수 있어요."
+            )
+        return "도면 없이도 상담할 수 있어요. 상담 신청서에서 직접 신청하시면 접수돼요."
 
     if action.kind == "address":
         previous = await main_flow.get_session_address(session_id) or {}
