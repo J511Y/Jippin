@@ -1,0 +1,244 @@
+"""Work-only read operations. No Jippin, background scan, file sync or write dependency."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import unicodedata
+from dataclasses import dataclass
+from io import BytesIO
+from pathlib import Path
+from typing import Annotated
+from uuid import UUID
+
+import psycopg
+from PIL import Image, ImageChops, ImageOps
+from psycopg.rows import dict_row
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+
+SQL = Path(__file__).with_name("lookup.sql").read_text("utf-8")
+DIGEST = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+TEXT = Annotated[str, Field(max_length=256)]
+KINDS = {"준공도면.jpg": "as_built", "변경전-모형.jpg": "before"}
+PROVINCES = {
+    "서울": "서울특별시",
+    "부산": "부산광역시",
+    "대구": "대구광역시",
+    "인천": "인천광역시",
+    "광주": "광주광역시",
+    "대전": "대전광역시",
+    "울산": "울산광역시",
+    "세종": "세종특별자치시",
+    "경기": "경기도",
+    "강원": "강원특별자치도",
+    "충북": "충청북도",
+    "충남": "충청남도",
+    "전북": "전북특별자치도",
+    "전남": "전라남도",
+    "경북": "경상북도",
+    "경남": "경상남도",
+    "제주": "제주특별자치도",
+}
+
+
+class Address(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    road_address: TEXT | None = None
+    jibun_address: TEXT | None = None
+    apartment_name: TEXT | None = None
+    building_dong: TEXT | None = None
+    unit_ho: TEXT | None = None
+
+
+class Selection(Address):
+    sha256: DIGEST
+
+
+class Approval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    case_id: UUID
+    source: DIGEST
+    masked: DIGEST
+
+
+manifest = TypeAdapter(dict[UUID, Approval])
+
+
+def approvals_path() -> Path:
+    path = Path(os.environ["WORK_FLOORPLANS_APPROVALS"])
+    if not path.is_absolute():
+        raise ValueError("absolute approvals path required")
+    return path.resolve(strict=True)
+
+
+def approvals() -> dict[UUID, Approval]:
+    return manifest.validate_json(approvals_path().read_bytes())
+
+
+def normalize(value: str | None) -> str:
+    return unicodedata.normalize("NFC", (value or "").strip())
+
+
+def variants(value: str | None) -> list[str]:
+    parts = normalize(value).split("(")[0].split()
+    if len(parts) < 3 or not re.fullmatch(r"산?\d+(-\d+)?", parts[-1]):
+        return []
+    for short, full in PROVINCES.items():
+        if parts[0] in (short, full):
+            return [" ".join([p, *parts[1:]]) for p in (short, full)]
+    return []
+
+
+def parameters(address: Address) -> dict | None:
+    roads = variants(address.road_address)
+    lots = variants(address.jibun_address)
+    if not (roads or lots):
+        return None
+    if (address.road_address and not roads) or (address.jibun_address and not lots):
+        return None
+    words = (roads or lots)[0].split()
+    district = (
+        " ".join(words[1:3])
+        if words[1].endswith("시") and words[2].endswith("구")
+        else words[1]
+    )
+    if roads and lots and not (lots[0] + " ").startswith(f"{words[0]} {district} "):
+        return None
+    return {
+        "roads": roads,
+        "lots": lots,
+        "provinces": [words[0], PROVINCES[words[0]]],
+        "district": district if district.endswith(("시", "군", "구")) else "",
+        "apartment": normalize(address.apartment_name) or None,
+        "dong": normalize(address.building_dong).removesuffix("동") or None,
+        "ho": normalize(address.unit_ho).removesuffix("호") or None,
+    }
+
+
+def query(params: dict) -> list[dict]:
+    with psycopg.connect(
+        os.environ["WORK_FLOORPLANS_DSN"],
+        row_factory=dict_row,
+        connect_timeout=2,
+        options="-c default_transaction_read_only=on -c statement_timeout=1800 -c lock_timeout=400",
+    ) as db:
+        if db.info.dbname != "sh_erp":
+            raise ValueError("unexpected database")
+        return db.execute(SQL, params).fetchall()
+
+
+def matches(row: dict, params: dict) -> bool:
+    # A matching region + apartment is only a lead for staff. An address
+    # conflict must never be overridden by a name or a matching unit number.
+    exact = False
+    for field, allowed in (
+        ("road1", params["roads"]),
+        ("road_addr", params["roads"]),
+        ("jibun_addr", params["lots"]),
+    ):
+        if not allowed or not normalize(row[field]):
+            continue
+        if not set(variants(row[field])).intersection(allowed):
+            return False
+        exact = True
+    return exact
+
+
+def read_file(root: Path, relative: str) -> bytes:
+    parts = relative.split("/")
+    if any(p in ("", ".", "..") or any(ch in p for ch in "\\:\0") for p in parts):
+        raise ValueError("invalid path")
+    root = root.resolve(strict=True)
+    path = root
+    for part in parts:
+        path = path / part
+        if path.is_symlink() or path.is_junction():
+            raise ValueError("link")
+    path = path.resolve(strict=True)
+    if not path.is_relative_to(root) or not path.is_file():
+        raise ValueError("invalid file")
+    with path.open("rb") as fp:
+        length = os.fstat(fp.fileno()).st_size
+        if not 0 < length <= 32 * 1024 * 1024:
+            raise ValueError("size")
+        data = fp.read(length + 1)
+        if len(data) != length:
+            raise ValueError("changed during read")
+        return data
+
+
+def source(row: dict) -> tuple[str, bytes]:
+    def unc(value):
+        return normalize(value).replace("\\", "/").rstrip("/").casefold()
+
+    folder = unc(row["smb_folder_path"])
+    root = unc(os.environ["CASE_FOLDER_ROOT"])
+    path = row["local_path"]
+    name = normalize(path.split("/")[-1]).lower()
+    if (
+        not root.startswith("//")
+        or not folder.startswith(root + "/")
+        or not unc(root + "/" + path).startswith(folder + "/")
+        or name not in KINDS
+    ):
+        raise ValueError("case boundary")
+    mount = Path(os.environ["CASE_FOLDER_STORAGE_ROOT"])
+    if not mount.is_absolute():
+        raise ValueError("absolute mount required")
+    raw = read_file(mount, path)
+    if len(raw) != row["size_bytes"]:
+        raise ValueError("stale")
+    return KINDS[name], raw
+
+
+def digest(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def image(raw: bytes) -> Image.Image:
+    with Image.open(BytesIO(raw), formats=["JPEG"]) as original:
+        if original.width * original.height > 24_000_000:
+            raise ValueError("pixel budget")
+        original.load()
+        img = ImageOps.exif_transpose(original).convert("RGB")
+        img.info.clear()
+        return img
+
+
+def jpeg(img: Image.Image, edge: int, quality: int, limit: int) -> bytes:
+    thumb = img.copy()
+    while edge >= 256:
+        thumb.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+        buf = BytesIO()
+        thumb.save(buf, "JPEG", quality=quality)
+        if buf.tell() <= limit:
+            return buf.getvalue()
+        edge //= 2
+    raise ValueError("image budget")
+
+
+@dataclass
+class Fingerprint:
+    aspect: float
+    pixels: Image.Image
+
+    @classmethod
+    def of(cls, img: Image.Image) -> Fingerprint:
+        return cls(
+            img.width / img.height, img.resize((256, 256), Image.Resampling.LANCZOS)
+        )
+
+    def close(self, other: Fingerprint) -> bool:
+        # Preserve orientation, narrow edits and color marks. Only group near
+        # copies if both global error and the worst 8x8 block stay small.
+        if abs(self.aspect / other.aspect - 1) > 0.003:
+            return False
+        diff = ImageChops.difference(self.pixels, other.pixels)
+        if any(
+            mx > 6 for _, mx in diff.resize((32, 32), Image.Resampling.BOX).getextrema()
+        ):
+            return False
+        return all(
+            mx <= 2 for _, mx in diff.resize((1, 1), Image.Resampling.BOX).getextrema()
+        )
