@@ -17,7 +17,7 @@ from mask_draft import detect, numeric, read_words
 from plan_bounds import _bounds
 from work import digest, image, jpeg, read_file, source_image
 
-VERSION = "as-built-1"
+VERSION = "as-built-2"
 LIMIT = 1_400_000
 # Only ordinary room labels are useful to the user. Source labels, contact
 # details, dimension strings, sheet numbers and stamps are never allowlisted.
@@ -119,7 +119,7 @@ def bounds(result, size, original):
     ]
 
 
-def privacy_boxes(img, reader, *, residual=False):
+def privacy_boxes(img, reader, *, residual=False, numbers=None):
     def recognize(frame):
         words = reader(frame)
         for word in words:
@@ -146,7 +146,20 @@ def privacy_boxes(img, reader, *, residual=False):
                 continue
             yield word
 
-    boxes = detect(img, recognize, angles=(0, 90, 270), all_text=True)
+    numeric_boxes = set()
+
+    def remember_number(box, word):
+        text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", word["text"]))
+        if (
+            numbers is not None
+            and re.fullmatch(r"[\d.,]+", text)
+            and sum(ch.isdecimal() for ch in text) >= 3
+        ):
+            numeric_boxes.add(box)
+
+    boxes = detect(
+        img, recognize, angles=(0, 90, 270), all_text=True, on_box=remember_number
+    )
     result = []
     for left, t, r, b in boxes:
         if (r - left) * (b - t) > img.width * img.height * 0.009 or max(
@@ -162,10 +175,71 @@ def privacy_boxes(img, reader, *, residual=False):
                 min(b + pad, img.height),
             ]
         )
+        if numbers is not None and (left, t, r, b) in numeric_boxes:
+            numbers.add(tuple(result[-1]))
     return result
 
 
-def protected_masks(img, regions):
+def detach_number(connected, box):
+    """Separate small glyphs touching an uninterrupted dimension line.
+
+    The bitmap here protects ink, never paints replacement strokes. Restrict
+    changes to the repeatedly recognized label. Crossing components stay intact.
+    """
+    import cv2
+    import numpy as np
+
+    x, y, r, b = box
+    if b - y > r - x:
+        connected = connected.T
+        x, y, r, b = y, x, b, r
+    h, w = b - y, r - x
+    if h < 10 or w < 1.1 * h or w > 7 * h:
+        return
+    center = connected[y:b, x:r]
+    lines = np.flatnonzero(np.count_nonzero(center, axis=1) >= 0.77 * w)
+    if not len(lines) or lines[-1] - lines[0] + 1 > 0.22 * h:
+        return
+    # Work beyond the box to distinguish clipped stems from small printed
+    # characters. Cutting the baseline in a copy leaves its pixels protected.
+    margin = max(3, round(h * 0.22))
+    left, top = max(0, x - margin), max(0, y - margin)
+    fragments = connected[top : b + margin, left : r + margin].copy()
+    fragments[y - top + lines[0] : y - top + lines[-1] + 1, :] = 0
+    _, components, stats, _ = cv2.connectedComponentsWithStats(fragments)
+    u, v, width, height, area = stats.T
+    allowed = (
+        (u > 0)
+        & (v > 0)
+        & (u + width < fragments.shape[1])
+        & (v + height < fragments.shape[0])
+        & (width <= 2.75 * h)
+        & (height <= 1.05 * h)
+        & (u + width > x - left)
+        & (u < r - left)
+        & (v + height > y - top)
+        & (v < b - top)
+        & ((area < 0.95 * height * width) | (height < 0.2 * h))
+    )
+    allowed[0] = False
+    if not np.any(allowed & (height >= 0.18 * h)):
+        return
+    center[allowed[components[y - top : b - top, x - left : r - left]]] = 0
+
+
+def repeated_number(box, numbers):
+    x, y, r, b = box
+    area = (r - x) * (b - y)
+    for left, top, right, bottom in numbers:
+        overlap = max(0, min(r, right) - max(x, left)) * max(
+            0, min(b, bottom) - max(y, top)
+        )
+        if overlap >= area * 0.7:
+            return True
+    return False
+
+
+def protected_masks(img, regions, *, attached=()):
     """Mask bounded lettering. Preserve ink continuous with long walls or frames."""
     import cv2
     import numpy as np
@@ -184,9 +258,14 @@ def protected_masks(img, regions):
     continuous[0] = False
     # Limit subtraction to genuinely connected long strokes. Rectangle padding
     # otherwise erases walls next to a dimension string.
-    protected = cv2.dilate(
-        continuous[labels].astype(np.uint8), np.ones((3, 3), np.uint8)
-    )
+    connected = continuous[labels].astype(np.uint8)
+    if attached:
+        initial = np.count_nonzero(connected)
+        for box in attached:
+            detach_number(connected, box)
+        if initial - np.count_nonzero(connected) > 0.05 * initial:
+            raise ValueError("oversized mask")
+    protected = cv2.dilate(connected, np.ones((3, 3), np.uint8))
     target = np.zeros_like(ink)
     for x, y, r, b in regions:
         target[y:b, x:r] = 1
@@ -228,24 +307,28 @@ def prepare_original(handler, raw, *, reader=local_reader):
     img = source_image(raw)
     crop = locate(handler, img)
     cropped = img.crop(crop)
-    boxes = privacy_boxes(cropped, reader)
+    numbers = set()
+    boxes = privacy_boxes(cropped, reader, numbers=numbers)
     masks = protected_masks(cropped, boxes)
     data = encode(cropped, masks)
     # Recheck the actual JPEG that the connector will serve. No plaintext or
     # original, low-res sketch, inferred geometry or OCR strings in the cache.
     preview = image(data)
-    remaining = privacy_boxes(preview, reader, residual=True)
+    residual_numbers = set()
+    remaining = privacy_boxes(preview, reader, residual=True, numbers=residual_numbers)
     if remaining:
-        boxes += [
-            [
+        attached = []
+        for box in remaining:
+            mapped = [
                 (math.floor if i < 2 else math.ceil)(
                     v * cropped.size[i % 2] / preview.size[i % 2]
                 )
                 for i, v in enumerate(box)
             ]
-            for box in remaining
-        ]
-        masks = protected_masks(cropped, boxes)
+            boxes.append(mapped)
+            if tuple(box) in residual_numbers and repeated_number(mapped, numbers):
+                attached.append(mapped)
+        masks = protected_masks(cropped, boxes, attached=attached)
         data = encode(cropped, masks)
         if privacy_boxes(image(data), reader, residual=True):
             raise ValueError("residual text")

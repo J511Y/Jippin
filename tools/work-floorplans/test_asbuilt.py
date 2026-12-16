@@ -69,7 +69,7 @@ def test_recheck_and_fail_closed(monkeypatch):
     f = io.BytesIO()
     Image.new("RGB", (900, 800), "white").save(f, "JPEG")
     monkeypatch.setattr(asbuilt, "locate", lambda *_: [80, 80, 820, 720])
-    monkeypatch.setattr(asbuilt, "protected_masks", lambda _img, boxes: boxes)
+    monkeypatch.setattr(asbuilt, "protected_masks", lambda _img, boxes, **kwargs: boxes)
     with pytest.raises(ValueError, match="residual text"):
         asbuilt.prepare_original(
             None,
@@ -146,3 +146,101 @@ def test_reject_animation_and_corrupt_original():
     first.save(simple, "PNG")
     with pytest.raises(ValueError, match="unsupported sheet"):
         source_image(simple.getvalue()[:-14])
+
+
+def test_refine_only_repeated_numeric_labels():
+    frame = Image.new("RGB", (1200, 980), "white")
+    numbers = set()
+    reader = Mock(
+        side_effect=[
+            [
+                {"text": "1,２00", "box": [70, 140, 138, 160]},
+                {"text": "A123", "box": [170, 140, 238, 160]},
+                {"text": "88", "box": [270, 140, 338, 160]},
+            ],
+            [{"text": "400", "box": [120, 440, 164, 460]}],
+            [],
+        ]
+    )
+    boxes = asbuilt.privacy_boxes(frame, reader, numbers=numbers)
+    assert len(boxes) == 4
+    assert numbers == {(67, 137, 141, 163), (737, 117, 763, 167)}
+    assert asbuilt.repeated_number([69, 138, 139, 164], numbers)
+    assert not asbuilt.repeated_number([110, 138, 180, 164], numbers)
+    assert not asbuilt.repeated_number([170, 140, 238, 160], numbers)
+
+
+@pytest.mark.parametrize("vertical", [True, False])
+def test_connected_digits_detach_without_cutting_long_strokes(vertical):
+    cv2 = pytest.importorskip("cv2")
+    import numpy as np
+
+    strokes = np.zeros((210, 340), dtype=np.uint8)
+    strokes[99:101, 10:330] = 1
+    strokes[:, 178:184] = 1
+    cv2.line(strokes, (10, 24), (250, 145), 1, 2)
+    source = strokes.copy()
+    # A printed glyph touches the baseline on the right of the long strokes.
+    cv2.rectangle(source, (191, 79), (202, 99), 1, 2)
+    rect = [100, 70, 219, 110]
+    if vertical:
+        source = source.T.copy()
+        strokes = strokes.T.copy()
+        rect = [70, 100, 110, 219]
+    before = source.copy()
+    asbuilt.detach_number(source, rect)
+    assert np.all(source[strokes > 0] == 1)
+    assert np.all(source <= before)
+    assert source[191, 85] == 0 if vertical else source[85, 191] == 0
+    x, y, r, b = rect
+    before[y:b, x:r] = source[y:b, x:r]
+    assert np.array_equal(before, source)
+
+
+@pytest.mark.parametrize("shape", ["wide", "double", "isolated"])
+def test_ambiguous_strokes_never_detached(shape):
+    cv2 = pytest.importorskip("cv2")
+    import numpy as np
+
+    strokes = np.zeros((210, 340), dtype=np.uint8)
+    if shape == "wide":
+        strokes[90:103, :] = 1
+    if shape == "double":
+        strokes[71:73, :] = 1
+        strokes[99:101, :] = 1
+    cv2.rectangle(strokes, (191, 79), (202, 99), 1, 2)
+    expected = strokes.copy()
+    asbuilt.detach_number(strokes, [100, 70, 219, 110])
+    assert np.array_equal(expected, strokes)
+
+
+def test_residual_number_can_only_remove_ink_inside_it(tmp_path, monkeypatch):
+    pytest.importorskip("cv2")
+    im = Image.new("RGB", (1300, 1024), "white")
+    d = ImageDraw.Draw(im)
+    d.rectangle((80, 80, 1200, 930), outline="black", width=12)
+    d.line((90, 500, 1190, 500), fill="black", width=2)
+    d.line((600, 80, 600, 930), fill="black", width=6)
+    for x in (620, 639, 658):
+        d.rectangle((x, 478, x + 11, 500), outline="black", width=2)
+    b = io.BytesIO()
+    im.save(b, "PNG")
+    original = b.getvalue()
+    monkeypatch.setattr(asbuilt, "locate", lambda *_: [0, 0, 1300, 1024])
+    landmark = {"text": "300", "box": [614, 475, 674, 502]}
+    reader = Mock(side_effect=[[landmark], [], [], [landmark], [], [], [], [], []])
+    recipe = asbuilt.prepare_original(None, original, reader=reader)
+    assert reader.call_count == 9 and recipe["masks"]
+    assert all(
+        610 <= x < r <= 678 and 471 <= y < t <= 506 for x, y, r, t in recipe["masks"]
+    )
+    import json
+
+    key = digest(original)
+    (tmp_path / (key + ".json")).write_text(
+        json.dumps({**recipe, "source_sha256": key, "version": asbuilt.VERSION})
+    )
+    masked = image(asbuilt.read_masked(tmp_path, recipe, original))
+    assert masked.getpixel((620, 486))[0] > 235
+    assert max(masked.getpixel((x, 500))[0] for x in range(590, 696)) < 40
+    assert max(masked.getpixel((600, y))[0] for y in range(469, 510)) < 40

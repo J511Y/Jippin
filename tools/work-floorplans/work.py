@@ -91,6 +91,38 @@ def variants(value: str | None) -> list[str]:
     return []
 
 
+def parcel(value: str | None) -> tuple[list[str], str]:
+    """Separate a building caption only after a complete legal-dong lot number."""
+    parts = normalize(value).split("(")[0].split()
+    for i, token in enumerate(parts):
+        if i < 2 or not re.fullmatch(r"산?[0-9]+(?:-[0-9]+)?", token):
+            continue
+        place = i - 2 if parts[i - 1] == "산" else i - 1
+        if place < 1 or not parts[place].endswith(("동", "리", "가", "읍", "면")):
+            return [], ""
+        label = " ".join(parts[i + 1 :])
+        # A second lot, explicit unit, road or province must not be discarded
+        # as if it were just the display label of this same parcel.
+        if label and (
+            not re.fullmatch(r"[가-힣A-Za-z0-9.·&_ -]+", label)
+            or not re.search(r"[가-힣A-Za-z]", label)
+            or re.search(r"[0-9]+(?:동|호|번지)(?:[0-9]| |$)", label)
+            or re.search(
+                r"(?:^| )(?:외(?:[0-9]*필지)?|산?[0-9]+(?:-[0-9]+)?(?:동|호|번지)?)(?: |$)",
+                label,
+            )
+            or any(p in PROVINCES or p in PROVINCES.values() for p in parts[i + 1 :])
+        ):
+            return [], ""
+        stem = " ".join(parts[: i + 1])
+        lots = variants(stem)
+        if token.startswith("산") or parts[i - 1] == "산":
+            alternate = "산 " + token[1:] if token.startswith("산") else "산" + token
+            lots += variants(" ".join([*parts[: place + 1], alternate]))
+        return lots, label.replace(" ", "").casefold()
+    return [], ""
+
+
 def dong_number(value: str | None) -> str | None:
     name = re.sub(r"\s+", "", normalize(value)).upper()
     name = re.sub(r"^제(?=[0-9])", "", name).removesuffix("동")
@@ -119,7 +151,7 @@ def line_number(value: str | None) -> str | None:
 
 def parameters(address: Address) -> dict | None:
     roads = variants(address.road_address)
-    lots = variants(address.jibun_address)
+    lots, lot_label = parcel(address.jibun_address)
     if not (roads or lots):
         return None
     if (address.road_address and not roads) or (address.jibun_address and not lots):
@@ -143,7 +175,14 @@ def parameters(address: Address) -> dict | None:
         line = ho[-2:]
     if not line:
         return None
-    return {"roads": roads, "lots": lots, "dong": dong, "ho": ho, "line": line}
+    return {
+        "roads": roads,
+        "lots": lots,
+        "lot_label": lot_label,
+        "dong": dong,
+        "ho": ho,
+        "line": line,
+    }
 
 
 def query(params: dict) -> list[dict]:
@@ -180,7 +219,13 @@ def matches(row: dict, params: dict) -> bool:
     ):
         if not allowed or not normalize(row[field]):
             continue
-        if not set(variants(row[field])).intersection(allowed):
+        if field == "jibun_addr":
+            values, label = parcel(row[field])
+            if label and params.get("lot_label") and label != params["lot_label"]:
+                return False
+        else:
+            values = variants(row[field])
+        if not set(values).intersection(allowed):
             return False
         exact = True
     return exact

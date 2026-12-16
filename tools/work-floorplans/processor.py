@@ -139,6 +139,7 @@ def cycle(
     limit=1,
     now=time.time,
     on_start=None,
+    refresh_due=None,
 ):
     folder.mkdir(exist_ok=True, mode=0o700, parents=True)
     index = folder / "ready.json"
@@ -192,8 +193,11 @@ def cycle(
     for i, (rank, key) in enumerate(jobs[:limit]):
         # A live request arriving during a large sheet takes the next slot.
         # Refresh eligibility first, including files exported during this batch.
-        if i and rank and requested_files(folder) - priority_keys:
-            break
+        if i and rank:
+            if requested_files(folder) - priority_keys:
+                break
+            if rank == 2 and refresh_due and refresh_due():
+                break
         if on_start is not None:
             # Large sheets can take minutes. Publish counts without file IDs or
             # source paths before entering the model, including the first sheet.

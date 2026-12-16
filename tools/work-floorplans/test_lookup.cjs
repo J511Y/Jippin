@@ -15,6 +15,18 @@ async function run() {
   const results=async()=> (await candidates()).filter(r=>r.file_id===null || r.usable).map(r=>r.file_id)
   assert.deepEqual((await candidates()).filter(r=>!r.usable).map(r=>r.file_id),[9,10])
   assert.deepEqual(await results(),[1])
+  // Parcel numbers are delimited. A display label may follow the exact lot.
+  const roads=params.roads
+  params.roads=[]
+  params.lots=['서울 강서구 가상동 101-1']
+  await db.exec("update cases set jibun_addr='서울 강서구 가상동 101-1 가상 아파트' where id=1")
+  assert.deepEqual(await results(),[1])
+  for (const other of ['101','101-10','산101-1','10']) {
+    params.lots=['서울 강서구 가상동 '+other]
+    assert.deepEqual(await results(),[])
+  }
+  params.roads=roads
+  params.lots=[]
   // Search and the background worker must include the same real raster exports.
   await db.exec("alter table services add column status_changed_at timestamp;update cases set smb_folder_path='sample' where id=1;insert into files(id,case_id,local_path) values (12,1,normalize('a/준공도면.JpEg',NFD)),(13,1,'a/준공도면.PNG'),(14,1,'a/준공도면.png.bak'),(15,1,'a/준공도면-수정.jpg'),(16,1,'a/준공도면.pdf'),(17,1,'a/준공도면.DWG')")
   const completed=fs.readFileSync(path.join(__dirname,'completed.sql'),'utf8')
@@ -23,6 +35,8 @@ async function run() {
   await db.exec("update files set missing_at=now() where id in(1,9,10,12,13)")
   assert.deepEqual((await candidates()).map(r=>[r.file_id,r.indexed,r.held_format]),[[null,true,true]])
   assert.equal((await db.query(completed)).rows.length,0)
+  await db.exec("delete from files where id in(16,17);insert into files(id,case_id,local_path) values(18,1,'a/준공도면 .jpg')")
+  assert.deepEqual((await candidates()).map(r=>[r.file_id,r.held_format]),[[null,true]])
   await db.exec("delete from files where id>=12;update files set missing_at=null where id in(1,9,10);alter table services drop column status_changed_at")
   await db.exec("update services set status='in_progress'")
   assert.deepEqual(await results(),[])
@@ -51,6 +65,44 @@ async function run() {
   assert.deepEqual(await results(),[])
   params.line='03'
   assert.equal((await results()).length,257)
+  // Exercise the actual permit outbox query, including both sides of path collisions.
+  const events = fs.readFileSync(path.join(__dirname,'events.sql'),'utf8').replace('{baseline}','$1')
+  await db.exec(`
+    create temporary table cases(id int, job_no int, smb_folder_path text, deleted_at date, status text);
+    create temporary table services(id int, case_id int, service_type text, status text, deleted_at date);
+    create temporary table portfolio_automation_deliveries(case_event_id int, case_id int, service_id int, status text);
+    insert into cases select i,i,'//host/share/'||i,null,'done' from generate_series(1,26) i;
+    insert into services select i,i,'permit','done',null from generate_series(1,26) i;
+    insert into portfolio_automation_deliveries select i,i,i,case when i=23 then 'failed' else 'pending' end from generate_series(1,26) i;
+    update cases set smb_folder_path='//HOST/share/한글/' where id=2;
+    update cases set smb_folder_path=normalize(replace('//host/share/한글/sub', '/', chr(92)),NFD) where id=3;
+    update cases set smb_folder_path='//host/share/한글/sub2' where id=4;
+    update cases set smb_folder_path='//host/share/ABC' where id=5;
+    update cases set smb_folder_path='//Host//SHARE/abc/' where id=6;
+    update cases set smb_folder_path='//host/share/abc' where id=7;
+    update cases set smb_folder_path='//host/share/8/other',deleted_at=now() where id=9;
+    update cases set smb_folder_path='//host/share/11/a/b/c' where id=10;
+    update cases set smb_folder_path='//host/share/12/part',status='canceled' where id=13;
+    update cases set smb_folder_path='   ' where id=14;
+    update cases set smb_folder_path=null where id=15;
+    update cases set smb_folder_path='//host/share/../case' where id=16;
+    update cases set smb_folder_path='///' where id=17;
+    update services set service_type='other' where id=18;
+    update services set status='in_progress' where id=19;
+    update services set deleted_at=now() where id=20;
+    update portfolio_automation_deliveries set service_id=18 where case_id=21;
+    update cases set status='canceled' where id=22;
+    update cases set smb_folder_path='//host/share/1010' where id=24;
+    update cases set smb_folder_path='//host/share/101' where id=25;
+    update cases set smb_folder_path='//host/share/101.1' where id=26;
+    insert into portfolio_automation_deliveries values(27,23,23,'succeeded');
+  `)
+  const outbox=async baseline=>(await db.query(events,[baseline])).rows.map(x=>x.event)
+  assert.deepEqual(await outbox(1),[27,26,25,24,23,8])
+  assert.deepEqual(await outbox(25),[27,26])
+  assert.deepEqual(await outbox(27),[])
+  await db.exec("update cases set deleted_at=now() where id=3 or id=4 or id=7 or id=13")
+  assert.deepEqual(await outbox(1),[27,26,25,24,23,12,8,2])
   console.log('SQL checks passed')
 }
 run().catch(e=>{console.error(e); process.exitCode=1}).finally(()=>db.close())
