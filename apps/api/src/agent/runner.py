@@ -764,7 +764,9 @@ class AgentRunner:
             )
         ui, _ = await self._drain_ui()
         reply, _ = await self._writer.project_message(
-            AssistantMessage(lc_message_id=message_id, content=content, ui_components=ui)
+            AssistantMessage(
+                lc_message_id=message_id, content=content, ui_components=ui
+            )
         )
         if reply is None:
             raise RuntimeError("plan reply unavailable")
