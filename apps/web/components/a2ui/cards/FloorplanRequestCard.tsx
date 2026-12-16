@@ -105,6 +105,7 @@ export function FloorplanRequestCard({
   const currentTurn = useContext(CurrentAssistantTurn);
   const titleId = useId();
   const [file, setFile] = useState<File | null>(null);
+  const [missingRevision, setMissingRevision] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [resumeFailed, setResumeFailed] = useState(false);
@@ -173,12 +174,17 @@ export function FloorplanRequestCard({
   const hasPriorFloorplan = currentAssetId != null || locallyAttached;
   const disabled = busy || selecting || streaming || attached || !interactive;
   // 세션 조회가 끝나고 실제로 비어 있는 최신 요청에만 연결한다.
-  const revision = payload.work_address_revision;
+  const session = actions?.session;
+  const legacyLookup = session?.work_enabled && !currentAssetId && !payload.work_address_revision;
+  const revision = legacyLookup
+    ? !session.work_detail_revision ? 'needs_address'
+      : session.work_can_search ? session.work_detail_revision : 'unit:' + session.work_detail_revision
+    : payload.work_address_revision;
   const search =
     currentTurn &&
     !actions?.simulateUploads &&
     sessionId &&
-    priorAssetId === null &&
+    (priorAssetId === null || legacyLookup) &&
     currentAssetId === null &&
     reopenedAtAssetId === undefined &&
     typeof revision === 'string' &&
@@ -266,6 +272,13 @@ export function FloorplanRequestCard({
     }
   }
 
+  // A paused or historical lookup must never fall through to the upload form.
+  if (!attached && session?.work_attached) return null;
+  if (revision && !attached && !search && reopenedAtAssetId === undefined && !actions?.simulateUploads) {
+    return null;
+  }
+  const allowUpload = !search || missingRevision === revision;
+
   return (
     <CardShell accent={attached ? 'success' : 'blueprint'} labelledBy={titleId}>
       <CardHeader
@@ -276,7 +289,9 @@ export function FloorplanRequestCard({
             <IconPhotoUp size={17} aria-hidden />
           )
         }
-        title={attached ? '평면도를 받았어요' : search ? '우리 집 평면도 찾기' : '평면도를 올려 주세요'}
+        title={attached ? '도면 첨부 완료' : search
+          ? revision === 'needs_address' ? '우리 집 주소 찾기' : revision.startsWith('unit:') ? '동·호수 입력' : '우리 집 준공도면'
+          : '평면도를 올려 주세요'}
         titleId={titleId}
       />
 
@@ -291,15 +306,11 @@ export function FloorplanRequestCard({
                 분석 다시 요청하기
               </Button>
             </Stack>
-          ) : (
-            <Text size="sm" c="var(--jippin-brand-copy)" style={{ lineHeight: 1.55 }}>
-                벽 구조를 분석할게요.
-            </Text>
-          )}
+          ) : null}
           {/* 재제출 — 첨부 완료로 잠긴 카드에서도 폼을 되열어 다른 도면을 올릴 수 있다.
               기존 도면은 삭제되지 않고 새 도면이 대체한다(분석도 새 도면 기준으로 재실행).
               3차 액션이라 subtle, 단 모바일 터치 타깃 ≥44px(AGENTS.md)는 minHeight 로 보장. */}
-          {interactive ? (
+          {interactive && !session?.work_attached && (!revision || missingRevision === revision || session?.work_attached === false) ? (
             <Button
               variant="subtle"
               color="jippin"
@@ -330,6 +341,7 @@ export function FloorplanRequestCard({
               disabled={disabled || !!file}
               selecting={selecting}
               onConfirm={handleConfirm}
+              onMissing={setMissingRevision}
             />
           ) : (
             <Stack gap="sm">
@@ -338,7 +350,7 @@ export function FloorplanRequestCard({
             </Stack>
           )}
 
-          {interactive ? (
+          {interactive && allowUpload ? (
             <Stack gap="xs" className="chat-plan__upload">
               {search && (
                 <>
@@ -432,11 +444,11 @@ export function FloorplanRequestCard({
                 </Button>
               )}
             </Stack>
-          ) : (
+          ) : !interactive ? (
             <Text className="a2ui-meta">
               대화 화면에서 도면 이미지를 첨부할 수 있어요.
             </Text>
-          )}
+          ) : null}
         </div>
       )}
     </CardShell>

@@ -86,7 +86,7 @@ describe('사전검토 대화', () => {
     expect(mocks.createSession).toHaveBeenCalledOnce();
     expect(mocks.track.mock.calls).toEqual([['address']]);
     expect(mocks.send).toHaveBeenCalledWith(
-      '이 주소로 평면도를 찾아 주세요. 서울특별시 강서구 가상로 12 (가상아파트)', undefined,
+      '우리 집 주소예요. 서울특별시 강서구 가상로 12 (가상아파트)', undefined,
       { road_address: '서울특별시 강서구 가상로 12', apartment_name: '가상아파트' }
     );
     expect(window.location.pathname).toBe('/sessions/s1');
@@ -184,6 +184,34 @@ describe('사전검토 대화', () => {
     render(<SessionChat sessionId="s" />);
     expect((await screen.findByText('사전검토')).getAttribute('aria-current')).toBe('step');
     expect(screen.queryByText('리포트 보기')).toBeNull();
+  });
+
+  it('이전 도면 세션은 검토 결과나 업로드 대신 동·호수 입력부터 재개한다', async () => {
+    mocks.getSession.mockResolvedValue({
+      address_id: 'a1', address: { apartment_name: '가상아파트', road_address: '테스트로 1' },
+      work_enabled: true, work_can_search: false, work_detail_revision: 'place',
+      floorplan_needs_refresh: true, selected_floorplan_asset_id: null, has_report: false
+    });
+    const { container } = render(<SessionChat sessionId="s" />);
+    expect(await screen.findByLabelText('동')).toBeTruthy();
+    expect(screen.getByLabelText('호수')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: '리포트 보기' })).toBeNull();
+    expect(container.querySelector('input[type=file]')).toBeNull();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it('단지만 입력했을 때 주소 단계에 머무르고 스크롤해도 리포트 링크를 유지한다', async () => {
+    mocks.getSession.mockResolvedValueOnce({ address_id: 'a1', work_can_search: false, has_report: false });
+    const view = render(<SessionChat key="s" sessionId="s" />);
+    expect((await screen.findByText('주소 확인')).getAttribute('aria-current')).toBe('step');
+    mocks.getSession.mockResolvedValueOnce({ address_id: 'a2', has_report: true });
+    view.rerender(<SessionChat key="other" sessionId="other" />);
+    const link = await screen.findByRole('link', { name: '리포트 보기' });
+    const scroller = screen.getByRole('region', { name: '사전검토 대화' });
+    expect(scroller.contains(link)).toBe(false);
+    fireEvent.scroll(scroller, { target: {scrollTop:0} });
+    expect(link.getAttribute('href')).toBe('/sessions/other/report');
+    expect(link.hasAttribute('data-redundant')).toBe(false);
   });
 
   it('마지막 질문은 검토 후 전송하고 새 초안을 덮어쓰지 않는다', () => {

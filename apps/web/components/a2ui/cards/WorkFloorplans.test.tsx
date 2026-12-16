@@ -29,8 +29,7 @@ const found = {
     candidates: [
       candidate,
       { ...candidate, token: 'duplicate' },
-      { ...candidate, preview_base64: '/9j/BB==' },
-      { kind: 'before', preview_base64: '/9j/CC==', token: 'other' }
+      { ...candidate, preview_base64: '/9j/BB==', token: 'another' }
     ]
   }
 };
@@ -56,38 +55,63 @@ afterEach(() => {
 });
 
 async function openPlan() {
-  fireEvent.click(await screen.findByRole('button', { name: '평면도 1 · 준공 당시 비교하기' }));
-  const img = await screen.findByRole('img', { name: /준공 당시 미리보기/ });
+  fireEvent.click(await screen.findByRole('button', { name: '준공도면 1 비교하기' }));
+  const img = await screen.findByRole('img', { name: /준공도면 1 미리보기/ });
   const confirm = screen.getByRole('button', { name: '같은 구조예요. 분석하기' }) as HTMLButtonElement;
   return { img, confirm };
 }
 
 describe('평면도 선택', () => {
-  it('주소가 없는 첫 요청도 주소 찾기와 상담을 제공하고 빈 주소로 조회하지 않는다', async () => {
+  it('주소가 없으면 주소만 받고 도면 검색과 업로드를 보류한다', () => {
     render(card({ revision: 'needs_address' }));
-    expect(screen.getByText(/지역과 아파트 이름.*동·호수는 필요 없어요/)).toBeTruthy();
+    expect(screen.getByLabelText('지역과 아파트 이름')).toBeTruthy();
     expect(screen.getByRole('button', {name: '주소 찾기'})).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', {name: '도면 없이 상담하는 방법 보기'}));
-    expect(sendMessage).toHaveBeenCalledWith(expect.stringContaining('도면 없이 상담'));
+    expect(screen.queryByTestId('floorplan-dropzone')).toBeNull();
     expect(post).not.toHaveBeenCalled();
   });
 
-  it('자동 참고도는 실물 일치 확인 전에는 분석하지 않는다', async () => {
-    post.mockResolvedValueOnce({data: {status:'found', candidates:[{...candidate,kind:'layout'}]}});
+  it('동과 호수를 확인하기 전에는 도면 요청을 보내지 않는다', () => {
+    render(card({ revision: 'unit:place' }));
+    fireEvent.change(screen.getByLabelText('동'), {target:{value:'제101동'}});
+    fireEvent.change(screen.getByLabelText('호수'), {target:{value:'03'}});
+    fireEvent.click(screen.getByText('준공도면 찾기'));
+    expect(screen.getByRole('alert').textContent).toContain('층을 포함');
+    expect(sendMessage).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('호수'), {target:{value:'1203호'}});
+    fireEvent.click(screen.getByText('준공도면 찾기'));
+    expect(sendMessage).toHaveBeenCalledWith(
+      '101동 1203호예요. 건축물대장도 확인해 주세요.', expect.any(Function),
+      {address_revision:'place', building_dong:'101', unit_ho:'1203'});
+    expect(post).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('floorplan-dropzone')).toBeNull();
+  });
+
+  it('라인만 알 때 전체 호수를 만들지 않고 대장 확인도 요청하지 않는다', () => {
+    render(card({ revision: 'unit:place' }));
+    fireEvent.click(screen.getByText('라인만 알아요'));
+    fireEvent.change(screen.getByLabelText('동'), {target:{value:'A동'}});
+    fireEvent.change(screen.getByLabelText('라인'), {target:{value:'3'}});
+    fireEvent.click(screen.getByText('준공도면 찾기'));
+    expect(sendMessage).toHaveBeenCalledWith('A동 03라인의 준공도면을 찾아 주세요.', expect.any(Function),
+      { address_revision:'place', building_dong:'A', unit_line:'03' });
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each(['layout', 'before', 'unknown'])('준공도면 이외의 응답 %s는 표시하거나 선택하지 않는다', async (kind) => {
+    post.mockResolvedValueOnce({data: {status:'found', candidates:[{...candidate,kind}]}});
     render(card());
-    fireEvent.click(await screen.findByRole('button',{name:/AI 참고도 비교하기/}));
-    expect(await screen.findByText(/다시 그린 참고도/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button',{name:'돌아가기'}));
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(await screen.findByText(/준공도면 조회가 원활하지 않아요/)).toBeTruthy();
+    expect(screen.queryByRole('button', {name:/비교하기/})).toBeNull();
+    expect(screen.queryByTestId('floorplan-dropzone')).toBeNull();
     expect(post).toHaveBeenCalledTimes(1);
     expect(sendMessage).not.toHaveBeenCalled();
   });
   it('중복을 한 번만 보여 주고, 크게 확인한 뒤 선택해야 분석한다', async () => {
     post.mockResolvedValueOnce(found).mockResolvedValueOnce({ data: { id: 'asset' } });
     render(card());
-    expect(await screen.findByText(/평면도 2개를 찾았어요/)).toBeTruthy();
+    expect(await screen.findByText(/준공도면 2장을 찾았어요/)).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /비교하기/ })).toHaveLength(2);
-    expect(screen.getByTestId('floorplan-dropzone')).toBeTruthy();
+    expect(screen.queryByTestId('floorplan-dropzone')).toBeNull();
     expect(post).toHaveBeenCalledWith('/sessions/session/work-floorplans/search',
       { address_revision: 'revision' }, { signal: expect.any(AbortSignal) });
     const { img, confirm } = await openPlan();
@@ -102,15 +126,17 @@ describe('평면도 선택', () => {
     );
     expect(refreshSession).toHaveBeenCalledTimes(1);
     expect(sendMessage).toHaveBeenCalledWith('도면을 첨부했어요. 분석해 주세요.', expect.any(Function));
-    expect(screen.getByText('평면도를 받았어요')).toBeTruthy();
+    expect(screen.getByText('도면 첨부 완료')).toBeTruthy();
+    expect(screen.queryByText('다른 도면으로 다시 올리기')).toBeNull();
   });
 
   it('후보가 있더라도 첨부하지 않고 다른 주소를 찾을 수 있다', async () => {
     post.mockResolvedValueOnce(found);
     render(card());
-    fireEvent.click(await screen.findByRole('button', { name: '다른 주소로 찾기' }));
+    fireEvent.click(await screen.findByRole('button', { name: '동·호수 수정' }));
+    fireEvent.click(screen.getByRole('button', { name: '주소 변경' }));
     expect(screen.getByLabelText('지역과 아파트 이름')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '주소 찾기 닫기' }));
+    fireEvent.click(screen.getByRole('button', { name: '취소' }));
     expect(screen.queryByLabelText('지역과 아파트 이름')).toBeNull();
     expect(sendMessage).not.toHaveBeenCalled();
     expect(post).toHaveBeenCalledTimes(1);
@@ -138,12 +164,12 @@ describe('평면도 선택', () => {
     expect(post).toHaveBeenCalledTimes(2);
   });
 
-  it('검색에 실패해도 직접 올리기는 유지하고 기술 오류를 노출하지 않는다', async () => {
+  it('조회 오류를 미보유로 간주하지 않고 기술 오류는 숨긴다', async () => {
     post.mockRejectedValueOnce(new Error('internal'));
     render(card());
-    expect(await screen.findByText(/평면도를 불러오지 못했어요/)).toBeTruthy();
+    expect(await screen.findByText(/준공도면 조회가 원활하지 않아요/)).toBeTruthy();
     expect(screen.queryByText(/internal/)).toBeNull();
-    expect(screen.getByTestId('floorplan-dropzone')).toBeTruthy();
+    expect(screen.queryByTestId('floorplan-dropzone')).toBeNull();
   });
 
   it('만료된 선택 토큰은 재전송하지 않고 다시 검색할 수 있다', async () => {
@@ -155,18 +181,17 @@ describe('평면도 선택', () => {
     fireEvent.load(img);
     fireEvent.click(confirm);
     fireEvent.click(await screen.findByRole('button', { name: '다시 찾기' }));
-    expect(await screen.findByText(/아직 준비된 평면도가 없어요/)).toBeTruthy();
-    expect(screen.getByTestId('floorplan-dropzone')).toBeTruthy();
+    expect(await screen.findByText(/도면 확인이 더 필요해요/)).toBeTruthy();
+    expect(screen.queryByTestId('floorplan-dropzone')).toBeNull();
     expect(sendMessage).not.toHaveBeenCalled();
     expect(post).toHaveBeenCalledTimes(3);
   });
 
-  it('이전 주소의 서명이 만료되면 주소 찾기와 직접 첨부를 함께 안내한다', async () => {
+  it('이전 주소의 서명이 만료되면 주소부터 다시 받는다', async () => {
     post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 409 } });
     render(card());
-    expect(await screen.findByText(/주소를 다시 선택해 주세요/)).toBeTruthy();
-    expect(screen.getByLabelText('지역과 아파트 이름')).toBeTruthy();
-    expect(screen.getByTestId('floorplan-dropzone')).toBeTruthy();
+    expect(await screen.findByLabelText('지역과 아파트 이름')).toBeTruthy();
+    expect(screen.queryByTestId('floorplan-dropzone')).toBeNull();
     expect(post).toHaveBeenCalledTimes(1);
   });
 
@@ -206,7 +231,7 @@ describe('평면도 선택', () => {
     expect(sendMessage).not.toHaveBeenCalled();
     fireEvent.click(option);
     expect(sendMessage).toHaveBeenCalledWith(
-      '이 주소로 평면도를 찾아 주세요. 서울 강서구 가상로 12 (가상아파트)', undefined,
+      '우리 집 주소예요. 서울 강서구 가상로 12 (가상아파트)', undefined,
       { road_address: '서울 강서구 가상로 12', apartment_name: '가상아파트' }
     );
     expect(post).toHaveBeenCalledTimes(1);
@@ -229,7 +254,11 @@ describe('평면도 선택', () => {
     const signal = post.mock.calls[0]![2].signal;
     view.rerender(card({ revision: 'changed' }));
     expect(signal.aborted).toBe(true);
-    expect(await screen.findByText(/일치하는 평면도가 없어요/)).toBeTruthy();
+    expect(await screen.findByText(/맞는 준공도면이 없어요/)).toBeTruthy();
     expect(screen.getByTestId('floorplan-dropzone')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '도면 없이 상담하는 방법 보기' }));
+    expect(sendMessage).toHaveBeenCalledWith(expect.stringContaining('도면 없이 상담'));
+    fireEvent.click(screen.getByRole('button', { name: '동·호수 수정' }));
+    expect(screen.queryByTestId('floorplan-dropzone')).toBeNull();
   });
 });
