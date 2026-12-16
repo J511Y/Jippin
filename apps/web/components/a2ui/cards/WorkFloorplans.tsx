@@ -1,8 +1,10 @@
 'use client';
 
-import { Alert, Button, Group, Loader, Modal, Stack, Text } from '@mantine/core';
+import { Alert, Button, Group, Loader, Modal, Stack, Text, TextInput, UnstyledButton } from '@mantine/core';
 import { IconAlertCircle, IconZoomIn, IconZoomOut } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
+import { useChatActions } from '@/components/agent/chat-actions';
+import { searchAddress, type AddressItem } from '@/lib/leads/api';
 
 import {
   isStaleFloorplan,
@@ -14,7 +16,7 @@ type SearchStatus = WorkSearchResult['status'] | 'stale' | 'expired' | 'failed';
 const guidance = {
   no_match: '이 주소로 찾은 평면도가 없어요. 가지고 계신 평면도를 올려 주세요.',
   unverified: '지금은 이 주소의 평면도를 확인하기 어려워요. 직접 올려도 돼요.',
-  needs_address: '평면도를 찾으려면 채팅에 도로명주소나 지번주소를 알려 주세요.',
+  needs_address: '같은 이름의 단지가 있을 수 있어요. 주소를 찾아 선택하거나 채팅에 도로명주소를 알려 주세요.',
   unavailable: '지금은 평면도를 불러오기 어려워요. 잠시 후 다시 찾거나 직접 올려 주세요.',
   stale: '주소나 도면이 바뀌었어요. 최근 대화에서 다시 확인해 주세요.',
   expired: '이 도면을 지금 사용할 수 없어요. 다시 찾거나 직접 올려 주세요.',
@@ -28,6 +30,69 @@ type Props = {
   selecting: boolean;
   onConfirm: (token: string) => Promise<void>;
 };
+
+function AddressLookup({ disabled }: { disabled: boolean }) {
+  const actions = useChatActions();
+  const [keyword, setKeyword] = useState('');
+  const [items, setItems] = useState<AddressItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [notice, setNotice] = useState('');
+  const locked = !actions || disabled || loading;
+  async function lookup() {
+    const query = keyword.trim();
+    if (locked || query.length < 2) return;
+    setLoading(true);
+    setItems([]);
+    setNotice('');
+    try {
+      const result = await searchAddress(query);
+      const valid = result.items.filter((item) => item.road_addr_part1?.trim());
+      setItems(valid.slice(0, 5));
+      if (!valid.length) setNotice('검색 결과가 없어요. 지역과 아파트 이름을 함께 적어 주세요.');
+      else if (result.total_count > 5) setNotice('처음 5곳을 보여 드려요. 동네 이름을 더하면 결과를 좁힐 수 있어요.');
+    } catch {
+      setNotice('지금은 주소 검색이 어려워요. 채팅에 주소를 직접 적어 주세요.');
+    } finally {
+      setLoading(false);
+    }
+  }
+  return (
+    <Stack gap="xs">
+      <form onSubmit={(event) => { event.preventDefault(); void lookup(); }}>
+        <Group wrap="nowrap" align="flex-end" gap="xs">
+          <TextInput
+            label="지역과 아파트 이름"
+            placeholder="예) 송파구 파크리오"
+            autoComplete="off"
+            value={keyword}
+            size="md"
+            style={{ flex: 1, minWidth: 0 }}
+            styles={{ input: { minHeight: 44 } }}
+            disabled={locked}
+            onChange={(event) => {
+              setKeyword(event.currentTarget.value);
+              setItems([]);
+              setNotice('');
+            }}
+          />
+          <Button type="submit" variant="light" mih={44} loading={loading}
+            disabled={locked || keyword.trim().length < 2}>주소 찾기</Button>
+        </Group>
+      </form>
+      {notice && <Text size="sm" role="status">{notice}</Text>}
+      {items.map((item, i) => (
+        <UnstyledButton key={i} type="button" className="a2ui-option" mih={44}
+          disabled={locked}
+          onClick={() => {
+            const label = item.bd_nm ? ` (${item.bd_nm})` : '';
+            void actions?.sendMessage(`이 주소로 평면도를 찾아 주세요. ${item.road_addr_part1}${label}`);
+          }}>
+          <span>{item.road_addr_part1}{item.bd_nm ? ` (${item.bd_nm})` : ''}</span>
+        </UnstyledButton>
+      ))}
+    </Stack>
+  );
+}
 
 /** 서버가 제공한 미리보기끼리 비교한다. 실제 도면은 사용자가 구조를 확인한 뒤에만 연결한다. */
 export function WorkFloorplans({ sessionId, revision, disabled, selecting, onConfirm }: Props) {
@@ -74,6 +139,7 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
     const retry = status === 'unavailable' || status === 'expired';
     const error = status === 'failed' || status === 'unavailable';
     return (
+      <Stack gap="xs">
       <Alert
         role={error ? 'alert' : 'status'}
         color={error ? 'danger' : 'info'}
@@ -98,6 +164,8 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
           </Button>
         )}
       </Alert>
+      {status === 'needs_address' && <AddressLookup disabled={disabled} />}
+      </Stack>
     );
   }
 

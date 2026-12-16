@@ -380,6 +380,9 @@ class FakeMainFlowDb:
             ),
             None,
         )
+        location_changed = existing is not None and main_flow._work_location_changed(
+            existing, address_values
+        )
         # migration 0016 trg_session_addresses_invalidate_verdict 미러: INSERT(새 주소)는
         # 항상, UPDATE 는 식별 주소 필드가 실제로 바뀔 때만 verdict 를 무효화한다. 같은
         # 주소 재확인(no-op upsert)은 리포트를 떨어뜨리지 않는다(#address-noop-update).
@@ -421,6 +424,22 @@ class FakeMainFlowDb:
 
         session = self.sessions[session_id]
         session["address_id"] = row["id"]
+        asset = self.floorplan_assets.get(session.get("selected_floorplan_asset_id"))
+        if (
+            location_changed
+            and asset
+            and asset["object_key"].startswith(
+                f"{address_values['user_id']}/{session_id}/work/"
+            )
+        ):
+            session["selected_floorplan_asset_id"] = None
+            session["judgment_schema"] = {
+                k: v
+                for k, v in (session["judgment_schema"] or {}).items()
+                if k not in main_flow._FLOORPLAN_ANALYSIS_KEYS
+            }
+            if session["status"] not in {"handoff", "expired", "deleted"}:
+                session["status"] = "address_ready"
         # status(draft→address_ready) 전이는 public upsert_session_address 가
         # advance_session_status 로 처리한다(real seam 미러) — 여기선 포인터만.
         if address_changed:

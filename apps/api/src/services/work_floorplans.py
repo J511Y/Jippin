@@ -199,10 +199,7 @@ async def search(
         return SearchResult(status="needs_address")
     if not hmac.compare_digest(address_revision(address), revision):
         raise main_flow.stale_work_floorplan()
-    if not (
-        address.get("road_address")
-        or (address.get("jibun_address") and address.get("apartment_name"))
-    ):
+    if not (address.get("road_address") or address.get("jibun_address")):
         return SearchResult(status="needs_address")
     try:
         matches = _Matches.model_validate_json(await _call(settings, user, address))

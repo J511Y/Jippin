@@ -3,9 +3,10 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@/test-utils';
 import { ChatActionsProvider, CurrentAssistantTurn } from '@/components/agent/chat-actions';
 import { FloorplanRequestCard } from './FloorplanRequestCard';
 
-const { post, sendMessage, refreshSession } = vi.hoisted(() => ({
-  post: vi.fn(), sendMessage: vi.fn(), refreshSession: vi.fn()
+const { post, sendMessage, refreshSession, searchAddress } = vi.hoisted(() => ({
+  post: vi.fn(), sendMessage: vi.fn(), refreshSession: vi.fn(), searchAddress: vi.fn()
 }));
+vi.mock('@/lib/leads/api', () => ({ searchAddress }));
 vi.mock('@/lib/api-client', () => ({ apiClient: { post } }));
 vi.mock('@/lib/analytics/sessions-funnel', () => ({ trackPrecheckFloorplanAttach: vi.fn() }));
 vi.mock('@/lib/sessions/api', () => ({ getSession: vi.fn(), createFloorplanAsset: vi.fn() }));
@@ -117,6 +118,21 @@ describe('평면도 선택', () => {
     expect(screen.getByTestId('floorplan-dropzone')).toBeTruthy();
     expect(sendMessage).not.toHaveBeenCalled();
     expect(post).toHaveBeenCalledTimes(3);
+  });
+
+  it('주소가 부족하면 선택한 도로명주소만 대화로 보낸다', async () => {
+    post.mockResolvedValueOnce({ data: { status: 'needs_address', candidates: [] } });
+    searchAddress.mockResolvedValueOnce({ total_count: 1, items: [
+      { road_addr_part1: '서울 강서구 가상로 12', bd_nm: '가상아파트' }
+    ] });
+    render(card());
+    fireEvent.change(await screen.findByLabelText('지역과 아파트 이름'), { target: { value: '강서구 가상' } });
+    fireEvent.click(screen.getByRole('button', { name: '주소 찾기' }));
+    const option = await screen.findByRole('button', { name: /가상로 12/ });
+    expect(sendMessage).not.toHaveBeenCalled();
+    fireEvent.click(option);
+    expect(sendMessage).toHaveBeenCalledWith('이 주소로 평면도를 찾아 주세요. 서울 강서구 가상로 12 (가상아파트)');
+    expect(post).toHaveBeenCalledTimes(1);
   });
 
   it('과거 카드, 재업로드, 미리보기, 서명 없는 카드는 검색하지 않는다', async () => {

@@ -14,6 +14,7 @@ board P2-3: 사용자가 catalog 후보를 임의로 persist 하지 못하게 �
 
 from __future__ import annotations
 
+import time
 import uuid
 
 from fastapi import APIRouter, Depends, Path, Response
@@ -46,7 +47,17 @@ async def search_work_floorplans(
     requester: RequestUser = Depends(require_supabase_request_user),
 ) -> work_floorplans.SearchResult:
     response.headers["Cache-Control"] = "private, no-store"
-    return await work_floorplans.search(session_id, requester, payload.address_revision)
+    start = time.perf_counter()
+    result = await work_floorplans.search(
+        session_id, requester, payload.address_revision
+    )
+    logger.info(
+        "work_floorplan_search",
+        outcome=result.status,
+        candidates=len(result.candidates),
+        duration_ms=round(1000 * (time.perf_counter() - start)),
+    )
+    return result
 
 
 @router.post("/{session_id}/work-floorplans/select", status_code=201)
@@ -57,7 +68,12 @@ async def select_work_floorplan(
     requester: RequestUser = Depends(require_supabase_request_user),
 ) -> FloorplanAssetResponse:
     response.headers["Cache-Control"] = "private, no-store"
+    start = time.perf_counter()
     asset = await work_floorplans.select(session_id, requester, payload.token)
+    logger.info(
+        "work_floorplan_selected",
+        duration_ms=round(1000 * (time.perf_counter() - start)),
+    )
     return FloorplanAssetResponse.model_validate(asset)
 
 

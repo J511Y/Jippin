@@ -1,5 +1,7 @@
 # `apps/api` — Jippin FastAPI Backend
 
+워크 도면 검색 설정, 검수 및 운영 전 확인 절차는 [워크 연동 안내](../../docs/runbooks/work-floorplans.md)를 참고한다.
+
 FastAPI 0.115 / Python 3.13 / `uv` 패키지 매니저.
 외부 managed Postgres (psycopg3 async) — **Supabase Postgres + Supabase Auth** — 위에서 집핀의 전 도메인 API 를 제공한다:
 

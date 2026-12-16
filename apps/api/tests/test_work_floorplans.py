@@ -129,6 +129,25 @@ def test_stale_address_and_foreign_session(ctx):
     assert not storage.upload_object.called
 
 
+async def test_correcting_unit_detaches_previous_work_plan(ctx):
+    _, _, _, db, addr, _ = ctx
+    assert select(ctx, token(ctx)).status_code == 201
+    sid = addr["session_id"]
+    session = db.sessions[sid]
+    session["judgment_schema"] = {"selected_walls": ["wall"], "wall_objects": [{}]}
+    for unit in ("402호", "405호"):
+        await main_flow.upsert_session_address(
+            session_id=sid,
+            owner_user_id=addr["user_id"],
+            owner_is_anonymous=True,
+            payload={"unit_ho": unit},
+        )
+        assert bool(session["selected_floorplan_asset_id"]) == (unit == "402호")
+    assert session["status"] == "address_ready"
+    assert session["judgment_schema"] == {}
+    assert len(db.floorplan_assets) == 1
+
+
 def test_no_approval_or_outage(ctx, monkeypatch):
     for status in ("unverified", "no_match", "needs_address", "unavailable"):
         monkeypatch.setattr(

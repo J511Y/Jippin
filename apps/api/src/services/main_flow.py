@@ -478,6 +478,21 @@ async def _db_select_session_address(
     return dict(row._mapping) if row is not None else None
 
 
+def _work_location_changed(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    # A newly supplied apartment name/unit can complete the address. An edit
+    # to a previously confirmed value requires a new layout confirmation.
+    return any(
+        old.get(k) and old[k] != new.get(k)
+        for k in (
+            "road_address",
+            "jibun_address",
+            "apartment_name",
+            "building_dong",
+            "unit_ho",
+        )
+    )
+
+
 async def _db_upsert_session_address(
     address_values: dict[str, Any], *, session_id: uuid.UUID
 ) -> dict[str, Any]:
@@ -497,6 +512,18 @@ async def _db_upsert_session_address(
         if key not in ("session_id", "user_id")
     }
     async with get_engine().begin() as conn:
+        # Keep the lock order identical to Work selection (address, session).
+        prior = (
+            (
+                await conn.execute(
+                    sa.select(_SESSION_ADDRESSES)
+                    .where(_SESSION_ADDRESSES.c.session_id == session_id)
+                    .with_for_update()
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
         row = (
             await conn.execute(
                 insert_stmt.on_conflict_do_update(
@@ -505,9 +532,47 @@ async def _db_upsert_session_address(
                 ).returning(*_SESSION_ADDRESSES.c)
             )
         ).one()
-        # address_id 포인터만 갱신한다. status(draft→address_ready) 전이는 공개 함수
-        # upsert_session_address 가 advance_session_status 로 일원화해(이력 기록 포함)
-        # 처리한다 — 모든 상태 전이를 한 경로로 모아 session_status_events 에 남긴다.
+        # A different home must not inherit the old approved drawing or its
+        # wall selections. Keep the historical asset, as for direct replacement.
+        changes: dict[str, Any] = {}
+        if prior is not None and _work_location_changed(dict(prior), address_values):
+            selected = (
+                await conn.execute(
+                    sa.select(_SESSIONS.c.judgment_schema, _SESSIONS.c.status)
+                    .join(
+                        _FLOORPLAN_ASSETS,
+                        _FLOORPLAN_ASSETS.c.id
+                        == _SESSIONS.c.selected_floorplan_asset_id,
+                    )
+                    .where(
+                        _SESSIONS.c.id == session_id,
+                        _FLOORPLAN_ASSETS.c.object_key.startswith(
+                            f"{address_values['user_id']}/{session_id}/work/"
+                        ),
+                    )
+                    .with_for_update(of=_SESSIONS)
+                )
+            ).one_or_none()
+            if selected is not None:
+                changes["selected_floorplan_asset_id"] = None
+                changes["judgment_schema"] = {
+                    k: v
+                    for k, v in (selected.judgment_schema or {}).items()
+                    if k not in _FLOORPLAN_ANALYSIS_KEYS
+                }
+                if (
+                    selected.status not in _TERMINAL_STATUSES
+                    and selected.status != "handoff"
+                ):
+                    changes["status"] = "address_ready"
+                    await conn.execute(
+                        sa.insert(_SESSION_STATUS_EVENTS).values(
+                            session_id=session_id,
+                            from_status=selected.status,
+                            to_status="address_ready",
+                            reason="work_address_changed",
+                        )
+                    )
         await conn.execute(
             sa.update(_SESSIONS)
             .where(_SESSIONS.c.id == session_id)
@@ -515,6 +580,7 @@ async def _db_upsert_session_address(
                 address_id=row._mapping["id"],
                 last_activity_at=sa.func.now(),
                 updated_at=sa.func.now(),
+                **changes,
             )
         )
     return dict(row._mapping)
@@ -1817,7 +1883,10 @@ async def create_floorplan_asset(
     )
     # 도면 asset 이 세션에 연결됐으니 status 를 floorplan_selected 로 전진.
     await advance_session_status(
-        session_id=session_id, target="floorplan_selected", reason="floorplan_selected"
+        session_id=session_id,
+        target="floorplan_selected",
+        reason="floorplan_selected",
+        only_if_selected_asset=asset["id"],
     )
     return asset
 
