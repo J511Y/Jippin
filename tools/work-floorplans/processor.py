@@ -42,6 +42,8 @@ def version(row):
 
 _HOLD_GROUPS = {
     "insufficient evidence": "confidence",
+    "pixel budget": "bounds",
+    "unsupported sheet": "quality",
     "invalid structure": "quality",
     "unusual bounds": "bounds",
     "incomplete segmentation": "quality",
@@ -111,6 +113,22 @@ def prepare_drawing(row, folder, handler):
     }
 
 
+def requested_files(folder):
+    """Local wake-up hints. The live SQL result remains the only allowlist."""
+    path = folder / "priority"
+    if not path.is_dir():
+        return set()
+    names = set()
+    for item in path.iterdir():
+        try:
+            name = str(UUID(item.name))
+        except ValueError:
+            continue
+        if name == item.name and item.is_file() and not item.is_symlink():
+            names.add(name)
+    return names
+
+
 def cycle(
     rows,
     folder,
@@ -127,11 +145,9 @@ def cycle(
     errors = folder / "deferred.json"
     active = {str(UUID(str(r["file_id"]))): r for r in rows}
     priority_dir = folder / "priority"
-    priority_keys = (
-        {item.name for item in priority_dir.iterdir()}
-        if priority_dir.is_dir()
-        else set()
-    )
+    priority_keys = requested_files(folder)
+    for key in priority_keys - active.keys():
+        (priority_dir / key).unlink(missing_ok=True)
     ready = {
         k: v
         for k, v in read(index).items()
@@ -154,18 +170,30 @@ def cycle(
             or failure.get("reason") == "DrawingHeld"
             or failure.get("until", 0) > now()
         ):
+            if key in priority_keys:
+                (priority_dir / key).unlink(missing_ok=True)
             continue
-        priority = key in priority_keys
+        priority = key in priority_keys or failure.get("requested", False)
         fresh = str(row["case_id"]) in new_cases
         if not (priority or fresh or bulk):
             continue
         jobs.append((0 if priority else 1 if fresh else 2, key))
     # Offer more addresses a first candidate before filling in variations.
     served = {v["case"] for v in ready.values()}
-    jobs.sort(key=lambda t: (t[0], str(active[t[1]]["case_id"]) in served))
+    jobs.sort(key=lambda t: t[0])
+    first, variants = [], []
+    for rank, key in jobs:
+        case = str(active[key]["case_id"])
+        (variants if case in served else first).append((rank, key))
+        served.add(case)
+    jobs = sorted(first + variants, key=lambda t: t[0])
     # Publish removals before slow inference; never expose a partial manifest.
     atomic(index, ready)
-    for i, (_, key) in enumerate(jobs[:limit]):
+    for i, (rank, key) in enumerate(jobs[:limit]):
+        # A live request arriving during a large sheet takes the next slot.
+        # Refresh eligibility first, including files exported during this batch.
+        if i and rank and requested_files(folder) - priority_keys:
+            break
         if on_start is not None:
             # Large sheets can take minutes. Publish counts without file IDs or
             # source paths before entering the model, including the first sheet.
@@ -182,23 +210,28 @@ def cycle(
         row = active[key]
         try:
             ready[key] = prepare_drawing(row, folder, handler)
-            atomic(index, ready)
-            delayed.pop(key, None)
-            (folder / "priority" / key).unlink(missing_ok=True)
-            counts["processed"] += 1
         except Exception as exc:
             delayed[key] = {
                 "until": now() + (86400 if isinstance(exc, ValueError) else 1800),
                 "version": version(row),
                 "reason": type(exc).__name__,
                 "group": exc.group if isinstance(exc, DrawingHeld) else "retry",
+                "requested": rank == 0,
             }
             counts["held"] += 1
+        else:
+            # Never classify a failed manifest write as a bad source.
+            atomic(index, ready)
+            delayed.pop(key, None)
+            counts["processed"] += 1
+        if key in priority_keys or key in delayed:
+            atomic(errors, delayed)
+        (priority_dir / key).unlink(missing_ok=True)
     atomic(errors, delayed)
     return {
         **counts,
         "processing": 0,
-        "queued": max(0, len(jobs) - limit),
+        "queued": len(jobs) - counts["processed"] - counts["held"],
         "available": len(ready),
         "unique": len({v["sha"] for v in ready.values()}),
         **deferred_stats(delayed),

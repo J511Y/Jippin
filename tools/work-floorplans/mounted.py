@@ -29,7 +29,7 @@ def exact(fd, segment, flags):
 def read(parts):
     if not parts or any(s in ("",".","..") or "/" in s or chr(92) in s for s in parts):
         raise ValueError()
-    if nfc(parts[-1]).lower() not in ("준공도면.jpg","변경전-모형.jpg"):
+    if nfc(parts[-1]).lower() not in ("준공도면.jpg","준공도면.jpeg","준공도면.png"):
         raise ValueError()
     fd=os.open("/plans",os.O_DIRECTORY)
     try:

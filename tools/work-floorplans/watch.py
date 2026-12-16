@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from host_db import rows
-from processor import atomic, cycle, offline_model, read
+from processor import atomic, cycle, offline_model, read, requested_files
 
 COMPLETED = Path(__file__).with_name("completed.sql").read_text("utf8")
 BASELINE = (
@@ -100,12 +100,14 @@ def run_cycle(folder, handler, pool, *, state=None):
     def started(stats):
         publish({**stats, "started_at": int(time.time())})
 
+    bulk = (state / "backlog").is_file()
     future = pool.submit(
         cycle,
         rows(COMPLETED),
         folder,
         handler,
-        bulk=(state / "backlog").is_file(),
+        bulk=bulk,
+        limit=6 if bulk else 1,
         new_cases=new_cases,
         on_start=started,
     )
@@ -122,6 +124,14 @@ def run_cycle(folder, handler, pool, *, state=None):
     stats = future.result()
     publish(stats)
     return stats
+
+
+def wait_for_request(folder, *, seconds=120):
+    # Local hint checks do not open a DB connection or touch the file share.
+    for _ in range(seconds):
+        if requested_files(folder):
+            return
+        time.sleep(1)
 
 
 def main():
@@ -167,7 +177,10 @@ def main():
                 if args.once:
                     print(json.dumps(stats))
                     return
-                time.sleep(5 if stats["queued"] else 120)
+                if stats["queued"]:
+                    time.sleep(1)
+                else:
+                    wait_for_request(folder)
             except Exception as exc:
                 if args.once:
                     raise

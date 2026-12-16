@@ -15,7 +15,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 from plan_bounds import crop_box
-from work import digest, image, jpeg
+from work import digest, image, jpeg, source_image
 
 
 def read_words(frame, windows_exe=None):
@@ -106,7 +106,7 @@ def paint(img, boxes):
 
 
 def prepare(raw, reader, *, wall=None, margin=75, all_text=False):
-    img = image(raw)
+    img = source_image(raw)
     size = img.size
     crop = (0, 0, *size)
     if wall is not None:

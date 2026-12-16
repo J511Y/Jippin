@@ -155,6 +155,10 @@ def test_status_and_auth(env, monkeypatch):
     fid = row["file_id"]
     row["file_id"] = None
     assert status() == "not_indexed"
+    row.update(indexed=True, held_format=True)
+    assert status() == "unverified"
+    row.update(held_format=False)
+    assert status() == "no_match"
     row["file_id"] = fid
     row["road1"] = "서울 강서구 가상로 123"
     assert status() == "needs_address"
@@ -273,6 +277,37 @@ def test_review_output_and_limit(env, capsys):
     assert len(client.post(SEARCH, json=ADDRESS).json()["candidates"]) == 4
 
 
+@pytest.mark.parametrize("name", ["준공도면.png", "준공도면.JPEG", "준공도면.jPg"])
+def test_real_original_extensions(env, name):
+    import unicodedata
+
+    client, _, _ = env
+    row = add(env, name=unicodedata.normalize("NFD", name))
+    assert work.is_as_built(row)
+    assert client.post(SEARCH, json=ADDRESS).json()["status"] == "found"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "변경전-모형.jpg",
+        "준공도면.pdf",
+        "준공도면.png.exe",
+        "준공도면 .jpg",
+        "준공도면.jpg ",
+        "변경후-모형.png",
+        "준공도면_참고.png",
+    ],
+)
+def test_excluded_original_names(env, name):
+    client, _, _ = env
+    row = add(env, name=name, approve=False)
+    assert not work.is_as_built(row)
+    with pytest.raises(ValueError, match="case boundary"):
+        work.source(row)
+    assert client.post(SEARCH, json=ADDRESS).json()["candidates"] == []
+
+
 def test_aggregate_duplicate_audit(env):
     _, rows, root = env
     for addr, quality in [
@@ -304,3 +339,18 @@ def test_aggregate_duplicate_audit(env):
         "visual_duplicate_groups": 1,
         "visual_unclassified": 0,
     }
+
+
+def test_corrupt_approvals_cannot_escape_the_read_limit(env, monkeypatch):
+    client, _, _ = env
+    for _ in range(15):
+        add(env)
+    reads = []
+
+    def stale(row, approval):
+        reads.append(row["file_id"])
+        raise ValueError("stale derivative")
+
+    monkeypatch.setattr(bridge, "verified", stale)
+    assert client.post(SEARCH, json=ADDRESS).json()["status"] == "unverified"
+    assert len(reads) == 12
