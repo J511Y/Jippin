@@ -17,6 +17,7 @@ from work import (
     image,
     manifest,
     matches,
+    is_as_built,
     parameters,
     query,
     read_file,
@@ -41,7 +42,7 @@ def review(address: Address, args: argparse.Namespace) -> None:
     rows = query(params)
     for row in rows:
         file_id = row["file_id"]
-        if not file_id or not matches(row, params):
+        if not file_id or not matches(row, params) or not is_as_built(row):
             continue
         if args.command == "approve" and args.file_id != file_id:
             continue

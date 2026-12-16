@@ -110,7 +110,7 @@ def _estimate_view(
         if isinstance(tmin, int) and isinstance(tmax, int) and tmax > 0:
             base = f"{_won(tmin)}~{_won(tmax)}" if tmax > tmin else _won(tmin)
             suffix = (
-                " + 현장 견적 항목"
+                " (별도 견적 제외)"
                 if estimate_dict.get("consultation_required")
                 else ""
             )
@@ -128,6 +128,8 @@ def _estimate_view(
     return {
         "items": items,
         "total_text": total_text,
+        "partial": bool(estimate_dict.get("consultation_required")),
+        "vat_included": estimate_dict.get("vat_included") is True,
         "assumptions": assumptions,
         "disclaimer": estimate_dict.get("disclaimer"),
         "source_url": source_url,
@@ -321,7 +323,10 @@ async def generate_session_report_pdf(
     address = data["address"]
     rule_eval_result = session["rule_eval_result"]
     judgment_schema = session.get("judgment_schema") or {}
-    estimate_dict = estimate_svc.compute_estimate(rule_eval_result)
+    estimate_dict = estimate_svc.compute_estimate(
+        rule_eval_result,
+        heading_households=report_content.heading_households(judgment_schema, address),
+    )
 
     # 2) 도면 오버레이(있으면). 도면 부재/해석 실패는 degrade.
     image_bytes, content_type = await _load_floorplan_image(

@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
 from src.agent.tools import domain
 from src.errors import ZippinException
-from src.services import home_check, leads, main_flow
+from src.services import home_check, leads, main_flow, report_content, session_register
 
 
 async def test_search_address_wraps_results(monkeypatch) -> None:
@@ -40,6 +41,50 @@ async def test_search_address_degrades_on_service_error(monkeypatch) -> None:
     assert res["error_code"] == "JUSO_CONFM_KEY_MISSING"
 
 
+def _mock_unit(monkeypatch, *, job_id=None, dong="101", ho="1502", queried=None):
+    addr = {
+        "road_address": "서울시 강남구 테헤란로 1",
+        "building_dong": dong,
+        "unit_ho": ho,
+    }
+    js = {}
+    if job_id:
+        js["register_request"] = {
+            "status": "querying",
+            "home_check_id": str(job_id),
+            "address_fingerprint": report_content.address_fingerprint(queried or addr),
+            "started_at": datetime.now(UTC).isoformat(),
+        }
+
+    async def fake_js(_):
+        return dict(js)
+
+    async def fake_addr(_):
+        return addr
+
+    async def merge(**kw):
+        assert kw["expected_fields"]["register_request"] == js.get("register_request")
+        assert kw["expected_address_fingerprint"] == report_content.address_fingerprint(
+            addr
+        )
+        js.update(kw["patch"])
+        return dict(js)
+
+    async def pending(**_):
+        return {
+            "road_addr": addr["road_address"],
+            "addr_dong": dong,
+            "addr_ho": ho,
+            "status": "querying",
+        }
+
+    monkeypatch.setattr(main_flow, "get_session_judgment_schema", fake_js)
+    monkeypatch.setattr(main_flow, "get_session_address", fake_addr)
+    monkeypatch.setattr(main_flow, "merge_judgment_schema", merge)
+    monkeypatch.setattr(home_check, "get_home_check_row", pending)
+    return js
+
+
 async def test_check_building_register_starts_background_job(monkeypatch) -> None:
     # CODEF 는 느리고 취소-취약하므로 잡만 만들고 처리는 백그라운드로 돌린다.
     job_id = uuid.uuid4()
@@ -59,7 +104,9 @@ async def test_check_building_register_starts_background_job(monkeypatch) -> Non
     monkeypatch.setattr(home_check, "create_home_check", fake_create)
     monkeypatch.setattr(home_check, "run_home_check", fake_run)
 
+    _mock_unit(monkeypatch)
     res = await domain.check_building_register_impl(
+        session_id=uuid.uuid4(),
         owner_user_id=owner,
         owner_is_anonymous=False,
         road_addr="서울시 강남구 테헤란로 1",
@@ -94,7 +141,9 @@ async def test_check_building_register_reuses_active_job(monkeypatch) -> None:
     monkeypatch.setattr(home_check, "create_home_check", fake_create)
     monkeypatch.setattr(home_check, "run_home_check", fake_run)
 
+    _mock_unit(monkeypatch)
     res = await domain.check_building_register_impl(
+        session_id=uuid.uuid4(),
         owner_user_id=uuid.uuid4(),
         owner_is_anonymous=False,
         road_addr="서울시 강남구 테헤란로 1",
@@ -116,12 +165,14 @@ async def test_check_building_register_degrades_on_codef_error(monkeypatch) -> N
 
     monkeypatch.setattr(home_check, "find_reusable_home_check", no_reuse)
     monkeypatch.setattr(home_check, "create_home_check", fake_create)
+    _mock_unit(monkeypatch)
     res = await domain.check_building_register_impl(
+        session_id=uuid.uuid4(),
         owner_user_id=uuid.uuid4(),
         owner_is_anonymous=False,
-        road_addr="x",
-        dong="1",
-        ho="1",
+        road_addr="서울시 강남구 테헤란로 1",
+        dong="101",
+        ho="1502",
     )
     assert res["ok"] is False
     assert res["error_code"] == "UPSTREAM_UNAVAILABLE"
@@ -129,7 +180,7 @@ async def test_check_building_register_degrades_on_codef_error(monkeypatch) -> N
 
 async def test_get_building_register_bad_and_missing_id(monkeypatch) -> None:
     res = await domain.get_building_register_impl(
-        owner_user_id=uuid.uuid4(), home_check_id="not-a-uuid"
+        session_id=uuid.uuid4(), owner_user_id=uuid.uuid4(), home_check_id="not-a-uuid"
     )
     assert res["ok"] is False
     assert res["error_code"] == "BUILDING_REGISTER_BAD_ID"
@@ -137,21 +188,21 @@ async def test_get_building_register_bad_and_missing_id(monkeypatch) -> None:
     async def none_row(**_: object) -> None:
         return None
 
+    job_id = uuid.uuid4()
+    _mock_unit(monkeypatch, job_id=job_id)
     monkeypatch.setattr(home_check, "get_home_check_row", none_row)
     res = await domain.get_building_register_impl(
-        owner_user_id=uuid.uuid4(), home_check_id=str(uuid.uuid4())
+        session_id=uuid.uuid4(), owner_user_id=uuid.uuid4(), home_check_id=str(job_id)
     )
     assert res["ok"] is False
     assert res["error_code"] == "BUILDING_REGISTER_NOT_FOUND"
 
 
 async def test_get_building_register_pending_returns_status_only(monkeypatch) -> None:
-    async def querying_row(**_: object) -> dict[str, object]:
-        return {"status": "querying"}
-
-    monkeypatch.setattr(home_check, "get_home_check_row", querying_row)
+    job_id = uuid.uuid4()
+    _mock_unit(monkeypatch, job_id=job_id)
     res = await domain.get_building_register_impl(
-        owner_user_id=uuid.uuid4(), home_check_id=str(uuid.uuid4())
+        session_id=uuid.uuid4(), owner_user_id=uuid.uuid4(), home_check_id=str(job_id)
     )
     assert res["ok"] is True
     assert res["status"] == "querying"
@@ -207,13 +258,15 @@ async def test_get_building_register_completed_returns_permit_history(
     async def fake_address(sid: uuid.UUID) -> dict[str, object]:
         return address_row
 
+    job_id = uuid.uuid4()
+    _mock_unit(monkeypatch, job_id=job_id, queried=address_row, dong="802", ho="1406")
     monkeypatch.setattr(home_check, "get_home_check_row", completed_row)
     monkeypatch.setattr(main_flow, "merge_judgment_schema", fake_merge)
     monkeypatch.setattr(main_flow, "get_session_address", fake_address)
     session_id = uuid.uuid4()
     res = await domain.get_building_register_impl(
         owner_user_id=uuid.uuid4(),
-        home_check_id=str(uuid.uuid4()),
+        home_check_id=str(job_id),
         session_id=session_id,
     )
     assert res["ok"] is True
@@ -255,6 +308,10 @@ async def test_get_building_register_ignores_legacy_heading_violation(
     # 표제부 때문에 위반으로 저장된 과거 행 — 에이전트에는 전유부 기준으로 넘긴다.
     async def completed_row(**_: object) -> dict[str, object]:
         return {
+            "road_addr": "서울시 강남구 테헤란로 1",
+            "addr_dong": "101",
+            "addr_ho": "1502",
+            "exclusive_floor": "3층",
             "status": "completed",
             "violation": True,
             "exclusive_violation": False,
@@ -262,10 +319,13 @@ async def test_get_building_register_ignores_legacy_heading_violation(
             "change_list": [],
         }
 
+    job_id = uuid.uuid4()
+    _mock_unit(monkeypatch, job_id=job_id)
     monkeypatch.setattr(home_check, "get_home_check_row", completed_row)
     res = await domain.get_building_register_impl(
+        session_id=uuid.uuid4(),
         owner_user_id=uuid.uuid4(),
-        home_check_id=str(uuid.uuid4()),
+        home_check_id=str(job_id),
     )
     assert res["ok"] is True
     assert res["violation"] == {"is_violation": False, "exclusive": False}
@@ -293,27 +353,32 @@ async def test_get_building_register_skips_persist_on_address_change(
     async def changed_address(sid: uuid.UUID) -> dict[str, object]:
         return {"road_address": "부산 해운대구 달맞이길 2", "unit_ho": "1406호"}
 
+    job_id = uuid.uuid4()
+    _mock_unit(monkeypatch, job_id=job_id)
     monkeypatch.setattr(home_check, "get_home_check_row", completed_row)
     monkeypatch.setattr(main_flow, "merge_judgment_schema", fake_merge)
     monkeypatch.setattr(main_flow, "get_session_address", changed_address)
     res = await domain.get_building_register_impl(
         owner_user_id=uuid.uuid4(),
-        home_check_id=str(uuid.uuid4()),
+        home_check_id=str(job_id),
         session_id=uuid.uuid4(),
     )
-    # 조회 결과 자체(대화 컨텍스트용)는 그대로 돌려준다 — 리포트 영속만 건너뛴다.
-    assert res["ok"] is True
-    assert res["violation"]["is_violation"] is True
+    # 옛 주소 이력이 모델에게도 새 세대 결과로 전달되지 않아야 한다.
+    assert res["ok"] is False
+    assert res["error_code"] == "REGISTER_ADDRESS_MISMATCH"
+    assert "violation" not in res
 
 
 def test_change_date_key_handles_unpadded_dates() -> None:
     # 구 워커의 무패딩 표기("2024.9.30")는 문자열 정렬이 깨진다 — (연,월,일) 파싱 키로
     # 시간순을 보장한다. 파싱 불가는 가장 오래된 것으로.
-    assert domain._change_date_key("2024.9.30") < domain._change_date_key("2024.10.01")
-    assert domain._change_date_key("2011.5.20") == (2011, 5, 20)
-    assert domain._change_date_key("2009-03-17") == (2009, 3, 17)
-    assert domain._change_date_key(None) == (0, 0, 0)
-    assert domain._change_date_key("이하여백") == (0, 0, 0)
+    assert session_register._change_date_key(
+        "2024.9.30"
+    ) < session_register._change_date_key("2024.10.01")
+    assert session_register._change_date_key("2011.5.20") == (2011, 5, 20)
+    assert session_register._change_date_key("2009-03-17") == (2009, 3, 17)
+    assert session_register._change_date_key(None) == (0, 0, 0)
+    assert session_register._change_date_key("이하여백") == (0, 0, 0)
 
 
 async def test_confirm_address_sanitizes_non_domain_exception(monkeypatch) -> None:
@@ -628,17 +693,13 @@ async def test_evaluate_rules_uses_analysis_fingerprint(monkeypatch) -> None:
         judgment_values={"wall_type": "NON_LOAD_BEARING"},
         run_context=ctx,
     )
-    assert res["ok"] is True  # 판정은 사용자에게 반환
+    assert not res["ok"] and "result" not in res
     # 그러나 입력이 분석 시작 지문과 달라져 stale 판정은 영속되지 않는다.
     assert fake.sessions[session_id]["rule_eval_result"] is None
 
 
-async def test_evaluate_rules_agent_cross_turn_persists_with_analysis(
-    monkeypatch,
-) -> None:
-    # #report-cross-turn + #require-analyzed-selection: 에이전트 cross-turn(지문 없음)에서
-    # 이전 턴 분석(wall_objects)+선택(selected_walls)이 세션에 있으면 현재 입력으로 폴백해
-    # **영속**한다 → 리포트 준비. (멀티턴 정상 흐름.)
+async def test_agent_selection_alone_is_not_a_report(monkeypatch) -> None:
+    # 선택 기록만 있고 현재 도면·주소·대장·답이 없으면 결과를 만들지 않는다.
     session_id, fake = await _session_for_rules(monkeypatch)
     fake.sessions[session_id]["judgment_schema"] = {
         "selected_walls": ["pred:1"],
@@ -650,18 +711,14 @@ async def test_evaluate_rules_agent_cross_turn_persists_with_analysis(
         judgment_values={"floor_count": 5},
         run_context=ctx,
     )
-    assert res["ok"] is True
-    assert res["result"]["verdict"] == "DENY"  # 선택이 내력벽 → DENY
-    assert fake.sessions[session_id]["rule_eval_result"] is not None
-    assert fake.sessions[session_id]["rule_eval_result"]["verdict"] == "DENY"
+    assert res["ok"] is False and res["error_code"] == "REVIEW_INCOMPLETE"
+    assert fake.sessions[session_id]["rule_eval_result"] is None
 
 
 async def test_evaluate_rules_agent_cross_turn_no_analysis_skips_persist(
     monkeypatch,
 ) -> None:
-    # #require-analyzed-selection: 에이전트 cross-turn 인데 분석/선택이 없으면(segment 안
-    # 돈 턴에서 모델이 wall_type 만 들고 온 경우) 판정은 보여 주되 **영속하지 않는다** —
-    # 분석 없는 판정이 리포트로 발행되는 걸 막는다.
+    # 분석과 선택이 모두 없으면 모델이 준 판단값만으로 판정을 반환하지 않는다.
     session_id, fake = await _session_for_rules(monkeypatch)
     ctx = domain.RunContext()
     res = await domain.evaluate_rules_impl(
@@ -669,7 +726,7 @@ async def test_evaluate_rules_agent_cross_turn_no_analysis_skips_persist(
         judgment_values={"wall_type": "NON_LOAD_BEARING", "balcony_attached": False},
         run_context=ctx,
     )
-    assert res["ok"] is True
+    assert res["ok"] is False and "result" not in res
     assert fake.sessions[session_id]["rule_eval_result"] is None  # 영속 안 됨
 
 
@@ -706,7 +763,7 @@ async def test_legacy_stale_selection_cannot_advance_or_persist_verdict(
         },
         run_context=domain.RunContext(),
     )
-    assert res["ok"] is True
+    assert res["ok"] is False and "result" not in res
     assert fake.sessions[session_id]["rule_eval_result"] is None
     assert fake.sessions[session_id]["status"] == "awaiting_overlay"
 
@@ -823,10 +880,9 @@ async def test_judgment_summary_uses_rule_verdict_when_present(monkeypatch) -> N
     assert props["rule_backed"] is True
 
 
-async def test_judgment_summary_flags_llm_only_without_rule(monkeypatch) -> None:
-    # 룰엔진 판정이 없으면 LLM 단독 판정 — decision 은 유지하되 rule_backed=false 로 표시.
+async def test_judgment_summary_rejects_llm_only_without_rule(monkeypatch) -> None:
     session_id, run_id, _fake, ctx = await _session_run_ctx(monkeypatch)
-    await domain.emit_judgment_summary_impl(
+    result = await domain.emit_judgment_summary_impl(
         run_context=ctx,
         run_id=run_id,
         session_id=session_id,
@@ -835,9 +891,7 @@ async def test_judgment_summary_flags_llm_only_without_rule(monkeypatch) -> None
         summary="s",
     )
     ui, _snap = ctx.drain_ui()
-    props = ui[0]["elements"]["j"]["props"]
-    assert props["rule_backed"] is False
-    assert props["decision"] == "conditional"
+    assert not ui and result["error_code"] == "REPORT_NOT_READY"
 
 
 async def test_handoff_emits_consultation_card(monkeypatch) -> None:
@@ -997,6 +1051,7 @@ async def test_judgment_summary_stamps_source_asset(monkeypatch) -> None:
             "byte_size": 10,
         },
     )
+    fake.sessions[session_id]["rule_eval_result"] = {"verdict": "WARN"}
     res = await domain.emit_judgment_summary_impl(
         run_context=ctx,
         run_id=run_id,
@@ -1376,6 +1431,7 @@ async def test_judgment_summary_stamps_selection_key(monkeypatch) -> None:
         "selected_walls": ["pred:2", "pred:1"],
         "selected_windows": [],
     }
+    fake.sessions[session_id]["rule_eval_result"] = {"verdict": "WARN"}
     await domain.emit_judgment_summary_impl(
         run_context=ctx,
         run_id=run_id,

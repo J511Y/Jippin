@@ -4,7 +4,7 @@
  * 사전검토 리포트 화면.
  *
  * 판정, 행위허가 여부, 확인할 조건을 한데 모은다. 큰 화면에서는 선택 도면과 나란히 본다.
- * 법적 근거는 기본 펼침, 안전시설·견적은 필요할 때 펼친다. 법적 고지는 항상 노출한다.
+ * 예상 견적은 항상 표시하고 법적 근거는 기본으로 펼친다. 법적 고지는 항상 노출한다.
  */
 
 import {
@@ -479,6 +479,13 @@ export default function SessionReportPage() {
               </Stack>
             </div>
 
+            {report.estimate && result.verdict !== 'DENY' && (
+              <section aria-labelledby="estimated-cost" className="report-estimate">
+                <Title order={3} id="estimated-cost" mb="sm">예상 견적</Title>
+                <EstimateBody estimate={report.estimate} />
+              </section>
+            )}
+
             <Accordion
               multiple
               defaultValue={legalBasis.length ? ['legal'] : []}
@@ -563,15 +570,6 @@ export default function SessionReportPage() {
                   </Accordion.Panel>
                 </Accordion.Item>
               )}
-
-              {report.estimate && result.verdict !== 'DENY' && (
-                <Accordion.Item value="estimate">
-                  <Accordion.Control>예상 견적</Accordion.Control>
-                  <Accordion.Panel>
-                    <EstimateBody estimate={report.estimate} />
-                  </Accordion.Panel>
-                </Accordion.Item>
-              )}
             </Accordion>
           </>
         )}
@@ -636,50 +634,48 @@ function EstimateBody({ estimate }: { estimate: EstimateResult }) {
   const assumptions = estimate.assumptions ?? [];
   const total = estimate.total_range;
   const hasTotal = total && total.max > 0;
+  const partial = items.some((item) => item.amount_min == null);
   const footnotes = [
     ...(estimate.variance_notes ?? []),
     ...(estimate.disclaimer ? [estimate.disclaimer] : [])
   ];
   return (
     <Stack gap="md">
-      <Text size="sm" c="dimmed">
+      <Text size="sm" c="var(--jippin-brand-copy)">
         참고용{estimate.vat_included ? ' · 부가세 포함' : ''}
       </Text>
 
-      <Stack gap="sm">
+      <Stack component="dl" gap="sm" m={0} className="report-estimate__items">
         {items.map((item) => (
-          <Group key={item.code} justify="space-between" align="flex-start" gap="xs">
-            <Stack gap={2} style={{ flex: '1 1 16rem', minWidth: 0 }}>
-              <Text fw={500}>{item.label}</Text>
-              {item.note && (
-                <Text size="sm" c="dimmed" style={{ wordBreak: 'keep-all' }}>
-                  {item.note}
-                </Text>
-              )}
-            </Stack>
-            <Text fw={600} style={{ fontVariantNumeric: 'tabular-nums' }}>
+          <div key={item.code}>
+            <Text component="dt" fw={500}>{item.label}</Text>
+            <Text component="dd" m={0} fw={600} ta="right">
               {amountText(item)}
             </Text>
-          </Group>
+            {item.note && (
+              <Text component="dd" m={0} size="sm" c="var(--jippin-brand-copy)" className="report-estimate__note">
+                {item.note}
+              </Text>
+            )}
+          </div>
         ))}
       </Stack>
 
       {hasTotal && (
         <>
           <Divider />
-          <Group justify="space-between" align="center" gap="sm">
-            <Text fw={600}>합계 (예상 범위)</Text>
+          <Group justify="space-between" align="center" gap="xs" className="report-estimate__sum">
+            <Text fw={600}>{partial ? '소계 (별도 견적 제외)' : '예상 합계'}</Text>
             {/* 금액 강조는 굵기만 — coral 은 전환 CTA 전용이라 금액에 쓰지 않는다. */}
-            <Text fw={700} ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
+            <Text fw={700} ta="right" ml="auto" style={{ fontVariantNumeric: 'tabular-nums' }}>
               {total.max > total.min ? `${won(total.min)}~${won(total.max)}` : won(total.min)}
-              {estimate.consultation_required ? ' + 현장 견적 항목' : ''}
             </Text>
           </Group>
         </>
       )}
 
       {assumptions.length > 0 && (
-        <List listStyleType="none" size="sm" spacing="xs" c="dimmed">
+        <List listStyleType="none" size="sm" spacing="xs" c="var(--jippin-brand-copy)">
           {assumptions.map((assumption, i) => (
             <List.Item key={i} style={{ wordBreak: 'keep-all' }}>
               {assumption}
@@ -691,7 +687,7 @@ function EstimateBody({ estimate }: { estimate: EstimateResult }) {
       {footnotes.length > 0 && (
         <Stack gap="xs">
           {footnotes.map((note, i) => (
-            <Text key={i} size="xs" c="dimmed" style={{ wordBreak: 'keep-all' }}>
+            <Text key={i} size="sm" c="var(--jippin-brand-copy)" style={{ wordBreak: 'keep-all' }}>
               {note}
             </Text>
           ))}

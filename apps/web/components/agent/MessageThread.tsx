@@ -19,6 +19,7 @@ import {
   type ChatActivityStep,
   type ChatMessage
 } from '@/components/a2ui';
+import { FloorplanRequestCard } from '@/components/a2ui/cards/FloorplanRequestCard';
 import { latestPlanRequest, presentThreadCards, type ThreadCard } from '@/components/a2ui/presentation';
 import { maskStreamingJson } from '@/lib/agent/streaming-text';
 import type { ToolActivityStep } from '@/lib/agent/useAgentStream';
@@ -186,6 +187,8 @@ export function MessageThread({ messages, streamingText, activity, streaming, er
     : -1;
   const plan = messages[planIndex];
   const anchor = prefix + '-plan';
+  const recovery = actions?.session?.floorplan_needs_refresh && !plan && !streaming;
+  const revision = actions?.session?.work_detail_revision;
   // 진행 중(스트리밍) 턴을 보여 줄지: 임시 활동이 있거나 스트리밍 텍스트가 있거나,
   // 아직 둘 다 없지만 응답 대기 중일 때. 메시지가 커밋되면 활동은 메시지로 귀속되고
   // 임시 활동/스트리밍 텍스트가 비워져 이 블록은 사라진다(아바타 중복 방지).
@@ -226,6 +229,18 @@ export function MessageThread({ messages, streamingText, activity, streaming, er
           평면도 찾기 이어가기
         </Button>
       ) : null}
+
+      {recovery && (
+        <CurrentAssistantTurn.Provider value>
+          <Stack gap="sm" className="chat-tools" data-current-tools>
+            <Text>이전 도면으로는 검토를 이어갈 수 없어요. 우리 집 준공도면을 다시 확인해 주세요.</Text>
+            <FloorplanRequestCard payload={{
+              prior_asset_id: null,
+              work_address_revision: revision ? 'unit:' + revision : 'needs_address'
+            }} />
+          </Stack>
+        </CurrentAssistantTurn.Provider>
+      )}
 
       {showInProgress ? (
         <AssistantTurn

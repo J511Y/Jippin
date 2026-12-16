@@ -95,6 +95,10 @@ describe('SessionReportPage (2026-09 재설계)', () => {
     expect(screen.getByText('1건')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'PDF 리포트 받기' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '전문가 상담 신청하기' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '예상 견적' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '예상 견적' })).toBeNull();
+    expect(screen.getByText('행위허가 대행')).toBeTruthy();
+    expect(screen.getByText('예상 합계')).toBeTruthy();
     // 근거는 결론과 같은 시야(기본 펼침).
     expect(screen.getByText('공동주택관리법 제35조')).toBeTruthy();
     expect(screen.getAllByText('관리규약 확인')).toHaveLength(1);
@@ -130,6 +134,23 @@ describe('SessionReportPage (2026-09 재설계)', () => {
     apiMocks.getSession.mockResolvedValueOnce({ selected_floorplan_asset_id: null, judgment_schema: {} });
     render(<SessionReportPage />);
     expect(await screen.findByText('미정 · 추가 확인 필요')).toBeTruthy();
+  });
+
+  it('표제부 세대수가 없으면 별도 견적을 소계에 포함하지 않는다', async () => {
+    apiMocks.getSessionReport.mockResolvedValueOnce({
+      ...REPORT, estimate: {
+        ...REPORT.estimate,
+        items: [...REPORT.estimate.items, {
+          code: 'CONSENT', label: '입주민 동의서 대행', note: '표제부 세대수 확인 후 산정'
+        }]
+      }
+    });
+    apiMocks.getSession.mockResolvedValueOnce({ selected_floorplan_asset_id: null, judgment_schema: {} });
+    render(<SessionReportPage />);
+    expect(await screen.findByText('입주민 동의서 대행')).toBeTruthy();
+    expect(screen.getByText('별도 견적')).toBeTruthy();
+    expect(screen.getByText('소계 (별도 견적 제외)')).toBeTruthy();
+    expect(screen.queryByText('예상 합계')).toBeNull();
   });
 
   it('DENY 판정에는 예상 견적 섹션을 싣지 않는다(PDF 게이팅과 동일)', async () => {

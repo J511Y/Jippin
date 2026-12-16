@@ -313,7 +313,7 @@ def test_estimate_view_absolutizes_source_and_builds_total() -> None:
     assert view is not None
     assert view["items"][0]["amount_text"] == "330,000원"
     assert view["items"][1]["amount_text"] == "120,000원~240,000원"
-    assert view["total_text"] == "450,000원~570,000원 + 현장 견적 항목"
+    assert view["total_text"] == "450,000원~570,000원 (별도 견적 제외)"
     assert view["assumptions"] == ["가로 길이 2.4~4.8m 가정"]
     assert view["source_url"] == "https://jippin.ai/faq?category=cost"
 

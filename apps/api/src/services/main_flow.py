@@ -57,6 +57,7 @@ from ..models import (
     SessionAddress,
     SessionStatusEvent,
 )
+from . import report_content, unit_address
 
 _SESSIONS = Session.__table__
 _SESSION_ADDRESSES = SessionAddress.__table__
@@ -441,12 +442,54 @@ async def reopen_session_status(
         return None
 
 
+def retired_work_plan(key: Any) -> bool:
+    # Older Work JPEGs did not prove the source kind, and include generated
+    # layouts. Never sign, analyse or present a verdict based on one of them.
+    return (
+        isinstance(key, str) and "/work/" in key and not key.endswith(".as-built.jpg")
+    )
+
+
+def _session_read() -> sa.Select:
+    return sa.select(
+        _SESSIONS, _FLOORPLAN_ASSETS.c.object_key.label("_selected_key")
+    ).outerjoin(
+        _FLOORPLAN_ASSETS,
+        _FLOORPLAN_ASSETS.c.id == _SESSIONS.c.selected_floorplan_asset_id,
+    )
+
+
+def _visible_session(row: dict[str, Any]) -> dict[str, Any]:
+    # A read never edits a customer's historical session. A new, explicitly
+    # confirmed drawing can replace the retired asset under the usual lock.
+    key = row.pop("_selected_key", None)
+    row["work_attached"] = (
+        isinstance(key, str) and "/work/" in key and not retired_work_plan(key)
+    )
+    if retired_work_plan(key):
+        if row["status"] not in (*_TERMINAL_STATUSES, "handoff"):
+            row["status"] = "address_ready" if row.get("address_id") else "draft"
+        row.update(
+            selected_floorplan_asset_id=None,
+            floorplan_needs_refresh=True,
+            rule_eval_result=None,
+            rule_evaluated_at=None,
+            completion_decision=None,
+            judgment_schema={
+                k: v
+                for k, v in (row.get("judgment_schema") or {}).items()
+                if k not in _FLOORPLAN_ANALYSIS_KEYS and k != "judgment_values"
+            },
+        )
+    return row
+
+
 async def _db_select_session(session_id: uuid.UUID) -> dict[str, Any] | None:
     async with get_engine().begin() as conn:
         row = (
-            await conn.execute(sa.select(_SESSIONS).where(_SESSIONS.c.id == session_id))
+            await conn.execute(_session_read().where(_SESSIONS.c.id == session_id))
         ).one_or_none()
-    return dict(row._mapping) if row is not None else None
+    return _visible_session(dict(row._mapping)) if row is not None else None
 
 
 async def _db_clear_session_expiry(session_id: uuid.UUID) -> dict[str, Any]:
@@ -478,23 +521,35 @@ async def _db_select_session_address(
     return dict(row._mapping) if row is not None else None
 
 
-def _work_location_changed(old: dict[str, Any], new: dict[str, Any]) -> bool:
-    # A newly supplied apartment name/unit can complete the address. An edit
-    # to a previously confirmed value requires a new layout confirmation.
-    return any(
+def unit_location_changed(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    if any(
         old.get(k) and old[k] != new.get(k)
         for k in (
             "road_address",
             "jibun_address",
             "apartment_name",
-            "building_dong",
-            "unit_ho",
         )
+    ):
+        return True
+    if old.get("building_dong") and (
+        unit_address.dong_number(old["building_dong"])
+        != unit_address.dong_number(new.get("building_dong"))
+    ):
+        return True
+    if old.get("unit_ho"):
+        return unit_address.unit_number(old["unit_ho"]) != unit_address.unit_number(
+            new.get("unit_ho")
+        )
+    return bool(
+        unit_address.line(old) and unit_address.line(old) != unit_address.line(new)
     )
 
 
 async def _db_upsert_session_address(
-    address_values: dict[str, Any], *, session_id: uuid.UUID
+    address_values: dict[str, Any],
+    *,
+    session_id: uuid.UUID,
+    expected_revision: str | None = None,
 ) -> dict[str, Any]:
     """`session_addresses` upsert + 세션 pointer/status 전이 (단일 트랜잭션).
 
@@ -524,6 +579,11 @@ async def _db_upsert_session_address(
             .mappings()
             .one_or_none()
         )
+        if expected_revision is not None:
+            from .work_floorplans import address_revision
+
+            if prior is None or address_revision(dict(prior)) != expected_revision:
+                raise stale_work_floorplan()
         row = (
             await conn.execute(
                 insert_stmt.on_conflict_do_update(
@@ -535,30 +595,44 @@ async def _db_upsert_session_address(
         # A different home must not inherit the old approved drawing or its
         # wall selections. Keep the historical asset, as for direct replacement.
         changes: dict[str, Any] = {}
-        if prior is not None and _work_location_changed(dict(prior), address_values):
+        moved = prior is not None and unit_location_changed(dict(prior), address_values)
+        register_changed = prior is not None and (
+            report_content.address_fingerprint(dict(prior))
+            != report_content.address_fingerprint(address_values)
+        )
+        if moved or register_changed:
             selected = (
                 await conn.execute(
-                    sa.select(_SESSIONS.c.judgment_schema, _SESSIONS.c.status)
-                    .join(
-                        _FLOORPLAN_ASSETS,
-                        _FLOORPLAN_ASSETS.c.id
-                        == _SESSIONS.c.selected_floorplan_asset_id,
+                    sa.select(
+                        _SESSIONS.c.judgment_schema,
+                        _SESSIONS.c.status,
+                        _FLOORPLAN_ASSETS.c.object_key,
                     )
-                    .where(
-                        _SESSIONS.c.id == session_id,
-                        _FLOORPLAN_ASSETS.c.object_key.startswith(
-                            f"{address_values['user_id']}/{session_id}/work/"
-                        ),
+                    .select_from(
+                        _SESSIONS.outerjoin(
+                            _FLOORPLAN_ASSETS,
+                            _FLOORPLAN_ASSETS.c.id
+                            == _SESSIONS.c.selected_floorplan_asset_id,
+                        )
                     )
+                    .where(_SESSIONS.c.id == session_id)
                     .with_for_update(of=_SESSIONS)
                 )
-            ).one_or_none()
-            if selected is not None:
+            ).one()
+            schema = dict(selected.judgment_schema or {})
+            if register_changed:
+                # A → B → A must not resurrect a pending reservation or an old issue.
+                schema.pop("register_request", None)
+                schema.pop("register_supplement", None)
+                changes["judgment_schema"] = schema
+            if moved and (selected.object_key or "").startswith(
+                f"{address_values['user_id']}/{session_id}/work/"
+            ):
                 changes["selected_floorplan_asset_id"] = None
                 changes["judgment_schema"] = {
                     k: v
-                    for k, v in (selected.judgment_schema or {}).items()
-                    if k not in _FLOORPLAN_ANALYSIS_KEYS
+                    for k, v in schema.items()
+                    if k not in _FLOORPLAN_ANALYSIS_KEYS and k != "judgment_values"
                 }
                 if (
                     selected.status not in _TERMINAL_STATUSES
@@ -875,6 +949,14 @@ async def _db_insert_and_link_floorplan_asset(
                     _SESSIONS.c.status,
                     _SESSIONS.c.user_id,
                     _SESSIONS.c.expires_at,
+                    sa.select(_FLOORPLAN_ASSETS.c.object_key)
+                    .where(
+                        _FLOORPLAN_ASSETS.c.id
+                        == _SESSIONS.c.selected_floorplan_asset_id
+                    )
+                    .correlate(_SESSIONS)
+                    .scalar_subquery()
+                    .label("selected_key"),
                 )
                 .where(_SESSIONS.c.id == session_id)
                 .with_for_update()
@@ -883,7 +965,10 @@ async def _db_insert_and_link_floorplan_asset(
         if row0 is None:
             raise _not_found("Session not found.", code="SESSION_NOT_FOUND")
         if expected_work_address is not None and (
-            row0.selected_floorplan_asset_id is not None
+            (
+                row0.selected_floorplan_asset_id is not None
+                and not retired_work_plan(row0.selected_key)
+            )
             or row0.status in _TERMINAL_STATUSES
             or row0.user_id != asset_values["owner_user_id"]
             or (row0.expires_at and row0.expires_at <= datetime.now(UTC))
@@ -912,6 +997,8 @@ async def _db_insert_and_link_floorplan_asset(
         if replaced:
             js = row0.judgment_schema if isinstance(row0.judgment_schema, dict) else {}
             reset = {k: v for k, v in js.items() if k not in _FLOORPLAN_ANALYSIS_KEYS}
+            if retired_work_plan(row0.selected_key):
+                reset.pop("judgment_values", None)
             if reset != js:
                 values["judgment_schema"] = reset
             current = row0.status
@@ -1162,7 +1249,8 @@ async def _resolve_owner_session(
     if row is None or row["user_id"] != owner_user_id:
         raise _not_found("Session not found.", code="SESSION_NOT_FOUND")
     if not owner_is_anonymous and row["expires_at"] is not None:
-        row = await _db_clear_session_expiry(session_id)
+        await _db_clear_session_expiry(session_id)
+        row["expires_at"] = None
     return row
 
 
@@ -1252,7 +1340,23 @@ async def get_owned_session_view(
         owner_is_anonymous=owner_is_anonymous,
     )
     count = await _db_count_session_floorplan_assets(session_id)
-    return {**row, "floorplan_replaced": count >= 2}
+    address = await _db_select_session_address(session_id)
+    view = {
+        **row,
+        "address": address,
+        "floorplan_replaced": count >= 2 or bool(row.get("floorplan_needs_refresh")),
+    }
+    view["work_enabled"] = get_settings().work_floorplan_enabled
+    view["work_can_search"] = bool(address and unit_address.can_search(address))
+    if (
+        address
+        and unit_address.has_address(address)
+        and (view["work_enabled"] or row.get("selected_floorplan_asset_id"))
+    ):
+        from .work_floorplans import address_revision
+
+        view["work_detail_revision"] = address_revision(address)
+    return view
 
 
 async def get_session_address(session_id: uuid.UUID) -> dict[str, Any] | None:
@@ -1278,6 +1382,12 @@ async def get_session_judgment_schema(session_id: uuid.UUID) -> dict[str, Any]:
     row = await _db_select_session(session_id)
     js = row.get("judgment_schema") if isinstance(row, dict) else None
     return js if isinstance(js, dict) else {}
+
+
+async def is_work_floorplan(session_id: uuid.UUID) -> bool:
+    """Source of the selected asset, for internal tools that already own the session."""
+    row = await _db_select_session(session_id)
+    return bool(row and row.get("work_attached"))
 
 
 async def _db_search_floorplan_catalog(
@@ -1362,12 +1472,42 @@ _MERGE_SELECTION_STALE = "selection_stale"
 _MERGE_INPUT_STALE = "analysis_input_stale"
 
 
+async def _address_still_matches(
+    conn: Any, session_id: uuid.UUID, fingerprint: str | None
+) -> bool:
+    if fingerprint is None:
+        return True
+    # Lock addresses before sessions, as in selection/address writes. Upsert
+    # preserves the row ID, so comparing IDs alone cannot detect a changed unit.
+    row = (
+        (
+            await conn.execute(
+                sa.select(_SESSION_ADDRESSES)
+                .where(_SESSION_ADDRESSES.c.session_id == session_id)
+                .with_for_update()
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    return bool(
+        row is not None and report_content.address_fingerprint(dict(row)) == fingerprint
+    )
+
+
+def _fields_match(js: Any, expected: dict[str, Any] | None) -> bool:
+    current = js if isinstance(js, dict) else {}
+    return all(current.get(k) == v for k, v in (expected or {}).items())
+
+
 async def _db_merge_judgment_schema(
     session_id: uuid.UUID,
     *,
     patch: dict[str, Any],
     validate_selection: bool = False,
     expected_asset_id: Any = _UNSET,
+    expected_address_fingerprint: str | None = None,
+    expected_fields: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], bool] | str | None:
     """판단스키마 병합 + 선택 검증/프루닝 + rule_eval 무효화를 **단일 행잠금 트랜잭션**으로.
 
@@ -1397,9 +1537,15 @@ async def _db_merge_judgment_schema(
             "wall_objects",
             "selected_windows",
             "window_objects",
+            "register_request",
+            "register_supplement",
         )
     )
     async with get_engine().begin() as conn:
+        if not await _address_still_matches(
+            conn, session_id, expected_address_fingerprint
+        ):
+            return _MERGE_INPUT_STALE
         row0 = (
             await conn.execute(
                 sa.select(
@@ -1419,6 +1565,8 @@ async def _db_merge_judgment_schema(
         ):
             return _MERGE_INPUT_STALE  # 쓰기 전 중단 — 세션 무변경.
         current = row0.judgment_schema
+        if not _fields_match(current, expected_fields):
+            return _MERGE_INPUT_STALE
         merged: dict[str, Any] = dict(current) if isinstance(current, dict) else {}
         merged.update(patch)
         if validate_selection:
@@ -1459,6 +1607,8 @@ async def merge_judgment_schema(
     patch: dict[str, Any],
     validate_selection: bool = False,
     expected_asset_id: Any = _UNSET,
+    expected_address_fingerprint: str | None = None,
+    expected_fields: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """공통 판단 스키마(JSONB)에 top-level 키를 병합한다(owner-gated).
 
@@ -1481,16 +1631,22 @@ async def merge_judgment_schema(
     교체되면 옛 도면의 산출이 새 도면에 붙지 않게 한다(#analysis-merge-fingerprint).
     """
 
-    await _resolve_owner_session(
+    session = await _resolve_owner_session(
         session_id,
         owner_user_id=owner_user_id,
         owner_is_anonymous=owner_is_anonymous,
     )
+    if session.get("floorplan_needs_refresh") and (
+        validate_selection or any(k in patch for k in _FLOORPLAN_ANALYSIS_KEYS)
+    ):
+        raise _conflict("Choose a current floorplan first.", "ANALYSIS_INPUT_STALE")
     result = await _db_merge_judgment_schema(
         session_id,
         patch=patch,
         validate_selection=validate_selection,
         expected_asset_id=expected_asset_id,
+        expected_address_fingerprint=expected_address_fingerprint,
+        expected_fields=expected_fields,
     )
     if result is None:
         # owner-gate 통과 직후의 삭제 race — 부재 세션과 동일하게 취급.
@@ -1596,7 +1752,7 @@ async def _db_list_sessions(
     async with get_engine().begin() as conn:
         session_rows = (
             await conn.execute(
-                sa.select(_SESSIONS)
+                _session_read()
                 .where(
                     _SESSIONS.c.user_id == owner_user_id,
                     _SESSIONS.c.status != "deleted",
@@ -1605,7 +1761,7 @@ async def _db_list_sessions(
                 .limit(limit)
             )
         ).all()
-        sessions = [dict(row._mapping) for row in session_rows]
+        sessions = [_visible_session(dict(row._mapping)) for row in session_rows]
         session_ids = [row["id"] for row in sessions]
         address_rows = (
             (
@@ -1705,6 +1861,7 @@ async def upsert_session_address(
     owner_user_id: uuid.UUID,
     payload: dict[str, Any],
     owner_is_anonymous: bool = False,
+    expected_revision: str | None = None,
 ) -> dict[str, Any]:
     """`session_addresses` row 를 partial-upsert 한다 (1 session = 1 address).
 
@@ -1754,6 +1911,53 @@ async def upsert_session_address(
         else:
             row[field] = value
 
+    # A new location cannot inherit the previous unit/line or another home's
+    # credentials. For the same line, entering a real unit keeps its drawing.
+    if existing:
+        new_location = any(
+            k in payload
+            and payload[k]
+            and existing.get(k)
+            and existing[k] != payload[k]
+            for k in ("road_address", "jibun_address", "apartment_name")
+        )
+        if new_location:
+            for k in (
+                "building_dong",
+                "unit_ho",
+                "floor_no",
+                "exclusive_area_m2",
+                "size_type",
+            ):
+                if k not in payload:
+                    row[k] = None
+            if "building_identity" not in payload:
+                row["building_identity"] = {}
+            if "road_address" in payload and "jibun_address" not in payload:
+                row["jibun_address"] = None
+            if "jibun_address" in payload and "road_address" not in payload:
+                row["road_address"] = None
+        elif (
+            "building_dong" in payload
+            and existing.get("building_dong")
+            and (
+                unit_address.dong_number(row.get("building_dong"))
+                != unit_address.dong_number(existing.get("building_dong"))
+            )
+        ):
+            if "unit_ho" not in payload:
+                row["unit_ho"] = None
+            if "building_identity" not in payload:
+                row["building_identity"] = {}
+        if "floor_no" not in payload and any(
+            existing.get(k) != row.get(k) for k in ("building_dong", "unit_ho")
+        ):
+            row["floor_no"] = None
+    if row.get("unit_ho") and "unit_line" in (row.get("building_identity") or {}):
+        row["building_identity"] = {
+            k: v for k, v in row["building_identity"].items() if k != "unit_line"
+        }
+
     if not _address_is_sufficient(row):
         raise _unprocessable(
             (
@@ -1766,7 +1970,11 @@ async def upsert_session_address(
     address_values: dict[str, Any] = {field: row[field] for field in _ADDRESS_FIELDS}
     address_values["session_id"] = session_id
     address_values["user_id"] = owner_user_id
-    saved = await _db_upsert_session_address(address_values, session_id=session_id)
+    saved = await _db_upsert_session_address(
+        address_values,
+        session_id=session_id,
+        expected_revision=expected_revision,
+    )
     # 충분한 주소가 확정됐으니 status 를 address_ready 로 전진(draft 에서만 실제 전이).
     await advance_session_status(
         session_id=session_id, target="address_ready", reason="address_confirmed"
@@ -1904,7 +2112,8 @@ async def get_selected_floorplan_asset(
         owner_user_id=owner_user_id,
         owner_is_anonymous=owner_is_anonymous,
     )
-    return await _db_select_selected_floorplan_asset(session_id)
+    asset = await _db_select_selected_floorplan_asset(session_id)
+    return None if asset and retired_work_plan(asset.get("object_key")) else asset
 
 
 async def _db_update_floorplan_asset_dimensions(
@@ -2015,6 +2224,8 @@ async def _db_set_session_verdict_if_inputs(
     expected_address_id: Any,
     expected_selected_walls: Any = _UNSET,
     expected_selected_windows: Any = _UNSET,
+    expected_address_fingerprint: str | None = None,
+    expected_fields: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     # 조건부 UPDATE: 분석 시작 때 본 입력(asset/address)과 **평가가 읽은 선택**이 현재
     # 값과 같을 때만 verdict 를 쓴다 — FOR UPDATE 로 잠근 같은 트랜잭션에서 검사·쓰기를
@@ -2022,6 +2233,10 @@ async def _db_set_session_verdict_if_inputs(
     # (#verdict-selection-fingerprint). _UNSET 인 항목은 검사를 건너뛴다(None 은 "값이
     # 없음"으로 검사 대상).
     async with get_engine().begin() as conn:
+        if not await _address_still_matches(
+            conn, session_id, expected_address_fingerprint
+        ):
+            return None
         row0 = (
             await conn.execute(
                 sa.select(
@@ -2041,6 +2256,8 @@ async def _db_set_session_verdict_if_inputs(
         ):
             return None
         if expected_address_id is not _UNSET and row0.address_id != expected_address_id:
+            return None
+        if not _fields_match(row0.judgment_schema, expected_fields):
             return None
         for expected, key in (
             (expected_selected_walls, "selected_walls"),
@@ -2069,6 +2286,8 @@ async def set_session_verdict(
     expected_address_id: Any = _UNSET,
     expected_selected_walls: Any = _UNSET,
     expected_selected_windows: Any = _UNSET,
+    expected_address_fingerprint: str | None = None,
+    expected_fields: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """룰 판정 결과(rule-eval-result)를 세션에 영속한다 — runtime-only.
 
@@ -2096,6 +2315,8 @@ async def set_session_verdict(
         expected_address_id,
         expected_selected_walls=expected_selected_walls,
         expected_selected_windows=expected_selected_windows,
+        expected_address_fingerprint=expected_address_fingerprint,
+        expected_fields=expected_fields,
     )
     # 판정이 실제로 영속됐을 때만(입력이 안 바뀌었을 때) 리포트 준비됨으로 전진.
     # only_if_rule_eval: 판정 쓰기와 이 지연된 전진 사이에 재분석 병합이 판정을
@@ -2291,7 +2512,11 @@ async def append_internal_chat_message(
             "content_redacted": bool(content_redacted),
             "ui_components": list(ui_components or []),
             "judgment_snapshot": judgment_snapshot,
-            "metadata": dict(metadata or {}),
+            # Allow new guidance to survive a reload while a retired plan awaits
+            # replacement. This flag can only be set for replies by the server.
+            "metadata": {**(metadata or {}), "plan_policy": "as_built"}
+            if role == "assistant"
+            else dict(metadata or {}),
         },
         session_id=session_id,
     )
@@ -2414,6 +2639,72 @@ async def find_chat_message_by_lc_id(
     return await _db_select_chat_message_by_lc_id(session_id, lc_message_id)
 
 
+async def _db_history_plans(session_id: uuid.UUID) -> list[tuple[datetime, bool]]:
+    """Only the times and source types of this session's previous drawings."""
+    assets = _FLOORPLAN_ASSETS.c
+    async with get_engine().begin() as conn:
+        result = await conn.execute(
+            sa.select(assets.created_at, assets.object_key)
+            .where(assets.session_id == session_id)
+            .order_by(assets.created_at, assets.id)
+        )
+        return [(at, retired_work_plan(key)) for at, key in result]
+
+
+def _uses_old_plan_policy(row: dict[str, Any]) -> bool:
+    metadata = row.get("metadata")
+    return row.get("role") == "assistant" and (
+        not isinstance(metadata, dict) or metadata.get("plan_policy") != "as_built"
+    )
+
+
+def _is_floorplan_request(component: Any) -> bool:
+    if not isinstance(component, dict):
+        return False
+    if (
+        component.get("kind") == "floorplan-request"
+        or component.get("type") == "FloorplanRequest"
+    ):
+        return True
+    elements = component.get("elements")
+    return isinstance(elements, dict) and any(
+        isinstance(node, dict) and node.get("type") == "FloorplanRequest"
+        for node in elements.values()
+    )
+
+
+def _current_history(
+    rows: list[dict[str, Any]], plans: list[tuple[datetime, bool]]
+) -> list[dict[str, Any]]:
+    """Keep user questions and unrelated replies. Do not revive an old drawing,
+    overlay, judgment or the obsolete lookup card that produced it. History in
+    storage is unchanged, even after selection of a replacement drawing.
+    """
+    if not any(retired for _, retired in plans):
+        return rows
+    visible = []
+    for row in rows:
+        if _uses_old_plan_policy(row):
+            at = row["created_at"]
+            preceding = next(
+                (flag for created, flag in reversed(plans) if created <= at), False
+            )
+            if preceding:
+                continue
+            next_retired = next(
+                (flag for created, flag in plans if created > at), False
+            )
+            components = row.get("ui_components")
+            if (
+                next_retired
+                and isinstance(components, list)
+                and any(_is_floorplan_request(c) for c in components)
+            ):
+                continue
+        visible.append(row)
+    return visible
+
+
 async def _db_list_chat_messages(
     session_id: uuid.UUID, limit: int, after_id: uuid.UUID | None = None
 ) -> list[dict[str, Any]]:
@@ -2476,7 +2767,10 @@ async def list_session_chat_messages(
         owner_user_id=owner_user_id,
         owner_is_anonymous=owner_is_anonymous,
     )
-    return await _db_list_chat_messages(session_id, limit, after_message_id)
+    rows = await _db_list_chat_messages(session_id, limit, after_message_id)
+    if any(_uses_old_plan_policy(row) for row in rows):
+        return _current_history(rows, await _db_history_plans(session_id))
+    return rows
 
 
 async def find_chat_tool_call_by_lc_id(

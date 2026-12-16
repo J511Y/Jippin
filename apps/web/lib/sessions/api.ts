@@ -48,7 +48,36 @@ export interface SessionAddress {
   apartment_name: string | null;
   building_dong: string | null;
   unit_ho: string | null;
+  building_identity?: { unit_line?: string } | null;
 }
+
+export interface RegisterState {
+  status: 'querying' | 'needs_input' | 'completed' | 'failed';
+  verified: boolean;
+  unit_floor: string | null;
+  dong_households: number | null;
+  is_violation: boolean | null;
+  permit_count: number | null;
+}
+
+export interface ReviewQuestion {
+  key: string;
+  label: string;
+  title: string;
+  when: Record<string, string>;
+  options: { value: string; label: string }[];
+}
+
+export type ReviewForm =
+  | { status: 'hold' | 'unit' | 'pending'; message: string }
+  | {
+      status: 'questions';
+      revision: string;
+      floor: number | null;
+      questions: ReviewQuestion[];
+      extrinsic_window: boolean;
+      history: string[];
+    };
 
 export interface SessionResponse {
   id: string;
@@ -65,6 +94,13 @@ export interface SessionResponse {
   /** 도면 교체 이력(#legacy-judgment-freshness) — 단건 GET 에서만 파생(true/false),
    *  목록/생성 응답과 구 API 는 null/부재. 소비자는 `=== true` 로만 판정할 것. */
   floorplan_replaced?: boolean | null;
+  floorplan_needs_refresh?: boolean;
+  work_enabled?: boolean;
+  work_attached?: boolean;
+  work_detail_revision?: string | null;
+  work_can_search?: boolean;
+  register_state?: RegisterState | null;
+  review_form?: ReviewForm | null;
   /** 영속 verdict 의 리비전(rule_evaluated_at epoch ms, #judgment-selection-stamp) —
    *  결과 카드 selection_key 대조용. verdict 없으면 null, 구 API 는 부재. */
   verdict_revision?: number | null;

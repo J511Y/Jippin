@@ -663,7 +663,9 @@ export function useAgentStream(
           schema_version: '1.0.0',
           ...(msg !== null ? { message: { role: 'user', content: msg } } : {}),
           // 끊긴 이전 턴을 복구하는 빈 요청에는 새 주소를 포함하지 않는다.
-          ...(msg !== null && choice ? { metadata: { work_address: choice } } : {}),
+          ...(msg !== null && choice
+            ? { metadata: 'review' in choice ? choice : { work_address: choice } }
+            : {}),
         });
       const makeInit = (tok: string, payload: string): RequestInit => ({
         method: 'POST',

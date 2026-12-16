@@ -30,6 +30,7 @@ from ..config import get_settings
 from ..errors import ZippinException
 from ..logging import get_logger
 from ..services import main_flow
+from ..services.session_register import RegisterSession
 from .events import SseEventStream
 from .plan_actions import PlanAction, handle_plan_action, plan_action
 from .projection import AssistantMessage, ProjectionWriter, ToolEnd, ToolStart
@@ -420,6 +421,10 @@ class AgentRunner:
                 owner_is_anonymous=self.owner_is_anonymous,
             )
             address_row = await main_flow.get_session_address(self.session_id)
+            if (session_row.get("judgment_schema") or {}).get("register_request"):
+                session_row["judgment_schema"] = await RegisterSession(
+                    self.session_id, self.owner_user_id, self.owner_is_anonymous
+                ).refresh(session_row["judgment_schema"], address_row)
             session_context = build_session_state_context(session_row, address_row)
         except Exception:  # noqa: BLE001 - 스냅샷 실패는 런을 막지 않는다
             log.warning("session_context_build_failed", run_id=str(self.run_id))
@@ -470,13 +475,16 @@ class AgentRunner:
         # interrupted 런의 재개는 "재연결" — 새 user 턴을 append/전송하지 않고
         # 체크포인트에서 이어 돌린다(#reconnect-idempotent).
         reconnect = False
+        self._run_context.user_message = user_message or ""
         # 이미 고른 주소나 정해진 버튼은 그래프에서 다시 추측하지 않는다.
         # 일반 메시지와 같은 소유권·런 점유·대화 기록·SSE 경로를 사용한다.
-        action = (
-            plan_action(user_message, metadata)
-            if create_run and getattr(settings, "work_floorplan_enabled", False)
-            else None
-        )
+        action = plan_action(user_message, metadata) if create_run else None
+        if (
+            action
+            and action.kind in ("address", "start")
+            and not getattr(settings, "work_floorplan_enabled", False)
+        ):
+            action = None
         replay_action = False
 
         try:

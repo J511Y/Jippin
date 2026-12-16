@@ -271,7 +271,7 @@
       </tr>
       {% endfor %}
       {% if report.estimate.total_text %}
-      <tr class="est-total"><td class="lbl">합계 (예상 범위)</td><td class="amt">{{ report.estimate.total_text }}</td></tr>
+      <tr class="est-total"><td class="lbl">{{ '소계' if report.estimate.partial else '합계' }}{% if report.estimate.vat_included %} (부가세 포함){% endif %}</td><td class="amt">{{ report.estimate.total_text }}</td></tr>
       {% endif %}
     </table>
     {% endif %}

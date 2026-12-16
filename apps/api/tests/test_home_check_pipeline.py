@@ -15,6 +15,7 @@ from src.services.home_check import (
     _judge,
     _merge_change_history,
     _summarize_exclusive,
+    _issued_heading_detail,
     _summarize_heading,
 )
 from src.services.seumteo.client import _to_exclusive, _to_heading
@@ -50,6 +51,28 @@ def _judge_result(worker_excl: dict, worker_head: dict | None):
     head = _to_heading(worker_head) if worker_head is not None else None
     _ev, viol, signal, caution = _judge(excl)
     return excl, head, signal, viol, caution
+
+
+def test_issued_heading_proof():
+    row = {"resType": "표제부동별세대수", "resContents": "179"}
+    valid = {
+        "comm_unique_no": "heading",
+        "original_pdf_base64": "cGRm",
+        "detail_list": [row],
+    }
+    assert _issued_heading_detail(_to_heading(valid)) == {
+        "dong_households": 179,
+        "source": "issued_heading_pdf",
+    }
+    for patch in (
+        {"comm_unique_no": None},
+        {"original_pdf_base64": None},
+        {"detail_list": [row, row]},
+        {"detail_list": [{**row, "resContents": "0"}]},
+        {"detail_list": [{**row, "resType": "세대수"}]},
+        {"detail_list": [{**row, "resContents": "165세대"}]},
+    ):
+        assert _issued_heading_detail(_to_heading({**valid, **patch})) == {}
 
 
 def test_mapping_produces_codef_dataclasses():

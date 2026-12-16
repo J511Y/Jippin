@@ -13,10 +13,53 @@ from __future__ import annotations
 import unittest
 
 from src.flow import (
+    _heading_households,
     _parse_exclusive_detail_pdf,
     _parse_heading_detail_pdf,
     _pdf_page_texts,
 )
+
+
+class TestHeadingHouseholds(unittest.TestCase):
+    title = "집합건축물대장(표제부, 갑)\n"
+    row = "명칭 예시아파트 제0107동\n호수/가구수/세대수\n3호/9가구/175세대"
+
+    def parse(self, *texts: str, issued: str = "107동") -> int | None:
+        return _heading_households(list(texts), requested="107", issued=issued)
+
+    def test_count_not_units_or_families(self) -> None:
+        self.assertEqual(self.parse(self.title + self.row, self.row), 175)
+        self.assertEqual(
+            self.parse(self.title + self.row.replace("175세대", "1,005 세\n대")), 1005
+        )
+        self.assertEqual(
+            self.parse(self.title + "명칭 예시아파트107동 호수/가구수/세대수0호/0가구/108세대"), 108
+        )
+
+    def test_heading_footnote_is_not_a_summary_register(self) -> None:
+        footnote = "※ 표시 항목은 총괄표제부가 있는 경우에는 적지 않습니다."
+        self.assertEqual(self.parse(footnote + self.title + self.row, self.row), 175)
+        self.assertIsNone(self.parse(footnote + self.title + self.row, "집합건축물대장(총괄표제부)"))
+        self.assertIsNone(self.parse(self.title, self.row))
+
+
+    def test_no_ambiguous_evidence(self) -> None:
+        self.assertIsNone(self.parse(self.title + self.row, issued="207동"))
+        for texts in (
+            (self.row,),
+            (self.title + self.row.replace("제0107", "1107"),),
+            (self.title + self.row, self.row.replace("175", "176")),
+            (self.title + self.row, self.row.replace("107", "108")),
+            (self.title + self.row.replace("175", "0"),),
+            (self.title + self.row.replace("175", "2,15"),),
+            (self.title + self.row.replace("명칭", "변동사항"),),
+            (self.title.replace("표제부", "총괄표제부") + self.row,),
+            (self.title.replace("표제부", "전유부") + self.row,),
+            (self.title + "변동사항 107동 0호/0가구/107세대",),
+        ):
+            with self.subTest(texts=texts):
+                self.assertIsNone(self.parse(*texts))
+
 
 # 전유부(갑) 1쪽 — 소유자현황(가명) + 전유부분/공용부분 표가 한 쪽에 섞인 실측 레이아웃.
 EXCLUSIVE_PAGE1 = """■ 건축물대장의 기재 및 관리 등에 관한 규칙 [별지 제5호서식] <개정 2023. 8. 1.>

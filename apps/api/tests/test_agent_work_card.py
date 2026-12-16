@@ -79,8 +79,17 @@ async def tool_fixture(monkeypatch, *, enabled=True):
 
 async def test_confirm_auto_card_once_per_revision(monkeypatch):
     _, rid, fake, ctx, tools = await tool_fixture(monkeypatch)
+    from src.agent import tools as agent_tools
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(
+        agent_tools,
+        "check_building_register_impl",
+        AsyncMock(return_value={"status": "querying"}),
+    )
+    ctx.user_message = "테스트로 1 101동 101호"
     result = await tools["confirm_address"].ainvoke(
-        {"road_address": "테스트로 1", "unit_ho": "101"}
+        {"road_address": "테스트로 1", "building_dong": "101", "unit_ho": "101"}
     )
     assert result["floorplan_card"] is result["await_attachment"] is True
     assert "revision-" not in str(result)
@@ -94,6 +103,7 @@ async def test_confirm_auto_card_once_per_revision(monkeypatch):
         reply["floorplan_guidance"] == result["floorplan_guidance"] for reply in replies
     )
     assert len(fake.agent_runs[rid]["pending_ui"]) == 1
+    ctx.user_message = "201호로 바꿀게요."
     await tools["confirm_address"].ainvoke({"unit_ho": "201"})
     cards, _ = ctx.drain_ui()
     assert [c["elements"]["fp"]["props"] for c in cards] == [
@@ -106,6 +116,7 @@ async def test_confirm_auto_card_once_per_revision(monkeypatch):
 async def test_disabled_or_missing_address_allows_upload(monkeypatch, enabled):
     _, _, _, ctx, tools = await tool_fixture(monkeypatch, enabled=enabled)
     if not enabled:
+        ctx.user_message = "테스트로 1"
         res = await tools["confirm_address"].ainvoke({"road_address": "테스트로 1"})
         assert not res.get("floorplan_card")
     request = await tools["emit_floorplan_request"].ainvoke({})
@@ -125,6 +136,7 @@ async def test_existing_asset_skips_search_and_permits_replacement(monkeypatch):
     sid, _, fake, ctx, tools = await tool_fixture(monkeypatch)
     aid = uuid.uuid4()
     fake.sessions[sid]["selected_floorplan_asset_id"] = aid
+    ctx.user_message = "테스트로 1"
     await tools["confirm_address"].ainvoke({"road_address": "테스트로 1"})
     assert not ctx.pending_ui_components
     result = await tools["emit_floorplan_request"].ainvoke({"reason": "다른 도면"})
@@ -134,6 +146,16 @@ async def test_existing_asset_skips_search_and_permits_replacement(monkeypatch):
         "prior_asset_id": str(aid),
         "reason": "다른 도면",
     }
+
+
+async def test_work_asset_does_not_offer_a_second_upload(monkeypatch):
+    sid, _, fake, ctx, tools = await tool_fixture(monkeypatch)
+    aid = uuid.uuid4()
+    fake.sessions[sid]["selected_floorplan_asset_id"] = aid
+    fake.floorplan_assets[aid] = {"object_key": f"owner/{sid}/work/{aid}.as-built.jpg"}
+    result = await tools["emit_floorplan_request"].ainvoke({"reason": "다른 도면"})
+    assert not result["floorplan_card"]
+    assert "전문가" in result["floorplan_guidance"] and not ctx.pending_ui_components
 
 
 async def test_model_cannot_supply_own_address_revision(monkeypatch):

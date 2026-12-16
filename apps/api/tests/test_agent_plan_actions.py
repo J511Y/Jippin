@@ -77,6 +77,7 @@ async def setup_session(monkeypatch, *, enabled=True):
     )
     monkeypatch.setattr(runner, "get_settings", lambda: settings)
     monkeypatch.setattr(work_floorplans, "get_settings", lambda: settings)
+    monkeypatch.setattr(main_flow, "get_settings", lambda: settings)
     args = dict(session_id=session["id"], owner_user_id=owner, owner_is_anonymous=True)
     return fake, args
 
@@ -114,11 +115,11 @@ async def test_plan_buttons_are_durable_and_do_not_call_model_or_submit_a_lead(
     assert address["apartment_name"] == NAME
     assert not address["unit_ho"]
     fp = answers[0]["ui_components"][0]["elements"]["fp"]
-    assert fp["props"]["work_address_revision"] == work_floorplans.address_revision(
-        address
-    )
+    assert fp["props"][
+        "work_address_revision"
+    ] == "unit:" + work_floorplans.address_revision(address)
     assert ROAD not in str(answers)
-    assert "좌우 방향" in answers[0]["content"]
+    assert "호수 또는 라인" in answers[0]["content"]
     assert len(answers[0]["content"]) < 65
     assert fake.agent_runs[rid]["pending_ui"] == []
     assert fake.agent_runs[rid]["current_step"] == "plan_action"

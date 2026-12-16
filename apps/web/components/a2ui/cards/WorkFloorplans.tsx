@@ -5,6 +5,7 @@ import { IconAlertCircle, IconZoomIn, IconZoomOut } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import { useChatActions } from '@/components/agent/chat-actions';
 import { PlanAddressLookup } from '@/components/agent/PlanAddressLookup';
+import { UnitDetails } from '@/components/agent/UnitDetails';
 
 import {
   isStaleFloorplan,
@@ -14,14 +15,14 @@ import {
 
 type SearchStatus = WorkSearchResult['status'] | 'stale' | 'expired' | 'failed';
 const guidance = {
-  no_match: '일치하는 평면도가 없어요. 다른 주소로 찾거나 직접 올려 주세요.',
-  not_indexed: '등록된 평면도가 없어요. 직접 올려 주세요.',
-  unverified: '아직 준비된 평면도가 없어요. 직접 올리거나 나중에 다시 찾아보세요.',
-  needs_address: '지역과 아파트 이름만 적어 주세요. 동·호수는 필요 없어요.',
-  unavailable: '평면도를 불러오지 못했어요. 다시 찾거나 직접 올려 주세요.',
-  stale: '주소를 다시 선택해 주세요.',
-  expired: '도면이 만료됐어요. 다시 찾거나 직접 올려 주세요.',
-  failed: '선택을 확인하지 못했어요. 대화를 다시 열어 첨부 여부를 확인해 주세요.'
+  no_match: '이 동·라인에 맞는 준공도면이 없어요. 평면도를 직접 올려 주세요.',
+  not_indexed: '이 동·라인은 아직 도면 등록이 끝나지 않았어요.',
+  preparing: '준공도면을 준비 중이에요. 준비되면 여기에 표시돼요.',
+  unverified: '도면 확인이 더 필요해요. 잠시 후 다시 시도해 주세요.',
+  unavailable: '준공도면 조회가 원활하지 않아요.',
+  disabled: '지금은 준공도면을 조회할 수 없어요.',
+  expired: '미리보기가 만료됐어요. 다시 찾아 주세요.',
+  failed: '첨부 여부를 확인하지 못했어요. 대화를 다시 열어 주세요.'
 } as const;
 
 type Props = {
@@ -30,14 +31,29 @@ type Props = {
   disabled: boolean;
   selecting: boolean;
   onConfirm: (token: string) => Promise<void>;
+  onMissing?: (revision: string | null) => void;
 };
 
 /** 서버가 제공한 미리보기끼리 비교한다. 실제 도면은 사용자가 구조를 확인한 뒤에만 연결한다. */
-export function WorkFloorplans({ sessionId, revision, disabled, selecting, onConfirm }: Props) {
+export function WorkFloorplans({ sessionId, revision, disabled, selecting, onConfirm, onMissing }: Props) {
   const actions = useChatActions();
-  const [changeAddress, setChangeAddress] = useState(false);
+  const [changeUnit, setChangeUnit] = useState(false);
+  const session = actions?.session;
+  const address = session?.address;
+  const location = address ? [
+    address.apartment_name,
+    address.building_dong?.replace(/동$/, '') && address.building_dong.replace(/동$/, '') + '동',
+    address.unit_ho ? address.unit_ho.replace(/호$/, '') + '호'
+      : address.building_identity?.unit_line ? address.building_identity.unit_line + '라인' : null
+  ].filter(Boolean).join(' ') : null;
+  const locked = !actions || disabled;
+  const unitRevision = revision.startsWith('unit:') ? revision.slice(5) : session?.work_detail_revision;
+  const needsUnit = revision.startsWith('unit:') ||
+    (revision !== 'needs_address' && session?.work_can_search === false && !!unitRevision);
+  const needsAddress = revision === 'needs_address' ||
+    (session?.work_can_search === false && !unitRevision);
   const lookup = (
-    <PlanAddressLookup disabled={!actions || disabled} onPick={(text, choice) => {
+    <PlanAddressLookup disabled={locked} onPick={(text, choice) => {
       void actions?.sendMessage(text, undefined, choice);
     }} />
   );
@@ -45,81 +61,103 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
   const [result, setResult] = useState<{
     status: SearchStatus;
     candidates: WorkSearchResult['candidates'];
-  } | null>(revision === 'needs_address' ? { status: 'needs_address', candidates: [] } : null);
+  } | null>(null);
   const [index, setIndex] = useState<number | null>(null);
   const [zoom, setZoom] = useState(false);
   const [imageState, setImageState] = useState<'loading' | 'ready' | 'error'>('loading');
 
   useEffect(() => {
-    if (revision === 'needs_address') return;
+    if (needsAddress || needsUnit || changeUnit) return;
     const controller = new AbortController();
     const { signal } = controller;
-    // StrictMode의 가짜 마운트에서 같은 주소로 중복 호출하지 않는다.
-    const timer = window.setTimeout(async () => {
+    let polls = 0;
+    async function load() {
       try {
         const row = await searchWorkFloorplans(sessionId, revision, signal);
-        if (!signal.aborted) setResult(row);
+        if (signal.aborted) return;
+        setResult(row);
+        onMissing?.(row.status === 'no_match' ? revision : null);
+        if (row.status === 'preparing' && polls++ < 8) timer = window.setTimeout(load, 15_000);
       } catch (error) {
-        if (!signal.aborted) {
-          setResult({ status: isStaleFloorplan(error) ? 'stale' : 'unavailable', candidates: [] });
-        }
+        if (signal.aborted) return;
+        onMissing?.(null);
+        setResult({ status: isStaleFloorplan(error) ? 'stale' : 'unavailable', candidates: [] });
       }
-    }, 0);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [sessionId, revision, attempt]);
+    }
+    let timer = window.setTimeout(load, 0);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [sessionId, revision, attempt, needsAddress, needsUnit, changeUnit, onMissing]);
 
+  function resumeLookup() {
+    setResult(null);
+    setChangeUnit(false);
+  }
+  const correctUnit = (
+    <UnitDetails key={unitRevision || revision} revision={unitRevision || revision} disabled={locked}
+      onUnchanged={changeUnit ? resumeLookup : undefined} />
+  );
+  if (needsAddress) return lookup;
+  if (needsUnit) return correctUnit;
+  if (changeUnit) return (
+    <Stack gap="xs">
+      {correctUnit}
+      <Group>
+        <Button variant="light" size="sm" mih={44} disabled={locked}
+          onClick={resumeLookup}>검색으로 돌아가기</Button>
+      </Group>
+    </Stack>
+  );
   if (!result) {
     return (
       <Group gap="xs" role="status" wrap="nowrap">
         <Loader size="xs" />
-        <Text size="sm">입력한 주소로 평면도를 찾고 있어요.</Text>
+        <Text>같은 동·라인의 준공도면을 찾고 있어요.</Text>
       </Group>
     );
   }
   const { status, candidates } = result;
-  if (status === 'disabled') return null;
+  const correction = (
+    <Button variant="subtle" mih={44} disabled={disabled} onClick={() => {
+      setChangeUnit(true);
+      onMissing?.(null);
+    }}>동·호수 수정</Button>
+  );
+  if (status === 'needs_address' || status === 'stale') {
+    return session?.work_detail_revision ? correctUnit : lookup;
+  }
   if (status !== 'found') {
-    const retry = status === 'unavailable' || status === 'expired' || status === 'unverified';
     const error = status === 'failed' || status === 'unavailable';
-    const message = status === 'needs_address' && revision !== 'needs_address'
-      ? guidance.no_match
-      : guidance[status];
     return (
-      <Stack gap="sm">
+      <Stack gap="xs">
+        {location && <Text fw={600}>{location}</Text>}
         {error ? (
           <Alert role="alert" color="danger" icon={<IconAlertCircle size={18} aria-hidden />}>
-            {message}
+            {guidance[status]}
           </Alert>
         ) : (
-          <Text role="status" c="var(--jippin-brand-copy)">{message}</Text>
+          <Text role="status" c="var(--jippin-brand-ink)">{guidance[status]}</Text>
         )}
-        {retry && (
-          <Button
-            size="sm"
-            variant="light"
-            color="jippin"
-            mih={44}
-            style={{ alignSelf: 'flex-start' }}
-            disabled={disabled}
-            onClick={() => {
+        <Group gap="xs">
+          {status !== 'no_match' && (
+            <Button size="sm" variant="light" mih={44} disabled={disabled} onClick={() => {
               setResult(null);
               setAttempt((a) => a + 1);
-            }}
-          >
-            다시 찾기
-          </Button>
-        )}
-        {['needs_address', 'no_match', 'not_indexed', 'unverified', 'stale'].includes(status) && lookup}
+            }}>{status === 'preparing' ? '준비 상태 확인' : '다시 찾기'}</Button>
+          )}
+          {correction}
+          {status !== 'no_match' && status !== 'preparing' && (
+            <Button variant="subtle" mih={44} disabled={locked}
+              onClick={() => void actions?.sendMessage('전문가 확인을 받고 싶어요.')}>
+              전문가 상담
+            </Button>
+          )}
+        </Group>
       </Stack>
     );
   }
 
   const current = index === null ? undefined : candidates[index];
-  const label = (i: number) =>
-    `평면도 ${i + 1} · ${candidates[i]?.kind === 'layout' ? 'AI 참고도' : candidates[i]?.kind === 'as_built' ? '준공 당시' : '공사 전'}`;
+  const label = (i: number) => `준공도면 ${i + 1}`;
   async function confirm() {
     if (!current || imageState !== 'ready' || disabled) return;
     try {
@@ -134,7 +172,7 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
   return (
     <Stack gap="xs">
       <Text role="status">
-        평면도 {candidates.length}개를 찾았어요. 우리 집과 비교해 보세요.
+        {location && <strong>{location} · </strong>}준공도면 {candidates.length}장을 찾았어요.
       </Text>
       <div className="chat-plan__previews">
         {candidates.map((item, i) => (
@@ -165,18 +203,7 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
           </button>
         ))}
       </div>
-      <Group gap="xs">
-        <Button
-          variant="subtle"
-          mih={44}
-          disabled={disabled}
-          aria-expanded={changeAddress}
-          onClick={() => setChangeAddress((open) => !open)}
-        >
-          {changeAddress ? '주소 찾기 닫기' : '다른 주소로 찾기'}
-        </Button>
-      </Group>
-      {changeAddress && lookup}
+      <Group gap="xs">{correction}</Group>
       <Modal
         opened={!!current}
         onClose={() => { if (!selecting) setIndex(null); }}
@@ -184,17 +211,17 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
         size="xl"
         classNames={{ title: 'chat-plan-dialog__title', body: 'chat-plan-dialog__body' }}
         centered
+        transitionProps={{ duration: 0, exitDuration: 0 }}
         closeButtonProps={{ 'aria-label': '닫기', disabled: selecting, size: 44 }}
       >
         {current && index !== null && (
           <Stack gap="sm">
             <Text style={{ wordBreak: 'keep-all' }}>
-              {current.kind === 'layout' && 'AI가 다시 그린 참고도예요. '}
-              현관·방·발코니 위치와 좌우 방향을 확인하세요. 다르거나 확실하지 않으면 선택하지 마세요.
+              현관·방·발코니 배치와 좌우 방향이 같을 때만 선택하세요.
             </Text>
             {imageState === 'error' ? (
               <Alert color="danger" icon={<IconAlertCircle size={18} aria-hidden />}>
-                미리보기를 열지 못했어요. 다른 평면도를 확인하거나 직접 올려 주세요.
+                미리보기를 열지 못했어요. 잠시 후 다시 확인해 주세요.
               </Alert>
             ) : (
               <>

@@ -1,4 +1,4 @@
-"""Serial, resumable Work-side inference. Reconcile by file version, publish geometry only."""
+"""Serial, resumable redaction of Work as-built drawings on the private host."""
 
 import json
 import os
@@ -7,8 +7,7 @@ import time
 from collections import Counter
 from uuid import UUID
 
-from layout import QUALITY_VERSION, VERSION, geometry, render
-from local_walls import infer
+from asbuilt import VERSION, prepare_original
 from work import digest, source
 
 
@@ -43,18 +42,20 @@ def version(row):
 
 _HOLD_GROUPS = {
     "insufficient evidence": "confidence",
-    "invalid structure": "structure",
+    "invalid structure": "quality",
     "unusual bounds": "bounds",
-    "unexpected density": "density",
-    "incomplete segmentation": "incomplete",
-    "empty segmentation": "incomplete",
-    "no walls": "incomplete",
+    "incomplete segmentation": "quality",
+    "title block": "privacy",
+    "residual text": "privacy",
+    "oversized mask": "privacy",
+    "unverified sheet": "privacy",
+    "bad mask": "privacy",
     "oversize": "bounds",
 }
 
 
-class LayoutHeld(ValueError):
-    """The current model rejected these bytes. Retry on file, model or quality policy change."""
+class DrawingHeld(ValueError):
+    """The sheet needs review or a new source/version before it can be offered."""
 
     def __init__(self, group=None):
         self.group = group if group in _HOLD_GROUPS.values() else "other"
@@ -65,7 +66,7 @@ def deferred_stats(delayed):
     # Never copy images, paths, exception messages or file IDs into progress.
     groups = Counter()
     for v in delayed.values():
-        if v.get("reason") == "LayoutHeld":
+        if v.get("reason") == "DrawingHeld":
             group = v.get("group")
             groups[group if group in _HOLD_GROUPS.values() else "other"] += 1
         else:
@@ -73,41 +74,41 @@ def deferred_stats(delayed):
     return {"deferred": len(delayed), "deferred_groups": dict(groups)}
 
 
-def make_layout(row, folder, handler):
-    _, raw = source(row)
+def prepare_drawing(row, folder, handler):
+    kind, raw = source(row)
+    if kind != "as_built":
+        raise DrawingHeld()
     key = digest(raw)
     target = folder / (key + ".json")
     cached = read(target)
     changed = cached.get("version") != VERSION or cached.get("source_sha256") != key
     if not changed and cached.get("held"):
-        if cached.get("quality_version") == QUALITY_VERSION:
-            raise LayoutHeld(cached.get("group"))
-        # Earlier holds contain no geometry. Re-evaluate just once per hash.
-        changed = True
-    model = handler() if changed else None
-    try:
-        if changed:
-            cached = {"version": VERSION, **infer(model, raw)}
-        data = geometry(cached["result"])
-        render(data)
-    except ValueError as exc:
-        # A failed quality check must not consume another inference per duplicate.
-        # Model startup, mount and I/O failures remain retryable.
-        held = LayoutHeld(_HOLD_GROUPS.get(str(exc)))
-        atomic(
-            target,
-            {
-                "version": VERSION,
-                "source_sha256": key,
-                "held": True,
-                "quality_version": QUALITY_VERSION,
-                "group": held.group,
-            },
-        )
-        raise held from None
+        raise DrawingHeld(cached.get("group"))
     if changed:
+        model = handler()
+        try:
+            recipe = prepare_original(model, raw)
+        except ValueError as exc:
+            held = DrawingHeld(_HOLD_GROUPS.get(str(exc)))
+            atomic(
+                target,
+                {
+                    "version": VERSION,
+                    "source_sha256": key,
+                    "held": True,
+                    "group": held.group,
+                },
+            )
+            raise held from None
+        cached = {"version": VERSION, "source_sha256": key, **recipe}
         atomic(target, cached)
-    return {"sha": key, "case": str(row["case_id"]), "version": version(row)}
+    return {
+        "sha": key,
+        "case": str(row["case_id"]),
+        "version": version(row),
+        "policy": VERSION,
+        "output": cached["output"],
+    }
 
 
 def cycle(
@@ -142,12 +143,7 @@ def cycle(
     delayed = {
         k: v
         for k, v in read(errors).items()
-        if k in active
-        and v["version"] == version(active[k])
-        and (
-            v.get("reason") != "LayoutHeld"
-            or v.get("quality_version") == QUALITY_VERSION
-        )
+        if k in active and v["version"] == version(active[k])
     }
     counts = {"processed": 0, "held": 0}
     jobs = []
@@ -155,7 +151,7 @@ def cycle(
         failure = delayed.get(key, {})
         if (
             key in ready
-            or failure.get("reason") == "LayoutHeld"
+            or failure.get("reason") == "DrawingHeld"
             or failure.get("until", 0) > now()
         ):
             continue
@@ -185,7 +181,7 @@ def cycle(
             )
         row = active[key]
         try:
-            ready[key] = make_layout(row, folder, handler)
+            ready[key] = prepare_drawing(row, folder, handler)
             atomic(index, ready)
             delayed.pop(key, None)
             (folder / "priority" / key).unlink(missing_ok=True)
@@ -195,8 +191,7 @@ def cycle(
                 "until": now() + (86400 if isinstance(exc, ValueError) else 1800),
                 "version": version(row),
                 "reason": type(exc).__name__,
-                "quality_version": QUALITY_VERSION,
-                "group": exc.group if isinstance(exc, LayoutHeld) else "retry",
+                "group": exc.group if isinstance(exc, DrawingHeld) else "retry",
             }
             counts["held"] += 1
     atomic(errors, delayed)
@@ -217,8 +212,10 @@ def offline_model(path):
         HF_HUB_DISABLE_PROGRESS_BARS="1",
         TOKENIZERS_PARALLELISM="false",
     )
+    import cv2
     import torch
     from handler import EndpointHandler
 
+    cv2.setNumThreads(1)
     torch.set_num_threads(int(os.getenv("WORK_THREADS", "1")))
     return EndpointHandler(str(path.resolve()))
