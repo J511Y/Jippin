@@ -354,3 +354,66 @@ def test_corrupt_approvals_cannot_escape_the_read_limit(env, monkeypatch):
     monkeypatch.setattr(bridge, "verified", stale)
     assert client.post(SEARCH, json=ADDRESS).json()["status"] == "unverified"
     assert len(reads) == 12
+
+
+@pytest.mark.parametrize(
+    "lot",
+    [
+        "서울특별시 강서구 가상동 101-3",
+        "서울 강서구 가상동 101-3 가상 아파트",
+        "서울 강서구 가상동 101-3 (가상아파트)",
+    ],
+)
+def test_jibun_building_caption_preserves_address_and_unit(env, lot):
+    client, _, _ = env
+    item = add(env)
+    item["jibun_addr"] = "서울특별시 강서구 가상동 101-3 가상아파트"
+    address = {**ADDRESS, "jibun_address": lot}
+    result = client.post(SEARCH, json=address).json()
+    assert result["status"] == "found"
+    pick = {**address, "sha256": result["candidates"][0]["sha256"]}
+    assert client.post(SELECT, json=pick).status_code == 200
+    item["jibun_addr"] = "서울 강서구 가상동 101-30 가상아파트"
+    assert client.post(SELECT, json=pick).status_code == 409
+    item["jibun_addr"] = "서울 강서구 가상동 101-3 가상아파트"
+    item["ho"] = "1803"
+    assert client.post(SELECT, json=pick).status_code == 409
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "101",
+        "101-30",
+        "산101-3",
+        "101-3 다른 아파트",
+        "101-3 외 1필지",
+        "101-3 102동",
+        "101-3 102동502호",
+        "101-3 103-1",
+        "101-3 서울 강서구 다른동 3",
+        "가상 아파트",
+    ],
+)
+def test_never_ignore_a_lot_conflict_even_on_the_same_road(env, other):
+    client, _, _ = env
+    item = add(env)
+    item["jibun_addr"] = "서울 강서구 가상동 101-3 가상아파트"
+    result = client.post(
+        SEARCH, json={**ADDRESS, "jibun_address": "서울 강서구 가상동 " + other}
+    ).json()
+    assert result == {"status": "needs_address", "candidates": []}
+
+
+def test_lot_only_unit_line_and_mountain_prefix(env):
+    client, _, _ = env
+    item = add(env)
+    item["jibun_addr"] = "경기도 가상시 가상읍 가상리 산 24-7 예시아파트"
+    a = {
+        "jibun_address": "경기 가상시 가상읍 가상리 산24-7",
+        "building_dong": "101동",
+        "unit_line": "02",
+    }
+    assert client.post(SEARCH, json=a).json()["status"] == "found"
+    a["jibun_address"] = "경기 가상시 가상읍 가상리 24-7"
+    assert client.post(SEARCH, json=a).json()["status"] == "needs_address"

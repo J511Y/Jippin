@@ -54,7 +54,7 @@ def numeric(text):
     )
 
 
-def detect(img, reader, *, angles=(0, 90, 270), all_text=False):
+def detect(img, reader, *, angles=(0, 90, 270), all_text=False, on_box=None):
     """Return only image-space rectangles, never text. Coords use half-open ends."""
     w, h = img.size
     boxes = set()
@@ -77,6 +77,8 @@ def detect(img, reader, *, angles=(0, 90, 270), all_text=False):
             else:
                 raise ValueError("unsupported angle")
             boxes.add(box)
+            if on_box is not None:
+                on_box(box, word)
     return sorted(boxes)
 
 

@@ -11,7 +11,12 @@ WITH scoped AS MATERIALIZED (
       AND (
         trim(split_part(c.road_addr, '(', 1)) = ANY(%(roads)s::text[])
         OR trim(c.road_address_normalized->>'road_addr_part1') = ANY(%(roads)s::text[])
-        OR trim(split_part(c.jibun_addr, '(', 1)) = ANY(%(lots)s::text[])
+        OR EXISTS (
+            SELECT 1 FROM unnest(%(lots)s::text[]) AS lots(lot)
+            WHERE starts_with(
+                trim(normalize(split_part(c.jibun_addr, '(', 1), NFC)) || ' ', lot || ' '
+            )
+        )
       )
       AND ltrim(upper(regexp_replace(regexp_replace(
               regexp_replace(normalize(c.dong,NFC),'\s+','','g'),'^제(?=[0-9])',''),
@@ -26,7 +31,7 @@ SELECT c.id AS case_id, c.road_addr, c.road1, c.jibun_addr, c.smb_folder_path,
              AND ot.storage_scope = 'case_folder' AND ot.deleted_at IS NULL
              AND ot.missing_at IS NULL
              AND lower(normalize(regexp_replace(ot.local_path,'^.*/',''), NFC))
-                 ~ '^준공도면[.](pdf|dwg|dxf|tiff?|bmp|webp|heic|heif|hwp|hwpx|gif)$'
+                 ~ '^준공도면[[:space:]]*[.](jpg|jpeg|png|pdf|dwg|dxf|tiff?|bmp|webp|heic|heif|hwp|hwpx|gif)$'
        ) AS held_format,
        f.id IS NOT NULL OR EXISTS (
            SELECT 1 FROM files ix WHERE ix.case_id = c.id
