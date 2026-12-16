@@ -11,7 +11,17 @@ import watch
 import work
 
 
-def test_real_pixel_redaction_revalidation_and_withdrawal(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "filename,fmt",
+    [
+        ("준공도면.JPG", "JPEG"),
+        ("준공도면.jpeg", "JPEG"),
+        ("준공도면.png", "PNG"),
+    ],
+)
+def test_real_pixel_redaction_revalidation_and_withdrawal(
+    tmp_path, monkeypatch, filename, fmt
+):
     import asbuilt
     from PIL import ImageDraw
 
@@ -27,14 +37,14 @@ def test_real_pixel_redaction_revalidation_and_withdrawal(tmp_path, monkeypatch)
     fp = BytesIO()
     exif = Image.Exif()
     exif[270] = "PRIVATE"
-    img.save(fp, "JPEG", exif=exif)
+    img.save(fp, fmt, exif=exif)
     raw = fp.getvalue()
     calls = []
 
     def prepare(model, data):
         calls.append(True)
         masks = [[195, 115, 225, 145]]
-        body = asbuilt.encode(work.image(data), masks)
+        body = asbuilt.encode(work.source_image(data), masks)
         return {"crop": [0, 0, 700, 600], "masks": masks, "output": work.digest(body)}
 
     monkeypatch.setattr(processor, "prepare_original", prepare)
@@ -44,7 +54,7 @@ def test_real_pixel_redaction_revalidation_and_withdrawal(tmp_path, monkeypatch)
         {
             "case_id": uuid4(),
             "file_id": uuid4(),
-            "local_path": "private/준공도면.JPG",
+            "local_path": "private/" + filename,
             "size_bytes": len(raw),
             "filesystem_modified_at": "a",
             "road1": None,
@@ -72,7 +82,8 @@ def test_real_pixel_redaction_revalidation_and_withdrawal(tmp_path, monkeypatch)
     assert b"PRIVATE" not in body and work.digest(body) == sel.sha256
     assert work.image(body).getpixel((215, 130))[0] > 250
     assert work.image(body).getpixel((123, 300))[0] < 50
-    assert work.image(raw).getpixel((215, 130))[0] < 10
+    assert body.startswith(b"\xff\xd8")
+    assert work.source_image(raw).getpixel((215, 130))[0] < 10
     raw = b"CHANGED"
     assert bridge.select(sel).status_code == 409
     raw = fp.getvalue()
@@ -316,3 +327,120 @@ def test_reconsider_previous_policy_hold_once_per_hash(tmp_path, monkeypatch):
     assert stats["deferred"] == 0 and stats["available"] == 2 and stats["unique"] == 1
     assert calls == [b"same"]
     assert processor.read(tmp_path / (key + ".json"))["version"] == processor.VERSION
+
+
+def synthetic_rows(n):
+    return [
+        {
+            "case_id": uuid4(),
+            "file_id": uuid4(),
+            "local_path": "example/준공도면.png",
+            "size_bytes": 4,
+            "filesystem_modified_at": 1,
+        }
+        for _ in range(n)
+    ]
+
+
+def test_on_demand_wakes_idle_without_db_queries(tmp_path, monkeypatch):
+    waited = []
+    first = str(uuid4())
+
+    def tick(s):
+        waited.append(s)
+        if len(waited) == 2:
+            bridge.prioritize(tmp_path, first)
+
+    bridge.prioritize(tmp_path, "not-an-id")
+    monkeypatch.setattr(watch.time, "sleep", tick)
+    monkeypatch.setattr(watch, "rows", lambda _: pytest.fail("idle DB polling"))
+    watch.wait_for_request(tmp_path)
+    assert waited == [1, 1]
+    assert processor.requested_files(tmp_path) == {first}
+    processor.cycle([], tmp_path, lambda: None)
+    assert not processor.requested_files(tmp_path)
+    watch.wait_for_request(tmp_path, seconds=3)
+    assert len(waited) == 5
+
+
+def test_live_request_preempts_next_bulk_item(tmp_path, monkeypatch):
+    rows = synthetic_rows(5)
+    called = []
+
+    def prepare(row, folder, handler):
+        called.append(row)
+        if len(called) == 1:
+            bridge.prioritize(folder, str(rows[-1]["file_id"]))
+        key = work.digest(str(row["file_id"]).encode())
+        processor.atomic(folder / (key + ".json"), {})
+        return {
+            "case": str(row["case_id"]),
+            "version": processor.version(row),
+            "sha": key,
+        }
+
+    monkeypatch.setattr(processor, "prepare_drawing", prepare)
+    started = []
+    first = processor.cycle(
+        rows, tmp_path, None, bulk=True, limit=5, on_start=started.append
+    )
+    assert called == [rows[0]]
+    assert first["queued"] == 4 and first["processed"] == 1
+    next_batch = processor.cycle(rows, tmp_path, None, bulk=True, limit=5)
+    assert called == [rows[0], rows[-1], *rows[1:4]]
+    assert next_batch["available"] == 5 and next_batch["queued"] == 0
+    assert not processor.requested_files(tmp_path)
+
+
+@pytest.mark.parametrize("permanent", [True, False])
+def test_retry_priority_without_spinning(tmp_path, monkeypatch, permanent):
+    rows = synthetic_rows(1)
+    file_id = str(rows[0]["file_id"])
+    calls = []
+
+    def prepare(row, folder, handler):
+        calls.append(1)
+        if permanent:
+            raise processor.DrawingHeld("privacy")
+        raise OSError("sample")
+
+    monkeypatch.setattr(processor, "prepare_drawing", prepare)
+    bridge.prioritize(tmp_path, file_id)
+
+    def step(t):
+        return processor.cycle(rows, tmp_path, None, now=lambda: t)
+
+    assert step(10)["held"] == 1
+    assert not processor.requested_files(tmp_path)
+    bridge.prioritize(tmp_path, file_id)
+    assert step(11)["held"] == 0
+    assert not processor.requested_files(tmp_path)
+    assert step(1810)["held"] == int(not permanent)
+    assert len(calls) == (1 if permanent else 2)
+    rows[0]["filesystem_modified_at"] += 1
+    bridge.prioritize(tmp_path, file_id)
+    assert step(1812)["held"] == 1
+    assert not processor.requested_files(tmp_path)
+
+
+def test_six_sheet_backlog_shares_one_snapshot(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    rows = synthetic_rows(7)
+    rows[0]["case_id"] = rows[1]["case_id"]
+    reads, calls = [], []
+    (tmp_path / "backlog").touch()
+
+    def prepare(row, folder, handler):
+        calls.append(row)
+        raise processor.DrawingHeld("privacy")
+
+    monkeypatch.setattr(watch, "intake", lambda _: (set(), {}))
+    monkeypatch.setattr(watch, "rows", lambda q: reads.append(q) or rows)
+    monkeypatch.setattr(processor, "prepare_drawing", prepare)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = watch.run_cycle(tmp_path, None, pool)
+    assert reads == [watch.COMPLETED]
+    assert calls == [rows[0], *rows[2:]]
+    assert result["held"] == result["deferred"] == 6
+    assert result["queued"] == 1 and result["processing"] == 0

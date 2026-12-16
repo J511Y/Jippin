@@ -20,6 +20,14 @@ WITH scoped AS MATERIALIZED (
 SELECT c.id AS case_id, c.road_addr, c.road1, c.jibun_addr, c.smb_folder_path,
        c.dong, c.ho, f.id AS file_id, f.local_path, f.size_bytes,
        f.filesystem_modified_at, f.usable,
+       -- A known sheet in another format is held, never sent to the reader.
+       f.id IS NULL AND EXISTS (
+           SELECT 1 FROM files ot WHERE ot.case_id = c.id
+             AND ot.storage_scope = 'case_folder' AND ot.deleted_at IS NULL
+             AND ot.missing_at IS NULL
+             AND lower(normalize(regexp_replace(ot.local_path,'^.*/',''), NFC))
+                 ~ '^준공도면[.](pdf|dwg|dxf|tiff?|bmp|webp|heic|heif|hwp|hwpx|gif)$'
+       ) AS held_format,
        f.id IS NOT NULL OR EXISTS (
            SELECT 1 FROM files ix WHERE ix.case_id = c.id
              AND ix.storage_scope = 'case_folder' AND ix.deleted_at IS NULL
@@ -32,7 +40,8 @@ LEFT JOIN LATERAL (
     FROM files
     WHERE case_id = c.id AND storage_scope='case_folder'
       AND deleted_at IS NULL AND missing_at IS NULL
-      AND lower(normalize(trim(regexp_replace(local_path,'^.*/','')), NFC)) = '준공도면.jpg'
+      AND lower(normalize(regexp_replace(local_path,'^.*/',''), NFC))
+          IN ('준공도면.jpg','준공도면.jpeg','준공도면.png')
 ) f ON true
 WHERE c.unit_no ~ '^[0-9]{3,5}$' AND length(ltrim(c.unit_no,'0')) >= 3
   AND right(c.unit_no,2) = %(line)s

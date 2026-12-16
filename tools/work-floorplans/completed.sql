@@ -17,5 +17,5 @@ WHERE c.deleted_at IS NULL AND c.status <> 'canceled'
   AND f.size_bytes BETWEEN 1 AND 33554432
   AND f.pixel_width IS DISTINCT FROM 0 AND f.pixel_height IS DISTINCT FROM 0
   AND lower(normalize(regexp_replace(f.local_path, '^.*/', ''), NFC))
-      = '준공도면.jpg'
+      IN ('준공도면.jpg','준공도면.jpeg','준공도면.png')
 ORDER BY p.completed_at DESC NULLS LAST, f.last_seen_at DESC NULLS LAST, f.id;
