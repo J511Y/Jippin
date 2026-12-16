@@ -25,6 +25,8 @@ async def test_empty_lookup_offers_retry_and_upload_without_searching_previous_h
     )
     response = await tools["search_address"].ainvoke({"keyword": "가상 단지"})
     assert response["floorplan_card"] and response["await_attachment"]
+    assert "지역과 아파트 이름" in response["floorplan_guidance"]
+    assert "가상 단지" not in response["floorplan_guidance"]
     await tools["emit_floorplan_request"].ainvoke({})
     saved = db.agent_runs[run_id]["pending_ui"]
     assert len(saved) == len(ctx.pending_ui_components) == 1
@@ -50,6 +52,7 @@ async def test_address_lookup_skips_irrelevant_floorplan_request(monkeypatch, ki
     )
     result = await tools["search_address"].ainvoke({"keyword": "가상 단지"})
     assert not result.get("floorplan_card")
+    assert "floorplan_guidance" not in result
     assert not ctx.pending_ui_components
 
 

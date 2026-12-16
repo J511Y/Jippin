@@ -65,6 +65,7 @@ async function openPlan() {
 describe('평면도 선택', () => {
   it('주소가 없는 첫 요청도 주소 찾기와 상담을 제공하고 빈 주소로 조회하지 않는다', async () => {
     render(card({ revision: 'needs_address' }));
+    expect(screen.getByText(/평면도가 없어도.*지역과 아파트 이름.*동·호수/)).toBeTruthy();
     expect(screen.getByRole('button', {name: '주소 찾기'})).toBeTruthy();
     fireEvent.click(screen.getByRole('button', {name: '도면 없이 상담하는 방법 보기'}));
     expect(sendMessage).toHaveBeenCalledWith(expect.stringContaining('도면 없이 상담'));
@@ -169,6 +170,30 @@ describe('평면도 선택', () => {
     expect(post).toHaveBeenCalledTimes(1);
   });
 
+  it('주소 조회 중에는 진행을 알리고 중복 요청을 막은 뒤 다시 입력할 수 있다', async () => {
+    let finish!: () => void;
+    searchAddress.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ total_count: 0, items: [] });
+    }));
+    render(card({ revision: 'needs_address' }));
+    const input = screen.getByLabelText('지역과 아파트 이름') as HTMLInputElement;
+    const submit = screen.getByRole('button', { name: '주소 찾기' }) as HTMLButtonElement;
+    fireEvent.change(input, { target: { value: '가상구 테스트' } });
+    fireEvent.click(submit);
+    expect(screen.getByText('주소를 찾고 있어요.').getAttribute('role')).toBe('status');
+    expect(submit.getAttribute('aria-busy')).toBe('true');
+    expect(input.disabled && submit.disabled).toBe(true);
+    fireEvent.click(submit);
+    fireEvent.submit(submit.form!);
+    expect(searchAddress).toHaveBeenCalledOnce();
+    finish();
+    await screen.findByText(/검색 결과가 없어요/);
+    expect(screen.queryByText('주소를 찾고 있어요.')).toBeNull();
+    expect(submit.getAttribute('aria-busy')).toBe('false');
+    expect(input.disabled || submit.disabled).toBe(false);
+    expect(input.value).toBe('가상구 테스트');
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
   it('주소가 부족하면 선택한 도로명주소만 대화로 보낸다', async () => {
     post.mockResolvedValueOnce({ data: { status: 'needs_address', candidates: [] } });
     searchAddress.mockResolvedValueOnce({ total_count: 1, items: [

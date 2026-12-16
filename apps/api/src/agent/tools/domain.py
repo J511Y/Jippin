@@ -902,10 +902,33 @@ async def emit_floorplan_request_impl(
         props["work_address_revision"] = revision
     elif isinstance(reason, str) and reason.strip():
         props["reason"] = reason.strip()
+    # 모델에는 실제 열린 카드의 다음 행동만 알려 준다. 주소, 서명, 후보,
+    # 도면 유무는 도구 결과나 체크포인트에 복사하지 않는다.
+    if revision == "needs_address":
+        guidance = (
+            "지금 열어 둔 카드의 첫 단계는 주소 찾기입니다. 답변에 ‘평면도가 없어도 "
+            "지역과 아파트 이름으로 주소를 찾아보세요’라고 안내하세요. 직접 올리라고 "
+            "요청하지 마세요. 동·호수와 연락처도 필요하지 않습니다."
+        )
+    elif revision:
+        guidance = (
+            "선택한 주소로 확인하는 카드입니다. 다시 주소를 묻지 마세요. 후보가 "
+            "보이면 방 배치, 좌우 방향과 발코니가 맞을 때만 선택하도록 안내하세요."
+        )
+    else:
+        guidance = (
+            "직접 첨부용 카드입니다. 주소로 도면을 찾을 수 있다고 안내하지 마세요. "
+            "첨부가 어렵다면 상담 방법을 안내하세요."
+        )
+    next_step = {
+        "floorplan_card": True,
+        "await_attachment": True,
+        "floorplan_guidance": guidance,
+    }
     # 한 턴에 confirm_address와 명시적 요청이 겹쳐도 같은 카드가 두 번 검색하지 않는다.
     key = (ok, asset_id, revision)
     if key in run_context.floorplan_requests:
-        return _ok(floorplan_card=True, duplicate=True, await_attachment=True)
+        return _ok(duplicate=True, **next_step)
     spec = {
         "root": "fp",
         "elements": {"fp": {"type": "FloorplanRequest", "props": props}},
@@ -914,7 +937,7 @@ async def emit_floorplan_request_impl(
     result = await emit_ui_component_impl(
         run_context=run_context, run_id=run_id, components=[spec]
     )
-    return {**result, "floorplan_card": True, "await_attachment": True}
+    return {**result, **next_step}
 
 
 #: judgment_schema.wall_objects.wall_type → 오버레이 class_name (재구성 폴백용 역매핑).
