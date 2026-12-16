@@ -4,7 +4,10 @@ import { z } from 'zod';
 import { apiClient } from '@/lib/api-client';
 import type { FloorplanAssetResponse } from './api';
 
-// 이 응답은 메모리에서만 쓴다. 주소·도면·선택 토큰은 메시지나 URL로 보내지 않는다.
+// 고객이 주소 찾기에서 누른 공개 주소만 채팅의 표시 문장과 함께 보낸다.
+export type WorkAddressChoice = { road_address: string; apartment_name?: string };
+
+// 도면 검색 응답은 메모리에서만 쓴다. 미리보기와 선택 토큰은 채팅이나 URL로 보내지 않는다.
 const searchResult = z.object({
   status: z.enum(['disabled', 'found', 'no_match', 'not_indexed', 'unverified', 'needs_address', 'unavailable']),
   candidates: z.array(z.object({

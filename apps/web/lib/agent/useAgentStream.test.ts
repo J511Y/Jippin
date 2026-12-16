@@ -583,11 +583,14 @@ describe('useAgentStream 리뷰 회귀 4라운드 (Codex PR #204)', () => {
     const { result } = renderHook(() => useAgentStream('s1', { activeRunPollMs: 5 }));
     await waitFor(() => expect(calls.some((c) => c.url === `${BASE}/runs/active`)).toBe(true));
     await act(async () => {
-      await result.current.send('새 질문');
+      await result.current.send('새 질문', undefined, { road_address: '서울 가상로 12' });
     });
 
+    const pick = calls.find((c) => c.url === `${BASE}/runs` && c.method === 'POST');
+    expect(JSON.parse(pick?.body ?? '{}').metadata).toEqual({ work_address: { road_address: '서울 가상로 12' } });
     const drain = calls.find((c) => c.url === `${BASE}/runs/run-i/resume`);
     expect(drain?.body ?? '').not.toContain('새 질문'); // no-message drain
+    expect(drain?.body ?? '').not.toContain('work_address');
     expect(result.current.messages.map((m) => m.content)).toEqual(['이전 답(재전송)', '새 질문', '새 답']);
   });
 
