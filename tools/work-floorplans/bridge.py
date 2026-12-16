@@ -36,6 +36,7 @@ from work import (
 
 app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
 slots = BoundedSemaphore(2)
+MAX_RELAY_BODY = 1_400_000
 
 
 @app.middleware("http")
@@ -76,7 +77,8 @@ def verified(row: dict, approval: Approval) -> Plan:
     if digest(masked) != approval.masked or approval.masked == approval.source:
         raise ValueError("stale derivative")
     img = image(masked)
-    analysis = jpeg(img, 4096, 94, 10 * 1024 * 1024)
+    # Hash the bytes the connector can actually deliver when this plan is selected.
+    analysis = jpeg(img, 4096, 94, MAX_RELAY_BODY)
     preview = jpeg(img, 640, 82, 160 * 1024)
     return Plan(kind, digest(analysis), analysis, preview, Fingerprint.of(img))
 
@@ -102,7 +104,7 @@ def automatic(row, folder, expected):
         separators=(",", ":"),
         allow_nan=False,
     ).encode()
-    if len(body) > 1400000:
+    if len(body) > MAX_RELAY_BODY:
         raise ValueError("frame budget")
     return Plan(
         "layout",

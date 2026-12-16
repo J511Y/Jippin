@@ -12,7 +12,7 @@ from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from bridge import search, select
+from bridge import MAX_RELAY_BODY, search, select
 from work import Address, Selection
 
 
@@ -28,7 +28,7 @@ def dispatch(frame, cipher):
             )
         else:
             raise ValueError("action")
-        if len(body) > 1400000:
+        if len(body) > MAX_RELAY_BODY:
             body = b"unavailable"
     except Exception:
         body = b"unavailable"
