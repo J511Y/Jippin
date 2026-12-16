@@ -405,6 +405,81 @@ def test_never_ignore_a_lot_conflict_even_on_the_same_road(env, other):
     assert result == {"status": "needs_address", "candidates": []}
 
 
+@pytest.mark.parametrize(
+    ("old", "district", "other"),
+    [
+        ("광주광역시", "북구", "서구"),
+        ("광주", "광산구", "북구"),
+        ("전라남도", "순천시", "여수시"),
+        ("전남", "담양군", "장성군"),
+    ],
+)
+def test_integrated_province_keeps_district_lot_and_unit(env, old, district, other):
+    client, _, _ = env
+    item = add(env)
+    new = "전남광주통합특별시"
+    road, lot = f"{district} 가상로 12", f"{district} 가상동 13-2"
+    item.update(road_addr=f"{old} {road}", jibun_addr=f"{new} {lot} 가상아파트")
+    address = {
+        "road_address": f"{new} {road}",
+        "jibun_address": f"{old} {lot}",
+        "building_dong": "101동",
+        "unit_line": "02",
+    }
+    params = work.parameters(work.Address(**address))
+    assert item["road_addr"] in params["roads"]
+    assert f"{new} {lot}" in params["lots"]
+    (plan,) = client.post(SEARCH, json=address).json()["candidates"]
+    select = {**address, "sha256": plan["sha256"]}
+    assert client.post(SELECT, json=select).status_code == 200
+    item.update(road_addr=f"{new} {road}", jibun_addr=f"{old} {lot}")
+    old_address = {**address, "road_address": f"{old} {road}"}
+    assert client.post(SEARCH, json=old_address).json()["status"] == "found"
+    assert (
+        client.post(
+            SEARCH,
+            json={
+                **address,
+                "road_address": None,
+                "jibun_address": f"광주특별시 {lot}",
+            },
+        ).json()["status"]
+        == "found"
+    )
+    for update in (
+        {"road_address": f"{new} {other} 가상로 12"},
+        {"road_address": f"{new} {district} 가상로 123"},
+        {"jibun_address": f"{new} {district} 가상동 13-20"},
+        {"jibun_address": f"{old} {lot} {new} 가상아파트"},
+        {"building_dong": "102동"},
+        {"unit_line": "03"},
+        {"unit_line": None},
+    ):
+        assert (
+            client.post(SEARCH, json={**address, **update}).json()["candidates"] == []
+        )
+    item["ho"] = "403"
+    assert client.post(SELECT, json=select).status_code == 409
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "전남 북구",
+        "광주광역시 담양군",
+        "전남광주통합특별시 광주시",
+        "광주특별시 강서구",
+    ],
+)
+def test_integrated_province_never_guesses_unknown_jurisdiction(prefix):
+    assert not work.variants(f"{prefix} 가상로 12")
+    assert not work.parcel(f"{prefix} 가상동 13-2")[0]
+    assert work.variants("경기 광주시 가상로 12") == [
+        "경기 광주시 가상로 12",
+        "경기도 광주시 가상로 12",
+    ]
+
+
 def test_lot_only_unit_line_and_mountain_prefix(env):
     client, _, _ = env
     item = add(env)

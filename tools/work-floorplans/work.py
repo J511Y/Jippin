@@ -40,6 +40,17 @@ PROVINCES = {
     "경남": "경상남도",
     "제주": "제주특별자치도",
 }
+# Only the province prefix changed. Never let the integrated name turn a
+# city/county in Jeonnam into an old Gwangju ward, or vice versa.
+INTEGRATED_NAMES = ("전남광주통합특별시", "광주특별시")
+INTEGRATED_DISTRICTS = {
+    "광주": frozenset("동구 서구 남구 북구 광산구".split()),
+    "전남": frozenset(
+        "목포시 여수시 순천시 나주시 광양시 담양군 곡성군 구례군 고흥군 보성군 화순군 "
+        "장흥군 강진군 해남군 영암군 무안군 함평군 영광군 장성군 완도군 진도군 신안군".split()
+    ),
+}
+PROVINCE_NAMES = set(PROVINCES) | set(PROVINCES.values()) | set(INTEGRATED_NAMES)
 
 
 class Address(BaseModel):
@@ -86,8 +97,16 @@ def variants(value: str | None) -> list[str]:
     if len(parts) < 3 or not re.fullmatch(r"산?\d+(-\d+)?", parts[-1]):
         return []
     for short, full in PROVINCES.items():
-        if parts[0] in (short, full):
-            return [" ".join([p, *parts[1:]]) for p in (short, full)]
+        if short in INTEGRATED_DISTRICTS:
+            if len(parts) < 4 or parts[1] not in INTEGRATED_DISTRICTS[short]:
+                continue
+            prefixes = (short, full, *INTEGRATED_NAMES)
+        else:
+            prefixes = (short, full)
+        if parts[0] in prefixes:
+            # Stable order gives road and parcel the same district key even
+            # when one still uses the pre-integration name.
+            return [" ".join([p, *parts[1:]]) for p in prefixes]
     return []
 
 
@@ -111,7 +130,7 @@ def parcel(value: str | None) -> tuple[list[str], str]:
                 r"(?:^| )(?:외(?:[0-9]*필지)?|산?[0-9]+(?:-[0-9]+)?(?:동|호|번지)?)(?: |$)",
                 label,
             )
-            or any(p in PROVINCES or p in PROVINCES.values() for p in parts[i + 1 :])
+            or any(p in PROVINCE_NAMES for p in parts[i + 1 :])
         ):
             return [], ""
         stem = " ".join(parts[: i + 1])
