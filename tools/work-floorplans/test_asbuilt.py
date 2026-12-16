@@ -96,6 +96,156 @@ def test_linework_and_full_resolution_protected():
     assert before.getpixel((321, 455))[0] < 40
 
 
+def _busy_scan():
+    # A deterministic synthetic scan. At quality 94 even a 2048px version
+    # exceeds the relay budget. Faint paper texture must not cost wall detail.
+    import random
+
+    size = (2300, 1920)
+    texture = random.Random(73).randbytes(size[0] * size[1])
+    img = (
+        Image.frombytes("L", size, texture)
+        .point([200 + round(i * 32 / 255) for i in range(256)])
+        .convert("RGB")
+    )
+    pen = ImageDraw.Draw(img)
+    for x in range(100, 2150, 80):
+        pen.line((x, 160, x, 1790), fill="black", width=4)
+    pen.rectangle((141, 403, 152, 409), fill="black")
+    return img
+
+
+def test_retain_original_grid_and_recheck_the_two_real_encodings(tmp_path, monkeypatch):
+    import json
+
+    sheet = _busy_scan()
+    buf = io.BytesIO()
+    sheet.save(buf, "PNG")
+    raw = buf.getvalue()
+    crop = [0, 0, *sheet.size]
+    masks = [[131, 396, 162, 417]]
+    monkeypatch.setattr(asbuilt, "locate", lambda *_: crop)
+    monkeypatch.setattr(asbuilt, "protected_masks", lambda *a, **kw: masks)
+    legacy = asbuilt.encode(sheet, masks)
+    assert max(image(legacy).size) == 1024
+    checked = []
+
+    def reader(frame):
+        checked.append((frame.size, digest(frame.tobytes())))
+        return []
+
+    recipe = asbuilt.prepare_original(None, raw, reader=reader)
+    key = digest(raw)
+    path = tmp_path / (key + ".json")
+    stored = dict(recipe, source_sha256=key, version=asbuilt.VERSION)
+    path.write_text(json.dumps(stored))
+    full, small = asbuilt.read_delivery(tmp_path, recipe, raw)
+    assert len(full) <= 1_400_000 and len(small) <= 160 * 1024
+    assert digest(full) == recipe["output"] and digest(small) == recipe["preview"]
+    assert image(full).size == sheet.size and recipe["quality"] < 94
+    assert 540 < max(image(small).size) == recipe["preview_edge"] < 1080
+    assert max(image(asbuilt.preview_bytes(full)).size) == 540
+    assert image(full).getpixel((145, 405))[0] > 240
+    assert image(full).getpixel((101, 405))[0] < 40
+    assert len(checked) == 12
+    for frame, start in ((sheet, 0), (image(full), 4), (image(small), 8)):
+        assert checked[start] == (frame.size, digest(frame.tobytes()))
+        assert [s for s, _ in checked[start : start + 4]] == [
+            frame.size,
+            frame.size[::-1],
+            frame.size[::-1],
+            frame.size,
+        ]
+
+    path.write_text(json.dumps(dict(stored, quality=94)))
+    with pytest.raises(ValueError, match="stale redaction"):
+        asbuilt.read_delivery(tmp_path, recipe, raw)
+    path.write_text(json.dumps(dict(stored, preview_edge=1080)))
+    with pytest.raises(ValueError, match="stale preview"):
+        asbuilt.read_delivery(tmp_path, recipe, raw)
+
+    # Previously approved outputs remain byte-identical without reprocessing.
+    old_preview = asbuilt.preview_bytes(legacy)
+    old = {
+        k: v for k, v in stored.items() if k not in ("edge", "quality", "preview_edge")
+    }
+    old.update(output=digest(legacy), preview=digest(old_preview))
+    path.write_text(json.dumps(old))
+    assert asbuilt.read_delivery(tmp_path, old, raw) == (legacy, old_preview)
+    with pytest.raises(ValueError, match="stale redaction"):
+        asbuilt.read_delivery(tmp_path, recipe, raw)
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        {"edge": 99999},
+        {"edge": 2048.0},
+        {"quality": 83},
+        {"quality": "94"},
+        {"preview_edge": 2048},
+        {"preview_edge": True},
+    ],
+)
+def test_invalid_encoding_cannot_escape_the_delivery_limits(tmp_path, option):
+    import json
+
+    img = Image.new("RGB", (640, 500), "white")
+    img.putpixel((21, 24), (0, 0, 0))
+    out = io.BytesIO()
+    img.save(out, "PNG")
+    raw = out.getvalue()
+    masks = [[18, 20, 25, 30]]
+    full = asbuilt.encode(img, masks)
+    rec = {
+        "version": asbuilt.VERSION,
+        "source_sha256": digest(raw),
+        "crop": [0, 0, *img.size],
+        "masks": masks,
+        "output": digest(full),
+        "preview": digest(asbuilt.preview_bytes(full)),
+        **option,
+    }
+    (tmp_path / (digest(raw) + ".json")).write_text(json.dumps(rec))
+    with pytest.raises(ValueError, match="invalid encoding"):
+        asbuilt.read_delivery(tmp_path, rec, raw)
+
+
+def test_never_retry_with_a_blurry_preview_to_hide_a_rejected_label(monkeypatch):
+    sheet = _busy_scan()
+    buf = io.BytesIO()
+    sheet.save(buf, "PNG")
+    masks = [[131, 396, 162, 417]]
+    monkeypatch.setattr(asbuilt, "locate", lambda *_: [0, 0, *sheet.size])
+    monkeypatch.setattr(asbuilt, "protected_masks", lambda *a, **kw: masks)
+    sizes = []
+
+    def reader(frame):
+        n = max(frame.size)
+        sizes.append(n)
+        if 540 < n < 1080:
+            return [{"text": "4,500", "box": [12, 12, 50, 26]}]
+        return []
+
+    with pytest.raises(ValueError, match="residual text"):
+        asbuilt.prepare_original(None, buf.getvalue(), reader=reader)
+    assert any(540 < n < 1080 for n in sizes) and 540 not in sizes
+
+
+def test_unfittable_detail_stays_bounded_and_reproducible():
+    import random
+
+    img = Image.frombytes(
+        "RGB", (1200, 720), random.Random(85).randbytes(1200 * 720 * 3)
+    )
+    budget = 100_000
+    payload, edge, quality = asbuilt._fit(img, (1080, 720), (86,), budget)
+    assert 0 < len(payload) <= budget and max(image(payload).size) < 720
+    assert payload == asbuilt.jpeg(img, edge, quality, budget)
+    with pytest.raises(ValueError, match="budget"):
+        asbuilt._fit(img, (1080, 720), (86,), 1)
+
+
 def test_no_use_of_stale_cache(tmp_path):
     raw = b"old"
     import json
