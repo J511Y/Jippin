@@ -54,7 +54,7 @@ const ChatActionsContext = createContext<ChatActions | null>(null);
 
 export const ChatActionsProvider = ChatActionsContext.Provider;
 
-/** 현재 턴의 카드에서만 주소별 자동 검색을 허용한다. */
+/** 새 요청, 이미 열어 둔 최신 검색, 고객이 명시적으로 재개한 검색만 활성화한다. */
 export const CurrentAssistantTurn = createContext(false);
 
 /** 채팅 컨텍스트 밖에서 호출되면 액션이 없으므로 null 을 돌려준다(카드가 안전 처리). */

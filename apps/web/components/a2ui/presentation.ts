@@ -64,3 +64,21 @@ export function presentThreadCards(messages: ChatMessage[], prefix: string): Thr
     return cards;
   });
 }
+
+/** 중간에 글로만 질문했다면 마지막 도면 요청으로 이어 갈 수 있다. 이후 다른 카드는 우선한다. */
+export function latestPlanRequest(cards: ThreadCard[][]): number {
+  for (let index = cards.length - 1; index >= 0; index--) {
+    const turn = cards[index];
+    if (!turn?.length) continue;
+    if (turn.length !== 1) return -1;
+    const spec = toSpec(turn[0]?.component);
+    const root = spec?.elements[spec.root];
+    const revision = root?.props?.work_address_revision;
+    if (
+      root?.type === 'FloorplanRequest' && root.props?.prior_asset_id === null &&
+      typeof revision === 'string' && revision.length > 0
+    ) return index;
+    return -1;
+  }
+  return -1;
+}
