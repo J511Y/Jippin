@@ -10,11 +10,13 @@
 
 import { createContext, useContext } from 'react';
 
+import type { WorkAddressChoice } from '@/lib/sessions/work-floorplans';
+
 export interface ChatActions {
   /** 현재 세션 ID. */
   sessionId: string;
   /** 사용자를 대신해 에이전트에 메시지를 보낸다(카드의 선택/완료를 대화로 이어 줌). */
-  sendMessage: (text: string, onFailure?: () => void) => void | Promise<void>;
+  sendMessage: (text: string, onFailure?: () => void, choice?: WorkAddressChoice) => void | Promise<void>;
   /** 세션 메타(도면 첨부 여부 등)를 다시 읽어 상위 상태를 갱신한다. */
   refreshSession?: () => void | Promise<void>;
   /** 스트리밍 중 여부 — 카드가 액션 버튼 비활성 판단에 쓴다. */

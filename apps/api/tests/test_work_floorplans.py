@@ -364,6 +364,15 @@ def test_gunicorn_relay_credential_scope(monkeypatch):
     assert os.environ[flag] == "true"
     assert os.environ[token] != os.environ[signing]
     assert min(len(os.environ[v]) for v in (token, signing)) >= 32
+    original = os.environ[signing]
+    first = os.environ[token]
+    monkeypatch.setenv(token, "")
+    monkeypatch.setenv(flag, "")
+    on_starting(None)
+    assert os.environ[flag] == "true"
+    assert os.environ[signing] == original
+    assert len(os.environ[token]) >= 32
+    assert os.environ[token] not in (first, original)
 
 
 def test_authenticated_readiness_never_needs_an_address(ctx, monkeypatch):

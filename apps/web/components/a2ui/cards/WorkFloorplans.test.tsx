@@ -157,7 +157,10 @@ describe('평면도 선택', () => {
     const option = await screen.findByRole('button', { name: /가상로 12/ });
     expect(sendMessage).not.toHaveBeenCalled();
     fireEvent.click(option);
-    expect(sendMessage).toHaveBeenCalledWith('이 주소로 평면도를 찾아 주세요. 서울 강서구 가상로 12 (가상아파트)');
+    expect(sendMessage).toHaveBeenCalledWith(
+      '이 주소로 평면도를 찾아 주세요. 서울 강서구 가상로 12 (가상아파트)', undefined,
+      { road_address: '서울 강서구 가상로 12', apartment_name: '가상아파트' }
+    );
     expect(post).toHaveBeenCalledTimes(1);
   });
 
