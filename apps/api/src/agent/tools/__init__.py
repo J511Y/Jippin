@@ -12,6 +12,7 @@ import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from ...services import main_flow, unit_address
 from .domain import (
     RunContext,
     check_building_register_impl,
@@ -109,9 +110,51 @@ def build_tools(
         floor_no: int | None = None,
         exclusive_area_m2: float | None = None,
     ) -> dict[str, Any]:
-        """사용자의 주소/동·호/전용면적을 세션에 확정한다. 충분하면 분석 단계로 진행 가능.
-        도로명/지번을 몰라도 아파트명+동+호만으로 확정·저장된다(도로명 강요 금지).
-        floorplan_card=true면 도면 카드가 준비됐다. 다시 요청하지 말고 첨부를 기다린다."""
+        """지금 고객이 직접 입력한 주소만 저장한다. 동·호수와 도로명을 임의로 채우지 않는다."""
+        text = run_context.user_message
+        # A search hit is not a resident choice. The picker has its own
+        # signed flow. Model parameters alone never authorize issuance.
+        if not unit_address.supplied_unit(text, building_dong, "동"):
+            building_dong = None
+        if not unit_address.supplied_unit(text, unit_ho, "호"):
+            unit_ho = None
+        for location in (road_address, jibun_address):
+            if location and location not in text:
+                saved = await main_flow.get_session_address(session_id) or {}
+                if location not in (
+                    saved.get("road_address"),
+                    saved.get("jibun_address"),
+                ):
+                    run_context.address_unresolved = True
+                    if work_enabled:
+                        return await emit_floorplan_request_impl(
+                            run_context=run_context,
+                            run_id=run_id,
+                            session_id=session_id,
+                            work_enabled=True,
+                            only_if_unattached=True,
+                        )
+                    return {"ok": False, "error_code": "ADDRESS_NOT_CONFIRMED"}
+        if not any(
+            [
+                road_address,
+                jibun_address,
+                apartment_name,
+                building_dong,
+                unit_ho,
+                floor_no,
+                exclusive_area_m2,
+            ]
+        ):
+            if work_enabled:
+                return await emit_floorplan_request_impl(
+                    run_context=run_context,
+                    run_id=run_id,
+                    session_id=session_id,
+                    work_enabled=True,
+                    only_if_unattached=True,
+                )
+            return {"ok": False, "error_code": "ADDRESS_NOT_CONFIRMED"}
         result = await confirm_address_impl(
             session_id=session_id,
             owner_user_id=owner_user_id,
@@ -124,6 +167,17 @@ def build_tools(
             floor_no=floor_no,
             exclusive_area_m2=exclusive_area_m2,
         )
+        address = result.get("address") or {}
+        if result["ok"] and unit_ho and unit_address.can_issue(address):
+            register = await check_building_register_impl(
+                owner_user_id=owner_user_id,
+                session_id=session_id,
+                owner_is_anonymous=owner_is_anonymous,
+                road_addr=address["road_address"],
+                dong=address["building_dong"],
+                ho=address["unit_ho"],
+            )
+            result["register_status"] = register.get("status") or "failed"
         if work_enabled and result["ok"]:
             run_context.address_unresolved = False
             # 카드 요청을 모델의 추가 도구 호출에 의존하지 않는다.
@@ -138,6 +192,7 @@ def build_tools(
                 result.update(
                     floorplan_card=True,
                     await_attachment=True,
+                    unit_required=card["unit_required"],
                     floorplan_guidance=card["floorplan_guidance"],
                 )
         return result
@@ -180,16 +235,15 @@ def build_tools(
         road_addr: str,
         dong: str,
         ho: str,
-        jibun_addr: str | None = None,
     ) -> dict[str, Any]:
-        """집합건축물대장(전유부+표제부)을 조회해 위반건축물 여부를 확인한다(다소 느릴 수 있음)."""
+        """확정된 도로명·동·호가 모두 있어야 전유부와 표제부를 조회한다. 라인으로 대체하지 말 것."""
         return await check_building_register_impl(
+            session_id=session_id,
             owner_user_id=owner_user_id,
             owner_is_anonymous=owner_is_anonymous,
             road_addr=road_addr,
             dong=dong,
             ho=ho,
-            jibun_addr=jibun_addr,
         )
 
     @tool
@@ -231,6 +285,11 @@ def build_tools(
                 for node in nodes
             ):
                 return {"ok": False, "error_code": "USE_EMIT_FLOORPLAN_REQUEST"}
+            if component.get("type") == "JudgmentSummary" or any(
+                isinstance(node, dict) and node.get("type") == "JudgmentSummary"
+                for node in nodes
+            ):
+                return {"ok": False, "error_code": "USE_EMIT_JUDGMENT_SUMMARY"}
         return await emit_ui_component_impl(
             run_context=run_context,
             run_id=run_id,

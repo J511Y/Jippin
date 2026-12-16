@@ -64,8 +64,9 @@ async def test_confirm_after_failed_lookup_starts_current_address_search(monkeyp
         AsyncMock(return_value={"ok": True, "items": []}),
     )
     await tools["search_address"].ainvoke({"keyword": "없는 이름"})
+    ctx.user_message = "가상로 1, 101호"
     await tools["confirm_address"].ainvoke(
         {"road_address": "가상로 1", "unit_ho": "101"}
     )
     current = ctx.pending_ui_components[-1]["elements"]["fp"]["props"]
-    assert current["work_address_revision"] == "revision-101"
+    assert current["work_address_revision"].startswith("unit:")

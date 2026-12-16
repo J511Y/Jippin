@@ -10,16 +10,19 @@ uncaught raise 하지 않고 {ok, error_code} 구조화 결과를 돌려 에이�
 
 from __future__ import annotations
 
-import asyncio
 import copy
-import re
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 from ...errors import ZippinException
 from ...logging import get_logger
-from ...services import home_check, leads, main_flow, report_content, rule_engine
+from ...services import leads, main_flow, report_content, rule_engine, unit_address
+from ...services.session_register import RegisterSession
+
+from .. import review
+from ..review import derive_wall_type as _derive_wall_type
+from ..review import vlm_window_boundary as _vlm_window_boundary
 
 log = get_logger("zippin.agent.tools.domain")
 
@@ -175,6 +178,12 @@ async def set_completion_decision_impl(
             f"completion_decision 는 {sorted(allowed)} 중 하나여야 합니다.",
         )
     try:
+        if (
+            completion_decision == "PROCEED_RULE"
+            and run_context is not None
+            and not await main_flow.get_session_verdict(session_id)
+        ):
+            return _err("REPORT_NOT_READY", "검토 항목을 먼저 확인해 주세요.")
         row = await main_flow.set_session_decision(
             session_id=session_id, completion_decision=completion_decision
         )
@@ -259,327 +268,51 @@ async def search_address_impl(*, keyword: str) -> dict[str, Any]:
     )
 
 
-# run_home_check 백그라운드 태스크 강참조(GC 방지). 라우터의 BackgroundTasks 와 동일한
-# "응답 후 처리" 패턴을 에이전트 런타임에서 재현한다.
-_home_check_tasks: set[Any] = set()
-
-
 async def check_building_register_impl(
     *,
+    session_id: uuid.UUID,
     owner_user_id: uuid.UUID,
     owner_is_anonymous: bool,
     road_addr: str,
     dong: str,
     ho: str,
-    jibun_addr: str | None = None,
+    retry: bool = False,
 ) -> dict[str, Any]:
-    """CODEF 집합건축물대장(전유부+표제부) 조회를 시작한다.
-
-    CODEF 스크래핑은 느리고(최대 ~300s) 추가 인증(two-way)이 필요할 수 있어, 잡을
-    만들고 처리는 **백그라운드**(``run_home_check``, 자체적으로 terminal 상태 마감)로
-    돌린다 — 인라인 await 가 런 취소/타임아웃에 의해 끊겨 잡이 querying 으로 멈추는
-    것을 피한다(#89). 결과는 ``GET /home-check/{id}`` 로 폴링하고, 추가 인증 재개는
-    ``/home-check/{id}/continue`` 가 담당한다.
-    """
-
+    """세션에서 확인한 도로명·동·호만 사용해 전유부와 표제부를 발급한다."""
     try:
-        # 같은 입력으로 이미 진행 중인 잡이 있으면 재사용한다(tool replay 시 중복 CODEF
-        # 작업/잡 방지, #codef-idempotent). 새 백그라운드 run 도 띄우지 않는다.
-        existing = await home_check.find_reusable_home_check(
-            user_id=owner_user_id, road_addr=road_addr, dong=dong, ho=ho
-        )
-        if existing is not None:
-            return _ok(
-                home_check_id=str(existing["id"]),
-                status=existing["status"],
-                summary="이미 진행 중인 건축물대장 조회를 이어서 보여드릴게요.",
-            )
-        job = await home_check.create_home_check(
-            user_id=owner_user_id,
-            is_anonymous=owner_is_anonymous,
-            road_addr=road_addr,
-            jibun_addr=jibun_addr,
-            dong=dong,
-            ho=ho,
-        )
-    except Exception as exc:  # noqa: BLE001 - 구조화 에러로 degrade
+        current = RegisterSession(session_id, owner_user_id, owner_is_anonymous)
+        result = await current.start(road=road_addr, dong=dong, ho=ho, retry=retry)
+        return _ok(**result)
+    except Exception as exc:  # noqa: BLE001 - 구조화된 오류만 외부로 보낸다
         return _safe_error(
             exc, "BUILDING_REGISTER_FAILED", tool="check_building_register"
         )
 
-    task = asyncio.ensure_future(
-        home_check.run_home_check(
-            job["id"],
-            road_addr=road_addr,
-            jibun_addr=jibun_addr,
-            dong=dong,
-            ho=ho,
-        )
-    )
-    _home_check_tasks.add(task)
-    task.add_done_callback(_home_check_tasks.discard)
-
-    return _ok(
-        home_check_id=str(job["id"]),
-        status="querying",
-        summary="건축물대장 조회를 시작했어요. 잠시 후 결과를 확인할 수 있습니다.",
-    )
-
-
-# 에이전트 컨텍스트 보호 — 변동/행위허가 이력은 최근 것부터 이 개수만 넘긴다.
-_REGISTER_HISTORY_LIMIT = 20
-
-# 대장 변동일 파싱 — 신 워커는 "2009-03-17"(zero-pad ISO), 구 워커는 "2011.5.20" 등
-# 무패딩·비 ISO 표기가 섞여 있어 문자열 정렬이 시간순이 아니다.
-_CHANGE_DATE_RE = re.compile(r"(\d{4})\D+(\d{1,2})\D+(\d{1,2})")
-
-
-def _change_date_key(value: Any) -> tuple[int, int, int]:
-    """변동일 문자열 → (연, 월, 일) 정렬 키. 파싱 불가는 (0,0,0)=가장 오래된 것."""
-
-    match = _CHANGE_DATE_RE.search(str(value or ""))
-    if match is None:
-        return (0, 0, 0)
-    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
-
-
-# 대장 변동 이력의 잡 상태 → 에이전트 안내 문구(내부 용어 노출 금지).
-# needs_input: 추가 인증(two-way) 입력 UI 는 '우리집 체크' 화면에만 있고 이 대화(A2UI)
-# 엔 없다 — 존재하지 않는 화면을 안내하지 말고, 대장 없이 검토를 이어가되 원하면
-# 우리집 체크 메뉴에서 같은 주소로 조회해 인증을 이어갈 수 있다고 안내한다.
-_REGISTER_STATUS_SUMMARY: dict[str, str] = {
-    "querying": "건축물대장 조회가 아직 진행 중입니다. 잠시 후 다시 확인하세요.",
-    "needs_input": (
-        "건축물대장 조회에 추가 본인 인증이 필요해 이 대화에서는 결과를 받을 수 "
-        "없습니다. 대장 확인 없이 검토를 계속 진행하고, 사용자에게는 '우리집 체크' "
-        "메뉴에서 같은 주소로 조회하면 인증을 이어가 위반 여부를 확인할 수 있다고 "
-        "안내하세요. 이 조회를 다시 폴링하지 마세요."
-    ),
-    "failed": "건축물대장 조회가 실패했습니다. 대장 없이 검토를 이어가세요.",
-}
-
-
-def _norm_addr_part(value: Any, suffix: str) -> str:
-    """동/호 표기 정규화 — "101동"/"101" 혼재를 같은 값으로 비교한다."""
-
-    text = str(value or "").strip()
-    return text[: -len(suffix)] if suffix and text.endswith(suffix) else text
-
-
-def _register_matches_session_address(
-    row: dict[str, Any], address: dict[str, Any] | None
-) -> bool:
-    """대장 조회 잡이 실행된 주소(row)와 현재 세션 주소가 같은 세대인지 검사.
-
-    조회가 백그라운드로 도는 사이 사용자가 세션 주소를 바꾸면, 완료된 row 는 **옛
-    주소**의 결과다 — 이때 현재 주소로 지문을 찍어 영속하면 다른 건물의 위반/이력이
-    새 주소 리포트에 귀속된다(#register-supplement-address-fingerprint). 도로명이 서로
-    있으면 도로명으로, 그 외엔 동·호 표기로 대조한다.
-    """
-
-    if not isinstance(address, dict):
-        return False
-    row_road = str(row.get("road_addr") or "").strip()
-    ses_road = str(address.get("road_address") or "").strip()
-    if row_road and ses_road and row_road != ses_road:
-        return False
-    if _norm_addr_part(row.get("addr_dong"), "동") != _norm_addr_part(
-        address.get("building_dong"), "동"
-    ):
-        return False
-    return _norm_addr_part(row.get("addr_ho"), "호") == _norm_addr_part(
-        address.get("unit_ho"), "호"
-    )
-
 
 async def get_building_register_impl(
     *,
+    session_id: uuid.UUID,
     owner_user_id: uuid.UUID,
     home_check_id: str,
-    session_id: uuid.UUID | None = None,
     owner_is_anonymous: bool = False,
 ) -> dict[str, Any]:
-    """시작해 둔 건축물대장 조회(home_check)의 **결과를 읽어 온다**(read-back).
-
-    check_building_register 는 fire-and-forget 이라 위반 여부·변동/행위허가 이력이
-    대화 컨텍스트로 돌아오지 않았다 — 대장에 "발코니 비내력벽 철거 행위허가" 같은
-    이력이 있으면 사전검토 판단의 직접 근거가 되므로 이 도구로 조회해 반영한다.
-    완료 결과의 핵심(위반 여부·행위허가 이력)은 세션 judgment_schema 의
-    ``register_supplement`` 로도 영속한다 — 리포트(웹/PDF)는 rule_eval_result 만 보는
-    구조라, 영속 없이는 대화에서 확인한 대장 사실이 리포트에 도달하지 못한다
-    (#register-supplement-persist).
-    """
-
+    """시작한 대장과 현재 세대가 모두 일치할 때만 결과를 반영한다."""
     try:
         job_id = uuid.UUID(str(home_check_id))
     except ValueError:
         return _err("BUILDING_REGISTER_BAD_ID", "잘못된 건축물대장 조회 ID 입니다.")
     try:
-        row = await home_check.get_home_check_row(
-            home_check_id=job_id, user_id=owner_user_id
-        )
-    except Exception as exc:  # noqa: BLE001 - 구조화 에러로 degrade
+        current = RegisterSession(session_id, owner_user_id, owner_is_anonymous)
+        return _ok(**await current.read(str(job_id)))
+    except Exception as exc:  # noqa: BLE001 - 구조화 오류로 전달
         return _safe_error(
             exc, "BUILDING_REGISTER_FAILED", tool="get_building_register"
         )
-    if row is None:
-        return _err(
-            "BUILDING_REGISTER_NOT_FOUND", "해당 건축물대장 조회를 찾을 수 없습니다."
-        )
-
-    status = str(row.get("status") or "querying")
-    if status != "completed":
-        return _ok(
-            home_check_id=str(job_id),
-            status=status,
-            summary=_REGISTER_STATUS_SUMMARY.get(
-                status, _REGISTER_STATUS_SUMMARY["querying"]
-            ),
-        )
-
-    is_violation = home_check.stored_verdict(row)[0]
-    source_labels = {"exclusive": "전유부", "heading": "표제부"}
-    history = [
-        {
-            "date": entry.get("date"),
-            "reason": entry.get("reason"),
-            "source": source_labels.get(str(entry.get("source")), "대장"),
-        }
-        for entry in home_check.present_change_history(row.get("change_list") or [])
-    ]
-    # 저장 순서는 전유부 전체 → 표제부 전체(날짜 무정렬)라 tail 절단이 최신을 보장하지
-    # 않는다 — 날짜를 (연,월,일) 정수로 파싱해 시간순 정렬 후 최근 이력을 남긴다.
-    # 구 워커 행은 zero-pad 없는 "2011.5.20" 형태라 문자열 정렬이 깨진다("2024.10.01"
-    # < "2024.9.30"). 날짜 미상 행은 가장 오래된 것으로 취급한다.
-    history.sort(key=lambda e: _change_date_key(e.get("date")))
-    history = history[-_REGISTER_HISTORY_LIMIT:]
-    permit_entries = [e for e in history if "행위허가" in str(e.get("reason") or "")]
-
-    # 리포트 도달 경로(#register-supplement-persist): 웹/PDF 리포트 조립이 읽는 세션
-    # 상태로 핵심만 영속한다. 실패는 도구 결과를 막지 않는다(best-effort).
-    # **내용 기반** 주소 지문을 함께 저장한다 — session_addresses.id 는 upsert 가
-    # 보존하는 안정 ID 라 주소 변경을 못 가른다. 이후 사용자가 주소를 바꾸면(다른
-    # 건물) 리포트 조립이 지문 불일치로 이 supplement 를 무시해, 옛 주소 건물의
-    # 위반/이력이 새 주소 리포트에 붙는 것을 막는다
-    # (#register-supplement-address-fingerprint).
-    if session_id is not None:
-        try:
-            current_address = await main_flow.get_session_address(session_id)
-            # 조회 잡의 주소(row)와 현재 세션 주소가 다르면(조회 도중 주소 변경) 영속을
-            # 건너뛴다 — 옛 건물 결과에 새 주소 지문이 찍히는 레이스 차단.
-            if _register_matches_session_address(row, current_address):
-                await main_flow.merge_judgment_schema(
-                    session_id=session_id,
-                    owner_user_id=owner_user_id,
-                    owner_is_anonymous=owner_is_anonymous,
-                    patch={
-                        "register_supplement": {
-                            "is_violation": is_violation,
-                            "unit_floor": row.get("exclusive_floor"),
-                            "permit_entries": permit_entries[-5:],
-                            "address_fingerprint": report_content.address_fingerprint(
-                                current_address
-                            ),
-                            "checked_at": datetime.now(UTC).isoformat(),
-                        }
-                    },
-                )
-            else:
-                log.info(
-                    "register_supplement_skipped_address_mismatch",
-                    session_id=str(session_id),
-                )
-        except Exception:  # noqa: BLE001 - 영속 실패는 조회 결과 반환을 막지 않는다
-            log.error("register_supplement_persist_failed", session_id=str(session_id))
-
-    violation_txt = "위반건축물로 표시됨" if is_violation else "위반건축물 표시 없음"
-    permit_txt = (
-        f", 행위허가 이력 {len(permit_entries)}건(내용을 판단에 반영할 것)"
-        if permit_entries
-        else ""
-    )
-    return _ok(
-        home_check_id=str(job_id),
-        status=status,
-        violation={
-            "is_violation": is_violation,
-            "exclusive": row.get("exclusive_violation"),
-        },
-        building_floors=row.get("building_floors"),
-        # 전유부 층 표기(예: "3층") — 세대 층수(floor_count) 확인의 근거로 쓸 수 있다.
-        unit_floor=row.get("exclusive_floor"),
-        change_history=history,
-        summary=(
-            f"건축물대장 조회 완료 — {violation_txt}, 변동 이력 "
-            f"{len(history)}건{permit_txt}."
-        ),
-    )
-
-
-def _derive_wall_type(judgment_schema: dict[str, Any]) -> str | None:
-    """selected_walls + wall_objects 에서 철거 대상 벽 종류를 유도한다.
-
-    사용자가 고른 벽 중 하나라도 내력벽 후보면 보수적으로 LOAD_BEARING(→DENY),
-    전부 비내력벽 후보면 NON_LOAD_BEARING. 선택이 없거나 매핑 불가면 None(HOLD 가 묻는다).
-
-    **VLM 영역별 의견과의 충돌**(#region-assessments, Codex P1): 세그멘테이션은 비내력
-    후보라 해도 VLM 이 같은 벽을 내력 추정/판단 어려움으로 봤다면 두 근거가 갈린 것이다.
-    이때 비내력으로 확정해 ALLOW/WARN 을 영속하면 안 되므로 None(→HOLD, 추가 확인)으로
-    강등한다 — 세션 상태 블록이 에이전트에게 주는 '단정 금지' 안내와 룰 판정을 일치시킨다.
-    """
-    selected = judgment_schema.get("selected_walls")
-    walls = judgment_schema.get("wall_objects")
-    if not isinstance(selected, list) or not selected or not isinstance(walls, list):
-        return None
-    by_id = {w.get("id"): w.get("wall_type") for w in walls if isinstance(w, dict)}
-    ids = [s for s in selected if isinstance(s, str)]
-    types = [by_id.get(s) for s in ids]
-    if any(t == "LOAD_BEARING" for t in types):
-        return "LOAD_BEARING"
-    if types and all(t == "NON_LOAD_BEARING" for t in types):
-        opinions = _region_assessments_by_id(judgment_schema)
-        if any(opinions.get(rid) in ("LOAD_BEARING", "UNCERTAIN") for rid in ids):
-            return None
-        return "NON_LOAD_BEARING"
-    return None
-
-
-def _region_assessments_by_id(judgment_schema: dict[str, Any]) -> dict[str, str]:
-    """vlm_supplement.region_assessments → {region_id: assessment}."""
-
-    supplement = judgment_schema.get("vlm_supplement")
-    items = (
-        supplement.get("region_assessments") if isinstance(supplement, dict) else None
-    )
-    if not isinstance(items, list):
-        return {}
-    return {
-        a["region_id"]: str(a.get("assessment") or "")
-        for a in items
-        if isinstance(a, dict) and isinstance(a.get("region_id"), str)
-    }
 
 
 def _nonempty_list(judgment_schema: dict[str, Any], key: str) -> bool:
     value = judgment_schema.get(key)
     return isinstance(value, list) and len(value) > 0
-
-
-def _has_analyzed_selection(judgment_schema: dict[str, Any]) -> bool:
-    """분석 객체와 사용자 선택이 **둘 다** 있으면 True (벽 또는 창호 축 중 하나라도).
-
-    cross-turn 영속(리포트 발행)의 전제다 — 이게 있어야 '실제 도면 분석 + 사용자 선택'에
-    근거한 판정이다. 없으면(segment 안 돈 턴에서 모델이 wall_type 만 들고 온 경우 등)
-    분석 없는 판정이 리포트로 발행되지 않게 막는다(#require-analyzed-selection).
-    창호-only 세션(경계 창호 철거 검토)도 window_objects+selected_windows 로 인정한다."""
-
-    walls_ok = _nonempty_list(judgment_schema, "wall_objects") and _nonempty_list(
-        judgment_schema, "selected_walls"
-    )
-    windows_ok = _nonempty_list(judgment_schema, "window_objects") and _nonempty_list(
-        judgment_schema, "selected_windows"
-    )
-    return walls_ok or windows_ok
 
 
 def _apply_vlm_hints(
@@ -606,38 +339,6 @@ def _apply_vlm_hints(
     return filled
 
 
-def _vlm_window_boundary(judgment_schema: dict[str, Any]) -> str | None:
-    """선택 창호의 VLM 경계 판정(region_assessments)에서 window_demolition_boundary 를
-    유도한다(#region-assessments → 룰 자동 보강).
-
-    - 선택 창호 중 하나라도 EXTERIOR 면 EXTERIOR(보수적 — 그 창은 철거 불가, DENY).
-    - 전부 BALCONY_BOUNDARY 면 BALCONY_BOUNDARY(발코니 확장 경로).
-    - 그 외(UNCERTAIN/평가 없음 포함)면 None — 룰엔진이 HOLD 로 재확인을 요구하고,
-      에이전트는 확정되지 않은 창에 대해서만 사용자에게 묻는다.
-    - VLM 전체 신뢰도가 **유효한 숫자로 문턱 이상**일 때만 승격한다 — 저신뢰는 물론
-      신뢰도가 누락/비정상(None)이어도 None 으로 두어, 측정되지 않은 추측이 HOLD 를
-      우회해 확정 판정/오거부가 되지 않게(#low-conf-gate, Codex P1).
-    """
-
-    from .vlm import has_trusted_confidence
-
-    selected = judgment_schema.get("selected_windows")
-    if not isinstance(selected, list) or not selected:
-        return None
-    supplement = judgment_schema.get("vlm_supplement")
-    if not has_trusted_confidence(supplement if isinstance(supplement, dict) else None):
-        return None
-    by_id = _region_assessments_by_id(judgment_schema)
-    if not by_id:
-        return None
-    verdicts = [by_id.get(rid) for rid in selected if isinstance(rid, str)]
-    if any(v == "EXTERIOR" for v in verdicts):
-        return "EXTERIOR"
-    if verdicts and all(v == "BALCONY_BOUNDARY" for v in verdicts):
-        return "BALCONY_BOUNDARY"
-    return None
-
-
 async def evaluate_rules_impl(
     *,
     session_id: uuid.UUID,
@@ -647,8 +348,7 @@ async def evaluate_rules_impl(
     """리모델링 룰 엔진 평가(rule-eval-result 계약) + 세션에 판정 영속.
 
     evaluated_at 은 직렬화 시점(지금)에 주입한다. 성공한 판정은 ``set_session_verdict``
-    로 세션에 기록해 독립 리포트(GET /sessions/{id}/report)의 정본이 되게 한다 —
-    영속 실패는 판정 자체를 막지 않고(best-effort) 로그만 남긴다.
+    로 세션에 기록한다. 고객 확인이나 영속이 실패하면 리포트를 제공하지 않는다.
     """
 
     # 입력 정제 — 계약 밖 key 는 hard-fail(RuleInputError → "평가 실패") 대신 조용히
@@ -665,6 +365,27 @@ async def evaluate_rules_impl(
         js = await main_flow.get_session_judgment_schema(session_id)
     except Exception:  # noqa: BLE001 - 조회 실패는 무시(룰엔진이 미확인으로 처리)
         js = {}
+    address = None
+    fingerprint = getattr(run_context, "analysis_inputs", None)
+    inputs = fingerprint or await main_flow.get_session_inputs(session_id)
+    asset_id, address_id = inputs or (None, None)
+    if run_context is not None:
+        # A model cannot submit the answers or acknowledge a safety question.
+        # Only a deliberate action on the current, fully answered form can.
+        address = await main_flow.get_session_address(session_id)
+        form = review.form(session_id, asset_id, js, address)
+        confirmed = review.checked_answers(form, run_context.review_submission)
+        if confirmed is None:
+            return _err(
+                "REVIEW_INCOMPLETE",
+                (form or {}).get("message")
+                or (
+                    "검토 항목에 답한 다음 리포트 만들기를 눌러 주세요."
+                    if form
+                    else "도면에서 검토할 위치를 먼저 선택해 주세요."
+                ),
+            )
+        clean_values = confirmed
     # 평가가 근거로 삼는 선택 스냅숏 — verdict 영속을 이 스냅숏 조건부로 만든다
     # (#verdict-selection-fingerprint). 평가와 영속 사이에 재분석 프루닝/사용자
     # 재선택으로 저장 선택이 바뀌면 set_session_verdict 가 쓰지 않아, 무효화된 선택
@@ -707,7 +428,7 @@ async def evaluate_rules_impl(
             clean_values[target_key] = True
         else:
             clean_values.pop(target_key, None)
-    hinted = _apply_vlm_hints(clean_values, js, accepted)
+    hinted = _apply_vlm_hints(clean_values, js, accepted) if run_context is None else []
     # 창호 경계는 **LLM 전달값 > VLM 영역 판정 > 미확인(HOLD)** — LLM 이 사용자 답으로
     # 정정한 값이 있으면 그것을 존중하고, 없을 때만 VLM 판정으로 채운다.
     if (
@@ -724,33 +445,6 @@ async def evaluate_rules_impl(
             "rule_eval_vlm_hints_applied", session_id=str(session_id), fields=hinted
         )
 
-    # 판정 영속의 freshness 기준(입력 지문) 결정.
-    #  - 비-에이전트 직접 호출(run_context 없음: 테스트/내부 호출)은 호출자가 명시한
-    #    입력 그대로 영속한다.
-    #  - 에이전트 + 같은 런에서 분석(segment)이 돌아 지문이 있으면: 그 지문 기준으로
-    #    조건부 영속해 분석 도중 도면/주소가 바뀐 stale 판정을 막는다(#analysis-input-fingerprint).
-    #  - 에이전트 cross-turn(분석이 이전 턴이라 이 런엔 지문 없음)은 **실제 분석
-    #    (wall_objects)+선택(selected_walls)이 있을 때만** 영속한다 — segment 안 돈 턴에서
-    #    모델이 wall_type 만 들고 와 분석 없는 판정을 리포트로 발행하는 걸 막는다
-    #    (#require-analyzed-selection). 정상 멀티턴(이전 턴 분석+선택)에선 영속돼 리포트가
-    #    준비된다(#report-cross-turn).
-    fingerprint = (
-        getattr(run_context, "analysis_inputs", None)
-        if run_context is not None
-        else None
-    )
-    if run_context is None:
-        inputs = await main_flow.get_session_inputs(session_id)
-        persist = True
-    elif fingerprint is not None:
-        inputs = fingerprint
-        persist = True
-    else:
-        inputs = await main_flow.get_session_inputs(session_id)
-        persist = _has_analyzed_selection(js)
-        if not persist:
-            log.info("session_verdict_skipped_no_analysis", session_id=str(session_id))
-
     try:
         verdict = rule_engine.evaluate_judgment_values(clean_values)
     except rule_engine.RuleInputError as exc:
@@ -758,7 +452,17 @@ async def evaluate_rules_impl(
     except Exception as exc:  # noqa: BLE001
         return _safe_error(exc, "RULE_EVAL_FAILED", tool="evaluate_rules")
     result = verdict.to_contract_dict(evaluated_at=datetime.now(UTC))
-    # 룰엔진이 실제로 돌았고 어떤 판정을 냈는지 로그로 남긴다 — "LLM 판단인지 룰 판정인지"
+    if run_context is not None and result["verdict"] == "HOLD":
+        return _err("REVIEW_INCOMPLETE", "자동 검토가 어려워 전문가 확인이 필요해요.")
+    if (
+        run_context is not None
+        and result["verdict"] == "ALLOW"
+        and clean_values.get("balcony_attached") is False
+        and clean_values.get("fire_zone") is None
+    ):
+        result["additional_checks"].append(
+            "철거할 벽이 방화구획에 포함되는지 현장에서 확인해 주세요."
+        )
     # 추적 가능하게(#rule-trace). 입력 PII 는 키 이름만 남긴다.
     log.info(
         "rule_eval_completed",
@@ -767,31 +471,27 @@ async def evaluate_rules_impl(
         permit_required=result.get("permit_required"),
         input_keys=sorted(clean_values.keys()),
         wall_type=clean_values.get("wall_type"),
-        persisted=persist,
     )
-    if not persist:
-        # 분석 지문이 없어 freshness 를 증명할 수 없다 — 판정은 사용자에게 보여 주되
-        # 리포트엔 영속하지 않는다(에이전트가 분석 후 재평가하도록).
-        log.info("session_verdict_skipped_no_fingerprint", session_id=str(session_id))
-        return _ok(result=result, summary=f"룰 평가 결과: {result.get('verdict')}")
-    expected_asset, expected_address = inputs if inputs is not None else (None, None)
     try:
         persisted = await main_flow.set_session_verdict(
             session_id=session_id,
             rule_eval_result=result,
-            expected_asset_id=expected_asset,
-            expected_address_id=expected_address,
+            expected_asset_id=asset_id,
+            expected_address_id=address_id,
+            expected_fields=review.evidence(js) if run_context is not None else None,
+            expected_address_fingerprint=report_content.address_fingerprint(address)
+            if address
+            else None,
             expected_selected_walls=snapshot_walls,
             expected_selected_windows=snapshot_windows,
         )
         if persisted is None:
-            # 평가 도중 입력이 바뀜 — 판정은 사용자에게 보여 주되 리포트엔 영속하지
-            # 않는다(에이전트가 새 입력으로 재평가하도록).
-            log.info(
-                "session_verdict_skipped_inputs_changed", session_id=str(session_id)
+            return _err(
+                "REVIEW_CHANGED",
+                "선택이나 주소가 바뀌었어요. 현재 항목을 확인해 주세요.",
             )
-    except Exception:  # noqa: BLE001 - 리포트 영속 실패는 판정 응답을 막지 않는다
-        log.error("session_verdict_persist_failed", session_id=str(session_id))
+    except Exception as exc:  # noqa: BLE001 - do not claim a result is saved after an error
+        return _safe_error(exc, "REVIEW_SAVE_FAILED", tool="evaluate_rules")
     return _ok(result=result, summary=f"룰 평가 결과: {result.get('verdict')}")
 
 
@@ -879,6 +579,16 @@ async def emit_floorplan_request_impl(
     if only_if_unattached and (not ok or asset_id is not None):
         # 주소를 보완했다고 이미 첨부한 도면을 교체하라는 카드를 띄우지 않는다.
         return _ok(floorplan_card=False)
+    if work_enabled and not ok:
+        return _err(
+            "WORK_FLOORPLAN_UNAVAILABLE",
+            "도면 상태를 확인할 수 없어요. 다시 시도해 주세요.",
+        )
+    if asset_id and session_id and await main_flow.is_work_floorplan(session_id):
+        return _ok(
+            floorplan_card=False,
+            floorplan_guidance="실제 준공도면이 이미 연결됐습니다. 재업로드를 요청하지 말고 분석이 어렵다면 전문가 확인을 안내하세요.",
+        )
     props: dict[str, Any] = {}
     if ok:
         props["prior_asset_id"] = asset_id
@@ -893,8 +603,14 @@ async def emit_floorplan_request_impl(
                 if run_context.address_unresolved
                 else await main_flow.get_session_address(session_id)
             )
-            revision = address_revision(address) if address else "needs_address"
-        except Exception:  # noqa: BLE001 - 조회 준비 실패 시 일반 업로드는 유지
+            if not address or not unit_address.has_address(address):
+                revision = "needs_address"
+            else:
+                revision = address_revision(address)
+                if not unit_address.can_search(address):
+                    revision = "unit:" + revision
+        except Exception:  # noqa: BLE001 - 조회 장애를 미보유로 오인하지 않는다
+            revision = "needs_address"
             log.warning("work_floorplan_revision_unavailable", run_id=str(run_id))
     if revision:
         # 주소 upsert 시 address_id는 유지된다. 내용에 묶인 서명만 카드로 내보낸다.
@@ -904,17 +620,13 @@ async def emit_floorplan_request_impl(
         props["reason"] = reason.strip()
     # 모델에는 실제 열린 카드의 다음 행동만 알려 준다. 주소, 서명, 후보,
     # 도면 유무는 도구 결과나 체크포인트에 복사하지 않는다.
+    unit_required = bool(revision and revision.startswith("unit:"))
     if revision == "needs_address":
-        guidance = (
-            "지금 열어 둔 카드의 첫 단계는 주소 찾기입니다. 답변에 ‘평면도가 없어도 "
-            "지역과 아파트 이름으로 주소를 찾아보세요’라고 안내하세요. 직접 올리라고 "
-            "요청하지 마세요. 동·호수와 연락처도 필요하지 않습니다."
-        )
+        guidance = "먼저 지역과 아파트 이름으로 주소를 선택하도록 안내하세요. 도면 조회나 업로드 단계가 아닙니다."
+    elif unit_required:
+        guidance = "동과 호수 또는 라인을 카드에 입력하도록 요청하세요. 아직 도면을 조회하지 않았어요."
     elif revision:
-        guidance = (
-            "선택한 주소로 확인하는 카드입니다. 다시 주소를 묻지 마세요. 후보가 "
-            "보이면 방 배치, 좌우 방향과 발코니가 맞을 때만 선택하도록 안내하세요."
-        )
+        guidance = "준공도면이 보일 때만 방 배치와 좌우 방향을 확인하도록 안내하세요. 보유 여부를 추측하지 마세요."
     else:
         guidance = (
             "직접 첨부용 카드입니다. 주소로 도면을 찾을 수 있다고 안내하지 마세요. "
@@ -922,6 +634,7 @@ async def emit_floorplan_request_impl(
         )
     next_step = {
         "floorplan_card": True,
+        "unit_required": unit_required,
         "await_attachment": True,
         "floorplan_guidance": guidance,
     }
@@ -1237,9 +950,7 @@ async def emit_judgment_summary_impl(
 
     decision: possible|conditional|not_possible|needs_expert. **최종 판정은 룰엔진
     (evaluate_rules)의 verdict 가 정본**이어야 한다(SDD §4.8). 세션에 영속된 rule_eval_result
-    가 있으면 그 verdict 를 decision 의 정본으로 쓰고(LLM 인자보다 우선), 카드에 rule_backed=
-    true 를 실어 '룰엔진 검증됨'을 표시한다. 없으면(=evaluate_rules 미실행) **LLM 단독 판정**
-    이므로 warning 로그 + rule_backed=false 로 명시해 추적/표시 가능하게 한다.
+    판정이 없거나 확인할 수 없으면 카드를 발행하지 않는다.
     """
 
     rule_verdict: str | None = None
@@ -1247,30 +958,19 @@ async def emit_judgment_summary_impl(
         rev = await main_flow.get_session_verdict(session_id)
         v = rev.get("verdict") if isinstance(rev, dict) else None
         rule_verdict = str(v) if isinstance(v, str) else None
-    except Exception:  # noqa: BLE001 - 판정 조회 실패는 카드 방출을 막지 않는다
+    except Exception:  # noqa: BLE001 - unavailable is never an approval
         rule_verdict = None
 
-    rule_backed = rule_verdict is not None
-    decision_used = str(decision)
-    if rule_backed:
-        mapped = _RULE_VERDICT_TO_DECISION.get(rule_verdict or "")
-        if mapped:
-            decision_used = mapped
-        log.info(
-            "judgment_summary_emitted",
-            session_id=str(session_id),
-            llm_decision=str(decision),
-            rule_verdict=rule_verdict,
-            decision_used=decision_used,
-            rule_backed=True,
-        )
-    else:
-        log.warning(
-            "judgment_summary_llm_only",
-            session_id=str(session_id),
-            llm_decision=str(decision),
-            note="evaluate_rules 미실행 — 룰엔진 backing 없는 LLM 단독 판정",
-        )
+    decision_used = _RULE_VERDICT_TO_DECISION.get(rule_verdict or "")
+    if not decision_used or rule_verdict == "HOLD":
+        return _err("REPORT_NOT_READY", "검토 항목을 먼저 확인해 주세요.")
+    rule_backed = True
+    log.info(
+        "judgment_summary_emitted",
+        session_id=str(session_id),
+        rule_verdict=rule_verdict,
+        decision_used=decision_used,
+    )
 
     props: dict[str, Any] = {
         "decision": decision_used,
@@ -1320,8 +1020,10 @@ class RunContext:
     """런 1회 동안 도구↔런너가 공유하는 가변 상태(UI 버퍼 + 분석 입력 지문)."""
 
     def __init__(self) -> None:
+        self.review_submission: dict[str, Any] | None = None
         self.pending_ui_components: list[dict[str, Any]] = []
         self.pending_judgment_snapshot: dict[str, Any] | None = None
+        self.user_message: str = ""
         self.address_unresolved = False
         self.handoff_requested = False
         self.floorplan_requests: set[tuple[bool, str | None, str | None]] = set()

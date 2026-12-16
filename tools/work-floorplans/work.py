@@ -49,6 +49,7 @@ class Address(BaseModel):
     apartment_name: TEXT | None = None
     building_dong: TEXT | None = None
     unit_ho: TEXT | None = None
+    unit_line: TEXT | None = None
 
 
 class Selection(Address):
@@ -90,6 +91,32 @@ def variants(value: str | None) -> list[str]:
     return []
 
 
+def dong_number(value: str | None) -> str | None:
+    name = re.sub(r"\s+", "", normalize(value)).upper()
+    name = re.sub(r"^제(?=[0-9])", "", name).removesuffix("동")
+    if not re.fullmatch(
+        r"(?:[0-9]{1,5}|[A-Z가-힣]{1,2}|[A-Z][0-9]{1,4}|[0-9]{1,4}[A-Z])", name
+    ):
+        return None
+    if name in {"미정", "모름", "없음", "단지", "아파트", "건물"}:
+        return None
+    return name.lstrip("0") or None
+
+
+def unit_number(value: str | None) -> str | None:
+    number = normalize(value).removesuffix("호").strip()
+    if re.fullmatch(r"[0-9]{3,5}", number) and int(number) >= 101 and int(number) % 100:
+        return str(int(number))
+    return None
+
+
+def line_number(value: str | None) -> str | None:
+    line = normalize(value).removesuffix("라인").strip()
+    if re.fullmatch(r"[0-9]{1,2}", line) and int(line):
+        return line.zfill(2)
+    return None
+
+
 def parameters(address: Address) -> dict | None:
     roads = variants(address.road_address)
     lots = variants(address.jibun_address)
@@ -105,15 +132,18 @@ def parameters(address: Address) -> dict | None:
     )
     if roads and lots and not (lots[0] + " ").startswith(f"{words[0]} {district} "):
         return None
-    return {
-        "roads": roads,
-        "lots": lots,
-        "provinces": [words[0], PROVINCES[words[0]]],
-        "district": district if district.endswith(("시", "군", "구")) else "",
-        "apartment": normalize(address.apartment_name) or None,
-        "dong": normalize(address.building_dong).removesuffix("동") or None,
-        "ho": normalize(address.unit_ho).removesuffix("호") or None,
-    }
+    dong = dong_number(address.building_dong)
+    ho = unit_number(address.unit_ho)
+    line = line_number(address.unit_line)
+    if not dong or (address.unit_ho and not ho) or (address.unit_line and not line):
+        return None
+    if ho:
+        if line and line != ho[-2:]:
+            return None
+        line = ho[-2:]
+    if not line:
+        return None
+    return {"roads": roads, "lots": lots, "dong": dong, "ho": ho, "line": line}
 
 
 def query(params: dict) -> list[dict]:
@@ -133,8 +163,15 @@ def query(params: dict) -> list[dict]:
 
 
 def matches(row: dict, params: dict) -> bool:
-    # A matching region + apartment is only a lead for staff. An address
-    # conflict must never be overridden by a name or a matching unit number.
+    # Also check the returned row. A stale or incompatible bridge cannot
+    # promote an apartment-only match, a different building or a different line.
+    ho = unit_number(row.get("ho"))
+    if (
+        not ho
+        or ho[-2:] != params["line"]
+        or dong_number(row.get("dong")) != params["dong"]
+    ):
+        return False
     exact = False
     for field, allowed in (
         ("road1", params["roads"]),
@@ -170,6 +207,10 @@ def read_file(root: Path, relative: str) -> bytes:
         if len(data) != length:
             raise ValueError("changed during read")
         return data
+
+
+def is_as_built(row: dict) -> bool:
+    return normalize(row["local_path"].split("/")[-1]).lower() == "준공도면.jpg"
 
 
 def source(row: dict) -> tuple[str, bytes]:

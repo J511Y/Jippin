@@ -1735,6 +1735,11 @@ class SeumteoFlow:
                 value = detail_map.get(label)
                 if value:
                     detail_list.append({"resType": label, "resContents": value})
+            households = _heading_households(
+                pdf_pages, requested=req.dong, issued=t.get("dong_nm") or t.get("es_dong_nm")
+            )
+            if households is not None:
+                detail_list.append({"resType": "표제부동별세대수", "resContents": str(households)})
         _log.info(
             "flow.register_detail",
             kind=req.register_kind,
@@ -2311,6 +2316,50 @@ def _parse_exclusive_detail_pdf(
         "resStructure": chosen[2],
         "resUseType": chosen[3].strip(),
     }
+
+
+# 워크 building-register.ts와 같은 표제부의 세 번째 값이다. 동별 요금에
+# 쓰므로 총괄표제부나 변동이력 속 세대수, 요청 동 문자열만으로는 채우지 않는다.
+_HEADING_UNITS = re.compile(
+    r"호\s*수\s*/\s*가\s*구\s*수\s*/\s*세\s*대\s*수\s*"
+    r"(?:[0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)\s*호\s*/\s*"
+    r"(?:[0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)\s*가\s*구\s*/\s*"
+    r"([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)\s*세\s*대"
+)
+
+
+def _heading_households(
+    pages: list[str] | None, *, requested: str, issued: str | None
+) -> int | None:
+    dong = _norm_unit(requested).upper()
+    if not pages or not _is_dong_designation(dong):
+        return None
+    if issued and _norm_unit(issued).upper() != dong:
+        return None
+    title = re.sub(r"\s+", "", "\n".join(pages))
+    # 동별 표제부에도 별표 항목 작성 안내에 ‘총괄표제부’가 인쇄된다.
+    # 정해진 안내만 제외하고 다른 종류의 대장이 섞이면 금액을 산정하지 않는다.
+    title = title.replace("표시항목은총괄표제부가있는경우에는적지않", "")
+    if "총괄표제부" in title or "집합건축물대장(전유부" in title:
+        return None
+    counts: set[int] = set()
+    on_heading = False
+    for text in pages:
+        is_heading = "집합건축물대장(표제부" in re.sub(r"\s+", "", text)
+        for match in _HEADING_UNITS.finditer(text):
+            # 명칭 + 동 바로 뒤의 '호수/가구수/세대수'. 동을 다른 쪽 이력에서 빌리지 않는다.
+            prefix = re.sub(r"\s+", "", text[max(0, match.start() - 180) : match.start()])
+            name = prefix.rpartition("명칭")[2].rstrip(")）")
+            if "명칭" not in prefix or not re.search(
+                rf"(?<![0-9A-Z])제?0*{re.escape(dong)}동$", name.upper()
+            ):
+                return None
+            digits = match[1].replace(",", "")
+            if len(digits) > 6 or not int(digits):
+                return None
+            on_heading |= is_heading
+            counts.add(int(digits))
+    return next(iter(counts)) if on_heading and len(counts) == 1 else None
 
 
 def _parse_heading_detail_pdf(pages: list[str] | None) -> dict[str, str] | None:

@@ -26,7 +26,7 @@ import { ChatActionsProvider } from '@/components/agent/chat-actions';
 import { trackPrecheckSessionStart } from '@/lib/analytics/sessions-funnel';
 import { ensureAnonymousSession } from '@/lib/leads/ensure-anonymous-session';
 import { useAgentStream } from '@/lib/agent/useAgentStream';
-import { createSession, getSession, warmupSegmentation } from '@/lib/sessions/api';
+import { createSession, getSession, warmupSegmentation, type SessionResponse } from '@/lib/sessions/api';
 import type { WorkAddressChoice } from '@/lib/sessions/work-floorplans';
 import { USAGE_GUIDE_URLS } from '@/lib/site';
 
@@ -34,6 +34,7 @@ import { MessageComposer } from './MessageComposer';
 import { MessageThread } from './MessageThread';
 import { PlanAddressLookup } from './PlanAddressLookup';
 import { PlanPanel } from './PlanPanel';
+import { ReviewPanel } from './ReviewPanel';
 
 const AGENT_ENABLED = process.env.NEXT_PUBLIC_AGENT_ENABLED === 'true';
 
@@ -53,7 +54,7 @@ const STEPS = ['주소 확인', '도면 선택', '사전검토'];
 function SessionSteps({ hasAddress, hasFloorplan }: { hasAddress: boolean; hasFloorplan: boolean }) {
   const current = !hasAddress ? 0 : !hasFloorplan ? 1 : 2;
   return (
-    <Box className="chat-column">
+    <Box className="chat-column chat-progress">
       <ol className="chat-steps" aria-label="사전검토 순서">
         {STEPS.map((label, i) => {
           const complete = (i === 0 && hasAddress) || (i === 1 && hasFloorplan);
@@ -87,6 +88,7 @@ function Conversation({
 }) {
   const { messages, streamingText, activity, plan, status, error, send, historyState } =
     useAgentStream(sessionId);
+  const [sessionRow, setSessionRow] = useState<SessionResponse>();
   const [hasAddress, setHasAddress] = useState<boolean>();
   const [hasConsultation, setHasConsultation] = useState(false);
   // undefined = 아직 조회 전/조회 실패(모름). 카드는 이때 payload.rule_backed 로 폴백한다 —
@@ -101,27 +103,22 @@ function Conversation({
 
   const busy = status === 'streaming';
   const hasPlan = plan.length > 0;
+  useLayoutEffect(() => {
+    if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [sessionId]);
 
-  // 스크롤 위치와 입력창 높이에 맞춰 하단 이동 버튼과 리포트 바로가기를 갱신한다.
+  // 리포트는 대화 스크롤과 독립적으로 유지한다. 맨 아래로 이동하는 버튼만 스크롤을 따른다.
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const columnRef = useRef<HTMLDivElement | null>(null);
   const following = useRef(true);
   const lastId = useRef<string | undefined>(undefined);
   const [atBottom, setAtBottom] = useState(true);
-  const [inlineReportVisible, setInlineReportVisible] = useState(false);
   const recomputeAtBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     // 임계값 80px — 거의 바닥이면 버튼을 숨겨 깜빡임을 막는다.
     following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     setAtBottom(following.current);
-    // 본문에서 바로 열 수 있을 때는 고정 영역에 같은 버튼을 반복하지 않는다.
-    const links = el.querySelectorAll<HTMLElement>('[data-inline-report]');
-    const bounds = el.getBoundingClientRect();
-    setInlineReportVisible(Array.from(links).some((link) => {
-      const rect = link.getBoundingClientRect();
-      return rect.height > 0 && rect.top >= bounds.top && rect.bottom <= bounds.bottom;
-    }));
   }, []);
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
@@ -191,7 +188,8 @@ function Conversation({
   const applySessionRow = useCallback(
     (seq: number, row: Awaited<ReturnType<typeof getSession>>) => {
       if (seq !== sessionFetchSeq.current) return; // 더 새 조회가 이미 시작됨 — 폐기.
-      setHasAddress(Boolean(row.address_id));
+      setSessionRow(row);
+      setHasAddress(Boolean(row.address_id) && row.work_can_search !== false);
       setHasReport(row.has_report);
       setHasConsultation(row.status === 'handoff');
       setFloorplanReplaced(row.floorplan_replaced === true);
@@ -219,6 +217,19 @@ function Conversation({
     wasBusy.current = busy;
   }, [busy, refreshSession]);
 
+  // 대장 발급은 별도 워커에서 끝난다. 발급을 다시 요청하지 않고 결과만 갱신한다.
+  const pendingRegister = sessionRow?.register_state?.status === 'querying';
+  useEffect(() => {
+    if (!pendingRegister || busy) return;
+    let stopped = false;
+    const poll = async () => {
+      if (document.visibilityState !== 'hidden') await refreshSession();
+      if (!stopped) timer = window.setTimeout(poll, 5000);
+    };
+    let timer = window.setTimeout(poll, 5000);
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [pendingRegister, busy, refreshSession]);
+
   // has_report·선택 도면을 조용히 조회한다(리포트 링크 + 카드 브로드캐스트용). setState
   // 는 await 이후라 cascading render 가 아니다 — effect 안에서 inline 으로 처리해 lint
   // 규약도 만족한다.
@@ -243,6 +254,7 @@ function Conversation({
     <ChatActionsProvider
       value={{
         sessionId,
+        session: sessionRow,
         sendMessage: send,
         busy,
         refreshSession,
@@ -264,7 +276,6 @@ function Conversation({
               </Text>
               <Button
                 className="chat-report-banner__action"
-                data-redundant={inlineReportVisible || undefined}
                 component={Link}
                 href={`/sessions/${sessionId}/report`}
                 color="jippin"
@@ -315,6 +326,7 @@ function Conversation({
                 streaming={busy}
                 error={error}
               />
+              <ReviewPanel />
             </Box>
           </Box>
 
@@ -329,7 +341,7 @@ function Conversation({
                 placeholder={
                   busy
                     ? '다음 질문을 미리 적어 두세요'
-                    : hasAddress === false
+                    : hasAddress === false && !sessionRow?.work_detail_revision
                       ? '주소나 아파트 이름을 적어 주세요'
                       : '궁금한 점을 적어 주세요'
                 }
@@ -397,7 +409,7 @@ function Compose({
           </div>
           <Text className="chat-intro__description">
             {searching
-              ? '지역과 아파트 이름만 적어 주세요. 동·호수는 필요 없어요.'
+              ? '주소를 고른 뒤 동과 호수 또는 라인을 입력해 주세요.'
               : '도면이 없어도 궁금한 점부터 물어보세요.'}
           </Text>
 

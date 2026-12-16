@@ -4,14 +4,18 @@ import { z } from 'zod';
 import { apiClient } from '@/lib/api-client';
 import type { FloorplanAssetResponse } from './api';
 
-// 고객이 주소 찾기에서 누른 공개 주소만 채팅의 표시 문장과 함께 보낸다.
-export type WorkAddressChoice = { road_address: string; apartment_name?: string };
+// Each automatic action must match the choices in the resident's visible message.
+export type WorkAddressChoice =
+  | { road_address: string; apartment_name?: string }
+  | { address_revision: string; building_dong: string; unit_ho: string }
+  | { address_revision: string; building_dong: string; unit_line: string }
+  | { review: { revision: string; answers: Record<string, string> } };
 
 // 도면 검색 응답은 메모리에서만 쓴다. 미리보기와 선택 토큰은 채팅이나 URL로 보내지 않는다.
 const searchResult = z.object({
-  status: z.enum(['disabled', 'found', 'no_match', 'not_indexed', 'unverified', 'needs_address', 'unavailable']),
+  status: z.enum(['disabled', 'preparing', 'found', 'no_match', 'not_indexed', 'unverified', 'needs_address', 'unavailable']),
   candidates: z.array(z.object({
-    kind: z.enum(['as_built', 'before', 'layout']),
+    kind: z.literal('as_built'),
     token: z.string().min(1),
     preview_base64: z.string().min(1)
   })).max(4)

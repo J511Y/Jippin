@@ -8,10 +8,11 @@ import type { WorkAddressChoice } from '@/lib/sessions/work-floorplans';
 
 type PlanAddressPick = (text: string, choice: WorkAddressChoice) => void;
 
-export function PlanAddressLookup({ disabled, onPick, firstScreen = false }: {
+export function PlanAddressLookup({ disabled, onPick, firstScreen = false, register = false }: {
   disabled: boolean;
   onPick: PlanAddressPick;
   firstScreen?: boolean;
+  register?: boolean;
 }) {
   const [keyword, setKeyword] = useState('');
   const [items, setItems] = useState<AddressItem[]>([]);
@@ -83,7 +84,7 @@ export function PlanAddressLookup({ disabled, onPick, firstScreen = false }: {
         <Text size="sm" role="status">{loading ? '주소를 찾고 있어요.' : notice}</Text>
       )}
       {items.length > 0 && !firstScreen && (
-        <Text size="sm" role="status">우리 집 주소를 선택하면 평면도를 찾아볼게요.</Text>
+        <Text size="sm" role="status">우리 집 주소를 선택해 주세요.</Text>
       )}
       {items.length > 0 && (
         <ul className="chat-address__results" aria-label="주소 검색 결과">
@@ -99,7 +100,7 @@ export function PlanAddressLookup({ disabled, onPick, firstScreen = false }: {
                   aria-label={label}
                   disabled={locked}
                   onClick={() => {
-                    onPick(`이 주소로 평면도를 찾아 주세요. ${label}`, {
+                    onPick(register ? `건축물대장 주소를 선택했어요. ${label}` : `우리 집 주소예요. ${label}`, {
                       road_address: road,
                       ...(name ? { apartment_name: name } : {})
                     });

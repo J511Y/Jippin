@@ -1,0 +1,402 @@
+"""Offline agent → session → report regressions. No LLM, real register or lead is used."""
+
+import asyncio
+import uuid
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from src.agent import review
+from src.agent.plan_actions import plan_action
+from src.agent.tools import domain
+from src.errors import ZippinException
+from src.routers import sessions
+from src.services import (
+    home_check,
+    main_flow,
+    report_content,
+    session_register,
+    unit_address,
+    work_floorplans,
+)
+from tests.test_agent_plan_actions import META, ROAD, TEXT, setup_session, submit
+
+UNIT_TEXT = "101동 1203호예요. 건축물대장도 확인해 주세요."
+LINE_TEXT = "101동 03라인의 준공도면을 찾아 주세요."
+
+
+def unit_meta(address, **part):
+    return {
+        "work_address": {
+            "address_revision": work_floorplans.address_revision(address),
+            "building_dong": "101",
+            **part,
+        }
+    }
+
+
+async def select_plan(args, suffix=".as-built.jpg"):
+    session_id = args["session_id"]
+    uid = args["owner_user_id"]
+    saved = await main_flow.create_floorplan_asset(
+        **args,
+        payload={
+            "bucket": "session-floorplans",
+            "object_key": f"{uid}/{session_id}/work/test{suffix}",
+            "content_type": "image/jpeg",
+            "byte_size": 1500,
+        },
+    )
+    await main_flow.merge_judgment_schema(
+        **args,
+        patch={
+            "wall_objects": [],
+            "window_objects": [{"id": "pred:1"}, {"id": "pred:2"}],
+            "vlm_supplement": {
+                "confidence": 0.85,
+                "judgment_hints": {"floor_count": 18, "has_sprinkler": True},
+            },
+        },
+    )
+    await main_flow.merge_judgment_schema(
+        **args,
+        patch={"selected_windows": ["pred:1", "pred:2"]},
+        validate_selection=True,
+    )
+    return saved["id"]
+
+
+async def staged(monkeypatch):
+    db, args = await setup_session(monkeypatch)
+    sid = args["session_id"]
+    owner = SimpleNamespace(user_id=args["owner_user_id"], is_anonymous=True)
+    await submit(args, TEXT, META)
+    address = await main_flow.get_session_address(sid)
+    job = uuid.uuid4()
+    row = {
+        "id": job,
+        "status": "querying",
+        "road_addr": ROAD,
+        "addr_dong": "101",
+        "addr_ho": "1203",
+    }
+    monkeypatch.setattr(
+        home_check, "find_reusable_home_check", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(home_check, "create_home_check", AsyncMock(return_value=row))
+    monkeypatch.setattr(home_check, "run_home_check", AsyncMock(return_value=None))
+    monkeypatch.setattr(home_check, "get_home_check_row", AsyncMock(return_value=row))
+    return db, args, sid, owner, address, row
+
+
+def finish(row):
+    row.update(
+        status="completed",
+        exclusive_floor="12층",
+        building_floors="지상 26층",
+        violation=False,
+        exclusive_violation=False,
+        exclusive_area_m2=82,
+        heading_comm_unique_no="heading",
+        heading_detail={"dong_households": 179, "source": "issued_heading_pdf"},
+    )
+
+
+async def test_two_windows_do_not_bypass_unit_register_and_explicit_answers(
+    monkeypatch,
+):
+    db, args, sid, owner, address, row = await staged(monkeypatch)
+    _, answers = await submit(args, LINE_TEXT, unit_meta(address, unit_line="03"))
+    saved = await main_flow.get_session_address(sid)
+    assert unit_address.line(saved) == "03" and not saved["unit_ho"]
+    assert unit_address.can_search(saved) and not unit_address.can_issue(saved)
+    home_check.create_home_check.assert_not_called()
+    assert answers[0]["ui_components"][0]["elements"]["fp"]["props"][
+        "work_address_revision"
+    ] == work_floorplans.address_revision(saved)
+    aid = await select_plan(args)
+    assert (await sessions.get_session(sid, owner)).review_form["status"] == "unit"
+    # A stale picker is inert even for the session owner.
+    await submit(args, UNIT_TEXT, unit_meta(address, unit_ho="1203"))
+    home_check.create_home_check.assert_not_called()
+    await submit(args, UNIT_TEXT, unit_meta(saved, unit_ho="1203"))
+    home_check.create_home_check.assert_awaited_once_with(
+        user_id=owner.user_id,
+        is_anonymous=True,
+        road_addr=ROAD,
+        dong="101",
+        ho="1203",
+        jibun_addr=None,
+    )
+    await asyncio.sleep(0)
+    assert (await main_flow.get_session_inputs(sid))[0] == aid
+    _, answers = await submit(
+        args, "도면에서 고른 창호 2곳의 철거 가능성을 검토해 주세요."
+    )
+    assert "저장" in answers[0]["content"]
+    view = await sessions.get_session(sid, owner)
+    assert view.review_form["status"] == "pending" and not view.has_report
+    for fields in (
+        {},
+        {"wall_type": "NON_LOAD_BEARING", "has_sprinkler": True, "floor_count": 1},
+    ):
+        result = await domain.evaluate_rules_impl(
+            session_id=sid, judgment_values=fields, run_context=domain.RunContext()
+        )
+        assert result["error_code"] == "REVIEW_INCOMPLETE" and "result" not in result
+    assert not (
+        await domain.set_completion_decision_impl(
+            session_id=sid,
+            completion_decision="PROCEED_RULE",
+            run_context=domain.RunContext(),
+        )
+    )["ok"]
+    assert db.sessions[sid]["rule_eval_result"] is None
+    finish(row)
+    ready = await sessions.get_session(sid, owner)
+    assert ready.register_state["verified"]
+    assert ready.register_state["dong_households"] == 179
+    form = ready.review_form
+    assert form["status"] == "questions" and form["floor"] == 12
+    assert not ready.has_report
+    await submit(
+        args,
+        "이 내용으로 리포트를 만들어 주세요.",
+        {"review": {"revision": form["revision"], "answers": {}}},
+    )
+    assert db.sessions[sid]["rule_eval_result"] is None
+    values = {
+        "boundary": "inner",
+        "sprinkler": "no",
+        "window": "open",
+        "stairs": "one",
+        "escape": "yes",
+    }
+    text = "창호 실내와 발코니 사이 · 스프링클러 아니요 · 바깥 창 열리는 창 · 계단실 한 곳 · 대피공간·경량칸막이 있어요\n이 내용으로 리포트를 만들어 주세요."
+    meta = {"review": {"revision": form["revision"], "answers": values}}
+    await submit(args, text.replace("아니요", "전체에 닿아요"), meta)
+    assert db.sessions[sid]["rule_eval_result"] is None
+    _, answers = await submit(args, text, meta)
+    assert "준비" in answers[0]["content"]
+    assert (
+        answers[0]["ui_components"][0]["elements"]["j"]["props"]["rule_backed"] is True
+    )
+    assert (await sessions.get_session(sid, owner)).has_report
+    report = await sessions.get_session_report(sid, owner)
+    items = {i["code"]: i for i in report.estimate["items"]}
+    assert (
+        items["RESIDENT_CONSENT"]["amount_min"]
+        == items["RESIDENT_CONSENT"]["amount_max"]
+        == 220_000
+    )
+    assert "179세대" in items["RESIDENT_CONSENT"]["note"]
+    assert "FIRE_PANEL" in items and "FIRE_DOOR" in items
+    # Re-reading a terminal job must not issue or clear a second report.
+    current = await main_flow.get_session_address(sid)
+    await submit(args, UNIT_TEXT, unit_meta(current, unit_ho="1203"))
+    assert home_check.create_home_check.await_count == 1
+    assert (await sessions.get_session(sid, owner)).has_report
+    await main_flow.upsert_session_address(**args, payload={"unit_ho": "1204"})
+    changed = await sessions.get_session(sid, owner)
+    assert not changed.has_report and not changed.selected_floorplan_asset_id
+    assert changed.register_state is None
+    await submit(args, text, meta)
+    assert not (await sessions.get_session(sid, owner)).has_report
+
+
+async def test_background_sync_closes_even_without_a_second_tool_call(monkeypatch):
+    db, args, sid, owner, address, row = await staged(monkeypatch)
+
+    async def run(*_, **__):
+        finish(row)
+        row["change_list"] = [
+            {"date": "1999-01-01", "reason": "발코니 행위허가", "source": "exclusive"}
+        ] + [
+            {"date": f"{year}-08-23", "reason": "건축물 표시변경", "source": "heading"}
+            for year in range(2000, 2025)
+        ]
+
+    monkeypatch.setattr(home_check, "run_home_check", run)
+    await submit(args, UNIT_TEXT, unit_meta(address, unit_ho="1203"))
+    if session_register._tasks:
+        await asyncio.gather(*session_register._tasks)
+    js = db.sessions[sid]["judgment_schema"]
+    assert js["register_request"]["status"] == "completed"
+    assert js["register_supplement"]["permit_count"] == 1
+    assert js["register_supplement"]["permit_entries"][0]["date"] == "1999-01-01"
+    await select_plan(args)
+    view = await sessions.get_session(sid, owner)
+    assert view.review_form["questions"][-1]["key"] == "history"
+
+
+async def test_legacy_asset_is_read_only_and_can_be_replaced(monkeypatch):
+    db, args, sid, owner, address, _ = await staged(monkeypatch)
+    old = await select_plan(args)
+    db.floorplan_assets[old]["object_key"] = (
+        f"{owner.user_id}/{sid}/work/old.layout.jpg"
+    )
+    await main_flow.append_internal_chat_message(
+        session_id=sid,
+        role="assistant",
+        content="이전 판정",
+        ui_components=[{"type": "JudgmentSummary"}],
+    )
+    for message in db.chat_messages.values():
+        message["metadata"].pop("plan_policy", None)
+    original_ids = set(db.chat_messages)
+    await main_flow.append_internal_chat_message(
+        session_id=sid, role="assistant", content="새 안내"
+    )
+    history = await main_flow.list_session_chat_messages(**args)
+    assert [m["content"] for m in history] == [TEXT, "새 안내"]
+    assert original_ids.issubset(db.chat_messages)
+    with pytest.raises(ZippinException) as invalid:
+        await main_flow.merge_judgment_schema(
+            **args, patch={"selected_windows": ["pred:1"]}, validate_selection=True
+        )
+    assert invalid.value.code == "ANALYSIS_INPUT_STALE"
+    db.sessions[sid].update(
+        rule_eval_result={"verdict": "WARN"},
+        status="report_ready",
+        completion_decision="PROCEED_RULE",
+    )
+    view = await sessions.get_session(sid, owner)
+    assert view.floorplan_needs_refresh and not view.has_report
+    assert view.work_detail_revision == work_floorplans.address_revision(address)
+    assert not view.selected_floorplan_asset_id and not view.review_form
+    assert not view.judgment_schema.get("selected_windows")
+    with pytest.raises(ZippinException, match=".*") as exc:
+        await sessions.get_session_report(sid, owner)
+    assert exc.value.code == "REPORT_NOT_READY"
+    assert db.sessions[sid]["selected_floorplan_asset_id"] == old
+    assert db.sessions[sid]["rule_eval_result"] == {"verdict": "WARN"}
+    fresh = await select_plan(args)
+    assert [
+        m["content"] for m in await main_flow.list_session_chat_messages(**args)
+    ] == [TEXT, "새 안내"]
+    assert (await sessions.get_session(sid, owner)).work_attached
+    assert (
+        fresh != old
+        and not (await sessions.get_session(sid, owner)).floorplan_needs_refresh
+    )
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"unit_ho": "03"},
+        {"unit_ho": "1203", "unit_line": "03"},
+        {"unit_line": "03"},
+        {"unit_ho": "1202"},
+        {"building_dong": "102", "unit_ho": "1203"},
+    ],
+)
+def test_unit_metadata_cannot_substitute_for_a_user_choice(fields):
+    assert (
+        plan_action(
+            UNIT_TEXT,
+            {
+                "work_address": {
+                    "building_dong": "101",
+                    "address_revision": "a" * 64,
+                    **fields,
+                }
+            },
+        )
+        is None
+    )
+
+
+async def test_check_rejects_guessed_contacts_or_unit(monkeypatch):
+    _, args, sid, _, address, _ = await staged(monkeypatch)
+    for road, dong, ho in (
+        (ROAD, "", ""),
+        (ROAD, "101", "03"),
+        (ROAD, "101", "1203"),
+        ("", "101", "1203"),
+    ):
+        assert not (
+            await domain.check_building_register_impl(
+                **args, road_addr=road, dong=dong, ho=ho
+            )
+        )["ok"]
+    home_check.create_home_check.assert_not_called()
+    assert not unit_address.can_search(address)
+    assert not unit_address.supplied_unit("101동 1203호 대신 1204호", "1204", "호")
+    assert not unit_address.supplied_unit("테스트동 123번지", "트", "동")
+    assert unit_address.supplied_unit("테스트동 제101동 1203호", "101동", "동")
+
+
+async def test_expired_and_changed_evidence_do_not_set_verdict(monkeypatch):
+    _, args, sid, owner, address, row = await staged(monkeypatch)
+    await submit(args, UNIT_TEXT, unit_meta(address, unit_ho="1203"))
+    aid = await select_plan(args)
+    finish(row)
+    view = await sessions.get_session(sid, owner)
+    form = view.review_form
+    address = await main_flow.get_session_address(sid)
+    current = view.judgment_schema
+    for update in [
+        {"is_violation": True},
+        {"exclusive_verified": False},
+    ]:
+        altered = {
+            **current,
+            "register_supplement": {**current["register_supplement"], **update},
+        }
+        assert review.form(sid, aid, altered, address)["status"] == "hold"
+    stale = {**current, "vlm_supplement": {"confidence": 0.2}}
+    assert review.form(sid, aid, stale, address)["status"] == "hold"
+    await main_flow.merge_judgment_schema(
+        **args, patch={"selected_windows": ["pred:1"]}
+    )
+    assert (await sessions.get_session(sid, owner)).review_form["revision"] != form[
+        "revision"
+    ]
+    saved = await main_flow.set_session_verdict(
+        session_id=sid,
+        rule_eval_result={"verdict": "WARN"},
+        expected_fields=review.evidence(current),
+        expected_address_fingerprint=report_content.address_fingerprint(address),
+    )
+    assert saved is None
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+async def test_unit_correction_cannot_leave_an_unstarted_job(monkeypatch, reuse):
+    _, args, sid, owner, original, row = await staged(monkeypatch)
+    await main_flow.upsert_session_address(
+        **args, payload={"building_dong": "101", "unit_ho": "1203"}
+    )
+    reg = session_register.RegisterSession(sid, owner.user_id, True)
+    failed = AsyncMock()
+    monkeypatch.setattr(home_check, "fail_pending_check", failed)
+
+    async def change(**kwargs):
+        await main_flow.upsert_session_address(**args, payload={"unit_ho": "1204"})
+        return row
+
+    if reuse:
+        monkeypatch.setattr(home_check, "find_reusable_home_check", change)
+    else:
+        monkeypatch.setattr(home_check, "create_home_check", change)
+    with pytest.raises(ZippinException):
+        await reg.start(road=ROAD, dong="101", ho="1203")
+    if reuse:
+        failed.assert_not_called()
+    else:
+        failed.assert_awaited_once_with(row["id"])
+    home_check.run_home_check.assert_not_called()
+    assert not (await main_flow.get_session_judgment_schema(sid)).get(
+        "register_request"
+    )
+
+
+def test_history_filter_accepts_old_cards_with_non_mapping_elements():
+    assert not main_flow._is_floorplan_request({"elements": ["bad"]})
+    assert main_flow._is_floorplan_request(
+        {"elements": {"fp": {"type": "FloorplanRequest"}}}
+    )
+    assert main_flow._is_floorplan_request({"kind": "floorplan-request"})
+    assert not main_flow._is_floorplan_request(None)

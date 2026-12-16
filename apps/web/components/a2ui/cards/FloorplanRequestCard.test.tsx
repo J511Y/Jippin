@@ -52,7 +52,7 @@ describe('FloorplanRequestCard 재업로드 판정 (#floorplan-request-prior-ass
     render(<Card payload={{}} />);
 
     await waitFor(() =>
-      expect(screen.getByText('평면도를 받았어요')).toBeTruthy()
+      expect(screen.getByText('도면 첨부 완료')).toBeTruthy()
     );
     // 잠겨도 재제출 탈출구는 항상 있다.
     expect(
@@ -68,7 +68,7 @@ describe('FloorplanRequestCard 재업로드 판정 (#floorplan-request-prior-ass
 
     await waitFor(() => expect(apiMocks.getSession).toHaveBeenCalledTimes(1));
     expect(screen.getByText('평면도를 올려 주세요')).toBeTruthy();
-    expect(screen.queryByText('평면도를 받았어요')).toBeNull();
+    expect(screen.queryByText('도면 첨부 완료')).toBeNull();
     // 세션에 도면이 이미 있으니 "새 도면이 기존 도면을 대체" 안내가 붙는다.
     await waitFor(() =>
       expect(
@@ -84,7 +84,7 @@ describe('FloorplanRequestCard 재업로드 판정 (#floorplan-request-prior-ass
     render(<Card payload={{ prior_asset_id: 'asset-1' }} />);
 
     await waitFor(() =>
-      expect(screen.getByText('평면도를 받았어요')).toBeTruthy()
+      expect(screen.getByText('도면 첨부 완료')).toBeTruthy()
     );
   });
 
@@ -95,7 +95,7 @@ describe('FloorplanRequestCard 재업로드 판정 (#floorplan-request-prior-ass
     render(<Card payload={{ prior_asset_id: null }} />);
 
     await waitFor(() =>
-      expect(screen.getByText('평면도를 받았어요')).toBeTruthy()
+      expect(screen.getByText('도면 첨부 완료')).toBeTruthy()
     );
   });
 
@@ -163,7 +163,7 @@ describe('FloorplanRequestCard 형제 카드 동기화 (#floorplan-cards-broadca
       <BroadcastCard assetId="asset-2" payload={{ prior_asset_id: 'asset-1' }} />
     );
     await waitFor(() =>
-      expect(screen.getByText('평면도를 받았어요')).toBeTruthy()
+      expect(screen.getByText('도면 첨부 완료')).toBeTruthy()
     );
     expect(apiMocks.getSession).not.toHaveBeenCalled();
   });
@@ -204,7 +204,7 @@ describe('FloorplanRequestCard 단위세대 평면도 예시 안내', () => {
     render(<GuideCard assetId="asset-2" payload={{ prior_asset_id: 'asset-1' }} />);
 
     await waitFor(() =>
-      expect(screen.getByText('평면도를 받았어요')).toBeTruthy()
+      expect(screen.getByText('도면 첨부 완료')).toBeTruthy()
     );
     expect(screen.queryByTestId('floorplan-sample-guide')).toBeNull();
   });
@@ -264,7 +264,7 @@ describe('FloorplanRequestCard 드래그앤드롭 업로드', () => {
       content_type: 'image/png',
       byte_size: 1
     });
-    await waitFor(() => expect(screen.getByText('평면도를 받았어요')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('도면 첨부 완료')).toBeTruthy());
   });
 
   it('이미지가 아닌 파일은 사유를 표시하고 분석·업로드·발화를 모두 막는다', () => {
@@ -300,7 +300,7 @@ describe('FloorplanRequestCard 미리보기 스텁 (simulateUploads)', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: '도면 첨부하고 분석' }));
 
-    await waitFor(() => expect(screen.getByText('평면도를 받았어요')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('도면 첨부 완료')).toBeTruthy());
     expect(uploadMocks.uploadSessionFloorplan).not.toHaveBeenCalled();
     expect(apiMocks.createFloorplanAsset).not.toHaveBeenCalled();
     expect(sendMessage).not.toHaveBeenCalled();
