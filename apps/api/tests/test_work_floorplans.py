@@ -301,3 +301,83 @@ def test_relay_requires_credentials(ctx, monkeypatch):
         .status_code
         == 400
     )
+
+
+def test_pinned_work_identity_seals_only_transport_token(ctx, monkeypatch):
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+    settings = get_settings()
+    client = ctx[0]
+    path = "/internal/work-plans/pair"
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    der = key.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    monkeypatch.setattr(settings, "work_floorplan_url", "relay://work")
+    monkeypatch.setattr(
+        settings, "work_floorplan_peer_sha256", hashlib.sha256(der).hexdigest()
+    )
+    assert client.post(path, content=der).status_code == 404
+    monkeypatch.setattr(settings, "work_floorplan_ephemeral", True)
+    assert client.post(path, content=der[:-1]).status_code == 404
+    assert client.post(path, content=b"x" * 1025).status_code == 413
+    response = client.post(path, content=der)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert len(response.content) == 384
+    assert (
+        key.decrypt(
+            response.content,
+            padding.OAEP(
+                mgf=padding.MGF1(hashes.SHA256()),
+                algorithm=hashes.SHA256(),
+                label=b"jippin-work-v1",
+            ),
+        )
+        == settings.work_floorplan_token.encode()
+    )
+
+
+def test_gunicorn_relay_credential_scope(monkeypatch):
+    import os
+
+    from src.gunicorn_config import on_starting
+
+    token = "WORK_FLOORPLAN_TOKEN"
+    signing = "WORK_FLOORPLAN_SIGNING_KEY"
+    flag = "WORK_FLOORPLAN_EPHEMERAL"
+    for var in (token, signing, flag):
+        monkeypatch.setenv(var, "")
+    monkeypatch.setenv("WORK_FLOORPLAN_URL", "relay://work")
+    monkeypatch.setenv("WORK_FLOORPLAN_RELAY_APP", "live")
+    monkeypatch.setenv("FLY_APP_NAME", "preview")
+    monkeypatch.setenv("WORK_FLOORPLAN_PEER_SHA256", "c" * 64)
+    on_starting(None)
+    assert not os.environ[token] and not os.environ[signing]
+    monkeypatch.setenv("FLY_APP_NAME", "live")
+    monkeypatch.setenv(token, "t" * 32)
+    on_starting(None)
+    assert os.environ[token] == "t" * 32 and not os.environ[signing]
+    monkeypatch.setenv(token, "")
+    on_starting(None)
+    assert os.environ[flag] == "true"
+    assert os.environ[token] != os.environ[signing]
+    assert min(len(os.environ[v]) for v in (token, signing)) >= 32
+
+
+def test_authenticated_readiness_never_needs_an_address(ctx, monkeypatch):
+    from src.routers import work_relay
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "work_floorplan_url", "relay://work")
+    call = AsyncMock(return_value=b'{"status":"needs_address","candidates":[]}')
+    monkeypatch.setattr(work_relay, "exchange", call)
+    path = "/internal/work-plans/check"
+    headers = {"authorization": "Bearer " + settings.work_floorplan_token}
+    assert ctx[0].post(path).status_code == 404
+    call.assert_not_awaited()
+    assert ctx[0].post(path, headers=headers).status_code == 204
+    call.assert_awaited_once_with(settings, "search", {})
+    call.side_effect = TimeoutError()
+    assert ctx[0].post(path, headers=headers).status_code == 503

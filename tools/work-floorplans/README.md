@@ -10,7 +10,7 @@ Python 3.13 및 기존 apps/api/uv.lock의 FastAPI, Uvicorn, psycopg, Pydantic, 
 
 | 변수 | 값 |
 | --- | --- |
-| WORK_FLOORPLANS_DSN | sh_erp 전용 읽기 계정의 연결 문자열. lookup.sql이 조회하는 cases와 files 열만 SELECT 허용 |
+| WORK_FLOORPLANS_DSN | sh_erp 전용 읽기 계정의 연결 문자열. lookup.sql이 조회하는 cases, services, files 열만 SELECT 허용 |
 | WORK_FLOORPLANS_TOKEN | 집핀 서버와만 공유하는 전용 무작위 ASCII 토큰 32자 이상 |
 | CASE_FOLDER_ROOT | 워크에 설정한 UNC 루트 |
 | CASE_FOLDER_STORAGE_ROOT | 동일 폴더의 절대 마운트 경로. 서비스에는 읽기만 허용 |
@@ -21,7 +21,7 @@ uv sync --project ../../apps/api --frozen
 uv run --project ../../apps/api --no-sync python -m uvicorn bridge:app --host 127.0.0.1 --port 8041 --no-access-log
 ```
 
-워크 호스트 내부에서만 포트를 열고 집핀 API 서버가 접근할 수 있는 인증된 사설 TLS 경로로 연결한다. 요청 본문, 인증 헤더, 응답을 프록시 로그에 남기지 않는다. 서비스 계정은 승인 디렉터리도 읽기 전용이다. 주소 입력과 승인 쓰기 작업은 별도 운영자 계정으로 한다. HTTP 요청마다 승인 파일을 다시 읽으므로 재기동 없이 철회할 수 있다.
+위는 직접 연결 예시다. 운영 환경의 인바운드 포트 없는 연결은 [커넥터 안내](../../docs/runbooks/work-floorplans.md)를 따른다. 직접 연결 시 워크 호스트 내부에서만 포트를 열고 집핀 API 서버가 접근할 수 있는 인증된 사설 TLS 경로로 연결한다. 요청 본문, 인증 헤더, 응답을 프록시 로그에 남기지 않는다. 서비스 계정은 승인 디렉터리도 읽기 전용이다. 주소 입력과 승인 쓰기 작업은 별도 운영자 계정으로 한다. HTTP 요청마다 승인 파일을 다시 읽으므로 재기동 없이 철회할 수 있다.
 
 ## 야간 색인 완료 후 원본 중복 실측
 
@@ -57,8 +57,8 @@ python review.py revoke "$FILE_UUID"
 
 두 POST 요청 모두 Authorization Bearer 인증을 사용한다. 호출 주체는 집핀 API다. 집핀에서 사용자와 세션 소유권을 확인하고 확정 주소를 구성하며, 사용자에게 내부 토큰이나 원본을 노출하지 않는다.
 
-- /v1/floorplans/search 에서 road_address, jibun_address, apartment_name, building_dong, unit_ho를 받는다. 각 값은 문자열 또는 null이다. found 응답의 candidates에는 sha256, kind(as_built 또는 before), preview_base64(JPEG 최대 160 KiB)만 포함한다.
-- /v1/floorplans/select 에는 위 필드와 sha256을 보낸다. 같은 조회와 검증을 반복하여 현재 유효한 분석용 JPEG만 최대 10 MiB로 반환한다. 바뀐 후보는 409, 서비스 장애는 503이다.
+- /v1/floorplans/search 에서 road_address, jibun_address, apartment_name, building_dong, unit_ho를 받는다. 각 값은 문자열 또는 null이다. found 응답의 candidates에는 sha256, kind(as_built, before 또는 layout), preview_base64(JPEG 최대 160 KiB)만 포함한다.
+- /v1/floorplans/select 에는 위 필드와 sha256을 보낸다. 같은 조회와 검증을 반복하여 검수본은 분석용 JPEG로 최대 10 MiB, layout은 새로 그린 JPEG와 도형 좌표를 포함한 layout-v1 JSON으로 반환한다. 사내 발신 연결은 응답당 1,400,000바이트로 제한한다. 바뀐 후보는 409, 서비스 장애는 503이다.
 - 주소가 부족하거나 상충하면 needs_address, 현재 조회 범위에 의뢰가 없으면 no_match, 대상 파일 행이 없으면 not_indexed, 승인·자동 검증이 불충분하면 unverified, DB 장애나 과부하면 unavailable로 구분한다. 어떤 상태도 실제 미보유를 확정하지 않는다.
 
 도로명 또는 지번이 일치해야 하며 시도 약칭을 함께 비교한다. 단지명과 행정구역만으로는 이미지를 내보내지 않는다. 취소·삭제·누락, 기존 보관소와 0바이트·판독 실패 자료를 제외한다. 연결 폴더 내 준공도면.jpg와 변경전-모형.jpg만 허용한다. 동호 일치, 동 일치, 준공도면, 최근 확인 순으로 최대 257행에서 승인된 자료를 12건까지 읽는다.

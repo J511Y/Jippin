@@ -50,6 +50,8 @@ class Settings(BaseSettings):
 
     # 워크 전용 브리지. 파일 색인용 키와 분리하고 미설정 시 직접 업로드만 제공한다.
     work_floorplan_url: str = ""
+    work_floorplan_peer_sha256: str = ""
+    work_floorplan_ephemeral: bool = False
     work_floorplan_token: str = Field(default="", repr=False)
     work_floorplan_signing_key: str = Field(default="", repr=False)
 

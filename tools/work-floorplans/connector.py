@@ -5,9 +5,12 @@ import hmac
 import json
 import os
 import time
+from pathlib import Path
 
 import httpx
 from cryptography.fernet import Fernet
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from bridge import search, select
 from work import Address, Selection
@@ -32,26 +35,71 @@ def dispatch(frame, cipher):
     return cipher.encrypt(nonce.encode() + b":" + body)
 
 
+def pair(client, url, key):
+    public = key.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    response = client.post(url + "/pair", content=public)
+    response.raise_for_status()
+    return key.decrypt(
+        response.content,
+        padding.OAEP(
+            mgf=padding.MGF1(hashes.SHA256()),
+            algorithm=hashes.SHA256(),
+            label=b"jippin-work-v1",
+        ),
+    ).decode("ascii")
+
+
+def heartbeat(ok):
+    path = os.getenv("WORK_CONNECTOR_HEALTH")
+    if path:
+        try:
+            target = Path(path)
+            temporary = target.with_suffix(".tmp")
+            temporary.write_text(json.dumps({"at": int(time.time()), "ok": ok}))
+            temporary.replace(target)
+        except OSError:
+            print("HealthWriteError", flush=True)
+
+
 def main():
-    url = os.environ["JIPPIN_API_ORIGIN"].rstrip("/") + "/internal/work-plans/poll"
+    url = os.environ["JIPPIN_API_ORIGIN"].rstrip("/") + "/internal/work-plans"
     if not url.startswith("https://"):
         raise ValueError("HTTPS required")
-    token = os.environ["WORK_FLOORPLANS_TOKEN"]
-    cipher = Fernet(
-        base64.urlsafe_b64encode(hmac.digest(token.encode(), b"work-rpc-v1", "sha256"))
-    )
+    key = None
+    if os.getenv("WORK_CONNECTOR_KEY_FILE"):
+        key = serialization.load_pem_private_key(
+            Path(os.environ["WORK_CONNECTOR_KEY_FILE"]).read_bytes(), password=None
+        )
+        if not isinstance(key, rsa.RSAPrivateKey) or key.key_size < 3072:
+            raise ValueError("invalid identity")
+    token = None if key else os.environ["WORK_FLOORPLANS_TOKEN"]
     pending = b""
-    with httpx.Client(
-        headers={"authorization": "Bearer " + token}, timeout=30, trust_env=False
-    ) as client:
+    with httpx.Client(timeout=30, trust_env=False, follow_redirects=False) as client:
         while True:
             try:
-                response = client.post(url, content=pending)
+                if not token:
+                    token = pair(client, url, key)
+                cipher = Fernet(
+                    base64.urlsafe_b64encode(
+                        hmac.digest(token.encode(), b"work-rpc-v1", "sha256")
+                    )
+                )
+                response = client.post(
+                    url + "/poll",
+                    content=pending,
+                    headers={"authorization": "Bearer " + token},
+                )
+                if key and response.status_code in (401, 404):
+                    token = None
                 pending = b""
                 response.raise_for_status()
+                heartbeat(True)
                 if response.content:
                     pending = dispatch(response.content, cipher)
             except Exception as exc:
+                heartbeat(False)
                 print(type(exc).__name__, flush=True)
                 pending = b""
                 time.sleep(10)

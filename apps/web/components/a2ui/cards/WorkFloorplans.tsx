@@ -16,10 +16,10 @@ type SearchStatus = WorkSearchResult['status'] | 'stale' | 'expired' | 'failed';
 const guidance = {
   no_match: '이 주소로 바로 보여 드릴 평면도를 찾지 못했어요. 다른 주소로 찾아보거나 직접 올려 주세요.',
   not_indexed: '이 주소는 아직 검색할 수 있는 평면도가 등록되지 않았어요. 가지고 계신 평면도가 있으면 직접 올려 주세요.',
-  unverified: '아직 검토를 마친 평면도를 보여 드리기 어려워요. 직접 올려도 돼요.',
+  unverified: '지금 바로 보여 드릴 수 있는 평면도가 없어요. 나중에 다시 찾거나 가지고 계신 평면도를 올려 주세요.',
   needs_address: '같은 이름의 단지가 있을 수 있어요. 주소를 찾아 선택하거나 채팅에 도로명주소를 알려 주세요.',
   unavailable: '지금은 평면도를 불러오기 어려워요. 잠시 후 다시 찾거나 직접 올려 주세요.',
-  stale: '주소나 도면이 바뀌었어요. 최근 대화에서 다시 확인해 주세요.',
+  stale: '주소가 바뀌었거나 이전 검색이 만료됐어요. 주소를 다시 찾아 주세요.',
   expired: '이 도면을 지금 사용할 수 없어요. 다시 찾거나 직접 올려 주세요.',
   failed: '평면도 선택을 확인하지 못했어요. 대화를 새로 열어 첨부 여부를 확인해 주세요.'
 } as const;
@@ -138,7 +138,7 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
   const { status, candidates } = result;
   if (status === 'disabled') return null;
   if (status !== 'found') {
-    const retry = status === 'unavailable' || status === 'expired';
+    const retry = status === 'unavailable' || status === 'expired' || status === 'unverified';
     const error = status === 'failed' || status === 'unavailable';
     return (
       <Stack gap="xs">
@@ -166,7 +166,7 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
           </Button>
         )}
       </Alert>
-      {['needs_address', 'no_match', 'not_indexed', 'unverified'].includes(status) && <AddressLookup disabled={disabled} />}
+      {['needs_address', 'no_match', 'not_indexed', 'unverified', 'stale'].includes(status) && <AddressLookup disabled={disabled} />}
       </Stack>
     );
   }

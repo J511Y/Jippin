@@ -113,6 +113,13 @@ def automatic(row, folder, expected):
     )
 
 
+def prioritize(folder, file_id):
+    # Only internal identifiers. The watcher validates current eligibility again.
+    priority = Path(folder) / "priority"
+    priority.mkdir(exist_ok=True, mode=0o700)
+    (priority / file_id).touch(mode=0o600)
+
+
 def candidates(address: Address) -> tuple[str, list[Plan]]:
     params = parameters(address)
     if not params:
@@ -154,10 +161,9 @@ def candidates(address: Address) -> tuple[str, list[Plan]]:
             key = record["sha"]
         else:
             if folder and attempted == 0:
-                priority = Path(folder) / "priority"
-                priority.mkdir(exist_ok=True, mode=0o700)
-                (priority / file_id).touch(mode=0o600)
-                attempted += 1
+                if not (Path(folder) / "priority" / file_id).exists():
+                    prioritize(folder, file_id)
+                    attempted += 1
             continue
         if key in seen:
             continue
@@ -171,6 +177,8 @@ def candidates(address: Address) -> tuple[str, list[Plan]]:
         except OSError:
             inaccessible = True
         except (ValueError, Image.DecompressionBombError):
+            if not approval and folder:
+                prioritize(folder, file_id)
             continue
         else:
             seen.add(key)
