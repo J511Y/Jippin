@@ -12,6 +12,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, Path
 
+from ..agent import review
 from ..agent.warmup import maybe_warm_segmentation
 from ..auth.request_token import RequestUser, require_supabase_request_user
 from ..config import get_settings
@@ -25,6 +26,7 @@ from ..schemas.sessions import (
     SessionResponse,
 )
 from ..services import estimate, main_flow, report_content, report_pdf
+from ..services.session_register import RegisterSession, current_request
 
 logger = get_logger("zippin.sessions")
 router = APIRouter(prefix="/sessions", tags=["sessions"])
@@ -76,6 +78,29 @@ async def get_session(
         owner_user_id=requester.user_id,
         owner_is_anonymous=requester.is_anonymous,
     )
+    js = row.get("judgment_schema") or {}
+    address = row.get("address")
+    if js.get("register_request"):
+        js = await RegisterSession(
+            session_id, requester.user_id, requester.is_anonymous
+        ).refresh(js, address)
+        row["judgment_schema"] = js
+    req = current_request(js, address)
+    if req:
+        status = req["status"]
+        detail = report_content.current_register(js, address)
+        row["register_state"] = {
+            "status": "querying" if status == "starting" else status,
+            "unit_floor": detail.get("unit_floor") if detail else None,
+            "dong_households": report_content.heading_households(js, address),
+            "is_violation": detail.get("is_violation") if detail else None,
+            "permit_count": detail.get("permit_count") if detail else None,
+            "verified": bool(detail and detail.get("exclusive_verified")),
+        }
+    if row.get("rule_eval_result") is None:
+        row["review_form"] = review.form(
+            session_id, row.get("selected_floorplan_asset_id"), js, address
+        )
     return SessionResponse.model_validate(row)
 
 
@@ -146,7 +171,12 @@ async def get_session_report(
             else None
         ),
         # 예상 견적(REPORT-003) — 판정에서 파생, 견적 비대상이면 None.
-        estimate=estimate.compute_estimate(rule_eval_result),
+        estimate=estimate.compute_estimate(
+            rule_eval_result,
+            heading_households=report_content.heading_households(
+                session.get("judgment_schema"), address
+            ),
+        ),
     )
 
 

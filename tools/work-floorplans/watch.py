@@ -87,11 +87,15 @@ def intake(folder):
     }
 
 
-def run_cycle(folder, handler, pool):
-    new_cases, counts = intake(folder)
+def run_cycle(folder, handler, pool, *, state=None):
+    state = state or folder
+    new_cases, counts = intake(state)
 
     def publish(stats):
-        atomic(folder / "status.json", {**stats, **counts, "at": int(time.time())})
+        atomic(
+            state / "status.json",
+            {**stats, **counts, "at": int(time.time()), "mode": "as_built"},
+        )
 
     def started(stats):
         publish({**stats, "started_at": int(time.time())})
@@ -101,7 +105,7 @@ def run_cycle(folder, handler, pool):
         rows(COMPLETED),
         folder,
         handler,
-        bulk=(folder / "backlog").is_file(),
+        bulk=(state / "backlog").is_file(),
         new_cases=new_cases,
         on_start=started,
     )
@@ -109,8 +113,8 @@ def run_cycle(folder, handler, pool):
     # while a large drawing runs, without starting another inference on error.
     while not wait([future], timeout=120).done:
         try:
-            _, counts = intake(folder)
-            status = read(folder / "status.json")
+            _, counts = intake(state)
+            status = read(state / "status.json")
             if status.get("processing"):
                 publish(status)
         except Exception as exc:
@@ -125,7 +129,12 @@ def main():
     cli.add_argument("--once", action="store_true")
     cli.add_argument("--check", action="store_true")
     args = cli.parse_args()
-    folder = Path(os.environ["WORK_LAYOUT_CACHE"])
+    state = Path(os.environ["WORK_AS_BUILT_STATE"])
+    folder = Path(os.environ["WORK_AS_BUILT_CACHE"])
+    if folder.resolve() == state.resolve() or not (
+        state.is_absolute() and folder.is_absolute()
+    ):
+        raise ValueError("separate absolute event and redaction directories required")
     model = None
 
     def handler():
@@ -147,13 +156,14 @@ def main():
         )
         return
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    marker = folder / "events.json"
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    marker = state / "events.json"
     if not marker.exists():
         atomic(marker, {"baseline": rows(BASELINE)[0]["n"], "events": {}})
     with ThreadPoolExecutor(max_workers=1) as pool:
         while True:
             try:
-                stats = run_cycle(folder, handler, pool)
+                stats = run_cycle(folder, handler, pool, state=state)
                 if args.once:
                     print(json.dumps(stats))
                     return

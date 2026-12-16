@@ -195,96 +195,89 @@ def test_expired_and_budget(ctx, monkeypatch):
     assert not storage.upload_object.called
 
 
-async def test_layout_selection_uses_original_geometry_without_reinference(
-    ctx, monkeypatch
-):
-    from src.agent.tools import RunContext, segmentation
+@pytest.mark.parametrize("kind", ["before", "layout"])
+def test_bridge_cannot_offer_another_kind(ctx, monkeypatch, kind):
+    payload = {
+        "status": "found",
+        "candidates": [{"kind": kind, "sha256": ctx[-1], "preview_base64": "AAAA"}],
+    }
+    monkeypatch.setattr(
+        work, "_call", AsyncMock(return_value=json.dumps(payload).encode())
+    )
+    assert search(ctx).json() == {"status": "unavailable", "candidates": []}
+    storage.upload_object.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "partial",
+    [
+        {"unit_ho": None},
+        {"building_dong": ""},
+        {"unit_ho": "01"},
+        {"building_dong": "미정"},
+        {"unit_ho": "100호"},
+    ],
+)
+def test_full_address_required_before_even_querying(ctx, monkeypatch, partial):
+    client, path, _, db, addr, _ = ctx
+    row = db.session_addresses[addr["id"]]
+    row.update(partial)
+    call = AsyncMock(side_effect=AssertionError("no Work lookup"))
+    monkeypatch.setattr(work, "_call", call)
+    resp = client.post(
+        path + "search", json={"address_revision": work.address_revision(row)}
+    )
+    assert resp.json()["status"] == "needs_address"
+    call.assert_not_awaited()
+
+
+async def test_legacy_layout_is_hidden_and_can_be_replaced(ctx, monkeypatch):
+    from src.agent.tools import segmentation
 
     _, _, _, db, address, _ = ctx
-    jpeg = io.BytesIO()
-    Image.new("RGB", (720, 640), "white").save(jpeg, "JPEG")
-    encoded = base64.b64encode(jpeg.getvalue()).decode()
-    geometry = {
-        "image": {"width": 720, "height": 640},
-        "predictions": [
-            {
-                "class_name": "wall_nonbearing",
-                "score": 0.91,
-                "polygon": [12, 50, 520, 50, 520, 64, 12, 64],
-                "bbox": [12, 50, 508, 14],
-                "requires_hitl": True,
-            }
-        ],
-    }
-    payload = json.dumps(
-        {"format": "layout-v1", "geometry": geometry, "jpeg": encoded}
-    ).encode()
-    listing = {
-        "status": "found",
-        "candidates": [
-            {
-                "kind": "layout",
-                "sha256": hashlib.sha256(payload).hexdigest(),
-                "preview_base64": encoded,
-            }
-        ],
-    }
+    sid = address["session_id"]
+    user = address["user_id"]
+    selected = select(ctx, token(ctx))
+    assert selected.status_code == 201
+    asset = db.floorplan_assets[uuid.UUID(selected.json()["id"])]
+    assert asset["object_key"].endswith(".as-built.jpg")
+    asset["object_key"] = asset["object_key"].replace(".as-built.jpg", ".layout.jpg")
+    session = db.sessions[sid]
+    session.update(
+        rule_eval_result={"verdict": "ALLOW"},
+        status="report_ready",
+        judgment_schema={"selected_walls": ["wall"]},
+    )
+    args = dict(session_id=sid, owner_user_id=user, owner_is_anonymous=True)
+    view = await main_flow.get_owned_session_view(**args)
+    assert view["floorplan_needs_refresh"] and view["status"] == "address_ready"
+    assert not view["selected_floorplan_asset_id"] and not view["judgment_schema"]
+    assert await main_flow.get_session_verdict(sid) is None
+    assert session["status"] == "report_ready"
+    assert ctx[0].get(f"/sessions/{sid}/report").status_code == 404
     monkeypatch.setattr(
-        work, "_call", AsyncMock(side_effect=[json.dumps(listing).encode(), payload])
+        storage, "sign_object_url", AsyncMock(side_effect=AssertionError("old data"))
     )
-    cached = {}
-
-    class Cache:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return None
-
-        async def set(self, key, value, ex):
-            cached[key] = value
-            assert ex > 0
-
-        async def get(self, key):
-            return cached.get(key)
-
-    monkeypatch.setattr(work.Redis, "from_url", lambda *a, **kw: Cache())
-    response = select(ctx, token(ctx))
-    assert response.status_code == 201
-    asset = db.floorplan_assets[uuid.UUID(response.json()["id"])]
-    assert asset["object_key"].endswith(".layout.jpg")
-    assert storage.upload_object.call_args.kwargs["content"] == jpeg.getvalue()
-    monkeypatch.setattr(
-        storage, "sign_object_url", AsyncMock(side_effect=AssertionError())
-    )
-    settings = get_settings()
-    monkeypatch.setattr(settings, "agent_allow_unscanned_floorplans", True)
-    context = RunContext()
-    run = await main_flow.create_agent_run(
-        session_id=address["session_id"],
-        owner_user_id=address["user_id"],
-        owner_is_anonymous=True,
-        model=settings.agent_model,
+    assert not (
+        await segmentation.segment_session_floorplan(**args, settings=get_settings())
+    )["ok"]
+    assert select(ctx, token(ctx)).status_code == 201
+    assert not (await main_flow.get_owned_session_view(**args)).get(
+        "floorplan_needs_refresh"
     )
 
-    async def analyze():
-        return await segmentation.segment_session_floorplan(
-            session_id=address["session_id"],
-            owner_user_id=address["user_id"],
-            owner_is_anonymous=True,
-            settings=settings,
-            run_context=context,
-            run_id=run["id"],
-        )
 
-    result = await analyze()
-    assert (
-        result["ok"] and result["overlay_emitted"] and result["analysis_low_confidence"]
-    )
-    assert "참고도" in result["summary"]
-    assert not storage.sign_object_url.called
-    cached.clear()
-    assert not (await analyze())["ok"]
+def test_no_layout_packet_on_selection(ctx, monkeypatch):
+    raw = b'{"format":"layout-v1"}'
+    digest = hashlib.sha256(raw).hexdigest()
+    original = token(ctx)
+    cipher = work._cipher(get_settings())
+    forged = cipher.encrypt(
+        cipher.decrypt(original.encode()).rsplit(b":", 1)[0] + b":" + digest.encode()
+    ).decode()
+    monkeypatch.setattr(work, "_call", AsyncMock(return_value=raw))
+    assert select(ctx, forged).status_code == 503
+    storage.upload_object.assert_not_awaited()
 
 
 def test_relay_requires_credentials(ctx, monkeypatch):

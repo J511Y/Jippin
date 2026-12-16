@@ -24,8 +24,8 @@ from typing import Any
 #: estimate-result.schema.json 의 ``schema_version`` const.
 ESTIMATE_RESULT_SCHEMA_VERSION = "1.1.0"
 
-#: 단가 정책 버전 — /faq?category=cost 의 현행 단가표 스냅샷(VAT 포함).
-PRICING_POLICY_VERSION = "2026-06"
+#: 워크 consent-billing-tier.ts / prisma/seed.ts, 해당 동 표제부 세대수 기준(VAT 포함).
+PRICING_POLICY_VERSION = "2026-12"
 
 #: 비용 안내 FAQ — 사용자가 단가 상세를 확인할 정본 링크.
 PRICING_SOURCE_URL = "/faq?category=cost"
@@ -39,18 +39,19 @@ _ESTIMABLE_VERDICTS: frozenset[str] = frozenset({"ALLOW", "WARN"})
 #: 침실 발코니(약 2.4m)~대형 거실 발코니(약 4.8m). 현장 실측 전 예비 범위 산정용.
 _FIRE_GUARD_LENGTH_MIN_M = 2.4
 _FIRE_GUARD_LENGTH_MAX_M = 4.8
-#: 입주민 동의서 대행 상한 배수 전제 — 기본 단가는 120세대 이하 기준이며, 세대 수가
-#: 많으면 증가한다. 예비 범위 상한은 기본가의 2배로 가정한다.
-_CONSENT_MAX_MULTIPLIER = 2
+# 구간의 상한은 '미만'이다. 300세대 이상은 별도 산정한다.
+_CONSENT_TIERS = ((120, 165_000), (180, 220_000), (240, 275_000), (300, 330_000))
 
-_LENGTH_ASSUMPTION = (
-    f"방화판·방화유리 설치 길이는 발코니 창호 가로 {_FIRE_GUARD_LENGTH_MIN_M}m(침실)"
-    f"~{_FIRE_GUARD_LENGTH_MAX_M}m(대형 거실)로 가정했어요 — 실측 후 달라질 수 있어요."
-)
-_CONSENT_ASSUMPTION = (
-    "입주민 동의서 대행은 120세대 이하 기준 단가로 시작해, 세대 수가 많은 단지는 "
-    "최대 2배까지로 가정했어요."
-)
+_LENGTH_ASSUMPTION = f"방화판·방화유리 길이 {_FIRE_GUARD_LENGTH_MIN_M}~{_FIRE_GUARD_LENGTH_MAX_M}m 기준이에요."
+
+
+def consent_fee(dong_households: int | None) -> int | None:
+    """발급된 동별 표제부의 세대수에만 적용하는 부가세 포함 구간 정액."""
+    if type(dong_households) is not int or dong_households <= 0:
+        return None
+    return next(
+        (price for below, price in _CONSENT_TIERS if dong_households < below), None
+    )
 
 
 def _money_range(min_won: int, max_won: int, basis: str) -> dict[str, Any]:
@@ -82,12 +83,14 @@ def _item(
     }
 
 
-def compute_estimate(rule_eval_result: dict[str, Any] | None) -> dict[str, Any] | None:
+def compute_estimate(
+    rule_eval_result: dict[str, Any] | None, *, heading_households: int | None = None
+) -> dict[str, Any] | None:
     """rule-eval-result → 예상 견적(EstimateResult 계약 1.1.0). 견적 비대상이면 None.
 
     /faq?category=cost 단가표 기반:
     - 행위허가 대행(기본 패키지) 330,000원(정액) — permit_required 일 때.
-    - 입주민 동의서 대행 165,000원~ — 행위허가 동반(동 50% 동의) 시. 상한은 2배 가정.
+    - 입주민 동의서 대행은 발급 표제부 해당 동의 세대수 구간별 정액.
     - 방화판 시공 50,000원/m — FIRE_PANEL 필요 시. 길이는 2.4~4.8m 전제 범위.
     - 방화유리 시공 143,000원/m — FIRE_GLASS 필요 시. 길이는 2.4~4.8m 전제 범위.
     - 방화문(AUTOMATIC_DOOR_CLOSER)·화재감지기(FIRE_DETECTOR)는 현장/별도 견적
@@ -112,6 +115,7 @@ def compute_estimate(rule_eval_result: dict[str, Any] | None) -> dict[str, Any] 
     assumptions: list[str] = []
     variance_notes: list[str] = []
     named_ranges: dict[str, dict[str, Any]] = {}
+    unpriced_labels: list[str] = []
 
     if permit_required:
         permit_range = _money_range(
@@ -124,19 +128,26 @@ def compute_estimate(rule_eval_result: dict[str, Any] | None) -> dict[str, Any] 
                 "행위허가 대행 (기본 패키지)",
                 amount_min=330_000,
                 amount_max=330_000,
-                note="행위허가 접수·확장 전후 도면 수정·구조안전확인서·사용검사 신청 포함",
+                note="허가 접수·도면 수정·구조안전확인서·사용검사 신청",
             )
         )
+        amount = consent_fee(heading_households)
+        note = "표제부에서 해당 동 세대수 확인 필요"
+        if type(heading_households) is int and heading_households > 0:
+            note = f"표제부 기준 · 해당 동 {heading_households:,}세대"
+            if amount is None:
+                note += " · 개별 산정"
+        if amount is None:
+            unpriced_labels.append("입주민 동의서 대행")
         items.append(
             _item(
                 "RESIDENT_CONSENT",
                 "입주민 동의서 대행",
-                amount_min=165_000,
-                amount_max=165_000 * _CONSENT_MAX_MULTIPLIER,
-                note="120세대 이하 기준 — 세대 수가 많으면 증가할 수 있어요",
+                amount_min=amount,
+                amount_max=amount,
+                note=note,
             )
         )
-        assumptions.append(_CONSENT_ASSUMPTION)
 
     fire_guard_used = False
     if "FIRE_PANEL" in codes:
@@ -156,7 +167,7 @@ def compute_estimate(rule_eval_result: dict[str, Any] | None) -> dict[str, Any] 
                 amount_max=panel_max,
                 unit_amount=50_000,
                 unit="원/m",
-                note="설치 길이 가정 범위 — 현장 실측 후 확정돼요",
+                note="실측 후 확정",
             )
         )
         fire_guard_used = True
@@ -177,20 +188,19 @@ def compute_estimate(rule_eval_result: dict[str, Any] | None) -> dict[str, Any] 
                 amount_max=glass_max,
                 unit_amount=143_000,
                 unit="원/m",
-                note="설치 길이 가정 범위 — 현장 실측 후 확정돼요",
+                note="실측 후 확정",
             )
         )
         fire_guard_used = True
     if fire_guard_used:
         assumptions.append(_LENGTH_ASSUMPTION)
 
-    unpriced_labels: list[str] = []
     if "AUTOMATIC_DOOR_CLOSER" in codes:
         items.append(
             _item(
                 "FIRE_DOOR",
                 "대피공간 방화문",
-                note="대피공간 출입구 자동닫힘 방화문 — 현장 견적으로 안내해 드려요",
+                note="출입구 자동닫힘 방식",
             )
         )
         unpriced_labels.append("대피공간 방화문")
@@ -199,7 +209,7 @@ def compute_estimate(rule_eval_result: dict[str, Any] | None) -> dict[str, Any] 
             _item(
                 "FIRE_DETECTOR",
                 "화재감지기 설치",
-                note="설치 개소에 따라 달라져요 — 현장 견적으로 안내해 드려요",
+                note="설치 개수에 따라 산정",
             )
         )
         unpriced_labels.append("화재감지기")
@@ -222,9 +232,7 @@ def compute_estimate(rule_eval_result: dict[str, Any] | None) -> dict[str, Any] 
     consultation_required = bool(unpriced_labels) or not priced
     if unpriced_labels:
         variance_notes.append(
-            f"단가표에 없는 현장 견적 항목 {len(unpriced_labels)}건"
-            f"({', '.join(unpriced_labels)})은 합산에서 제외했어요 — 상담으로 정확한 "
-            "금액을 안내해 드려요."
+            f"{', '.join(unpriced_labels)} 비용은 합계에서 제외했어요."
         )
 
     return {
@@ -238,8 +246,5 @@ def compute_estimate(rule_eval_result: dict[str, Any] | None) -> dict[str, Any] 
         "items": items,
         "vat_included": True,
         "source_url": PRICING_SOURCE_URL,
-        "disclaimer": (
-            "현장 조건(면적·구조·세대 수)에 따라 달라질 수 있는 예상 범위예요. "
-            "무료 상담 후 정확한 견적을 안내해 드려요."
-        ),
+        "disclaimer": "현장 조건에 따라 달라질 수 있어요.",
     }

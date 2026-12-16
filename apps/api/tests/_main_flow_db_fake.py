@@ -52,6 +52,7 @@ _SEAM_NAMES: tuple[str, ...] = (
     # agent projection / runs (CMP-DIRECT)
     "_db_select_chat_message_by_lc_id",
     "_db_select_chat_tool_call_by_lc_id",
+    "_db_history_plans",
     "_db_list_chat_messages",
     "_db_update_session_fields",
     "_db_insert_agent_run",
@@ -272,6 +273,8 @@ class FakeMainFlowDb:
         patch: dict[str, Any],
         validate_selection: bool = False,
         expected_asset_id: Any = main_flow._UNSET,
+        expected_address_fingerprint: str | None = None,
+        expected_fields: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], bool] | str | None:
         """판단스키마 병합 + 원자 선택 검증/프루닝 + rule_eval 무효화(real seam 미러).
 
@@ -289,6 +292,15 @@ class FakeMainFlowDb:
         ):
             return main_flow._MERGE_INPUT_STALE
         current = row.get("judgment_schema")
+        if expected_address_fingerprint is not None:
+            addr = await self._db_select_session_address(session_id)
+            if (
+                main_flow.report_content.address_fingerprint(addr)
+                != expected_address_fingerprint
+            ):
+                return main_flow._MERGE_INPUT_STALE
+        if not main_flow._fields_match(current, expected_fields):
+            return main_flow._MERGE_INPUT_STALE
         merged: dict[str, Any] = dict(current) if isinstance(current, dict) else {}
         merged.update(patch)
         if validate_selection:
@@ -313,6 +325,8 @@ class FakeMainFlowDb:
                 "wall_objects",
                 "selected_windows",
                 "window_objects",
+                "register_request",
+                "register_supplement",
             )
         ):
             row["rule_eval_result"] = None
@@ -322,7 +336,13 @@ class FakeMainFlowDb:
 
     async def _db_select_session(self, session_id: uuid.UUID) -> dict[str, Any] | None:
         row = self.sessions.get(session_id)
-        return dict(row) if row is not None else None
+        return self._visible(row) if row is not None else None
+
+    def _visible(self, row):
+        asset = self.floorplan_assets.get(row.get("selected_floorplan_asset_id")) or {}
+        return main_flow._visible_session(
+            {**row, "_selected_key": asset.get("object_key")}
+        )
 
     async def _db_clear_owner_sessions_expiry(self, owner_user_id: uuid.UUID) -> None:
         for row in self.sessions.values():
@@ -341,7 +361,7 @@ class FakeMainFlowDb:
         rows.sort(key=lambda r: r["last_activity_at"], reverse=True)
         result: list[dict[str, Any]] = []
         for stored in rows[:limit]:
-            row = dict(stored)
+            row = self._visible(stored)
             row["address"] = next(
                 (
                     dict(address)
@@ -370,7 +390,11 @@ class FakeMainFlowDb:
         return None
 
     async def _db_upsert_session_address(
-        self, address_values: dict[str, Any], *, session_id: uuid.UUID
+        self,
+        address_values: dict[str, Any],
+        *,
+        session_id: uuid.UUID,
+        expected_revision: str | None = None,
     ) -> dict[str, Any]:
         existing = next(
             (
@@ -380,8 +404,17 @@ class FakeMainFlowDb:
             ),
             None,
         )
-        location_changed = existing is not None and main_flow._work_location_changed(
+        if expected_revision is not None:
+            from src.services.work_floorplans import address_revision
+
+            if existing is None or address_revision(existing) != expected_revision:
+                raise main_flow.stale_work_floorplan()
+        location_changed = existing is not None and main_flow.unit_location_changed(
             existing, address_values
+        )
+        register_changed = existing is not None and (
+            main_flow.report_content.address_fingerprint(existing)
+            != main_flow.report_content.address_fingerprint(address_values)
         )
         # migration 0016 trg_session_addresses_invalidate_verdict 미러: INSERT(새 주소)는
         # 항상, UPDATE 는 식별 주소 필드가 실제로 바뀔 때만 verdict 를 무효화한다. 같은
@@ -424,6 +457,11 @@ class FakeMainFlowDb:
 
         session = self.sessions[session_id]
         session["address_id"] = row["id"]
+        if register_changed:
+            schema = dict(session.get("judgment_schema") or {})
+            schema.pop("register_request", None)
+            schema.pop("register_supplement", None)
+            session["judgment_schema"] = schema
         asset = self.floorplan_assets.get(session.get("selected_floorplan_asset_id"))
         if (
             location_changed
@@ -437,6 +475,7 @@ class FakeMainFlowDb:
                 k: v
                 for k, v in (session["judgment_schema"] or {}).items()
                 if k not in main_flow._FLOORPLAN_ANALYSIS_KEYS
+                and k != "judgment_values"
             }
             if session["status"] not in {"handoff", "expired", "deleted"}:
                 session["status"] = "address_ready"
@@ -488,7 +527,7 @@ class FakeMainFlowDb:
             address = await self._db_select_session_address(session_id)
             if (
                 not address
-                or session.get("selected_floorplan_asset_id")
+                or self._visible(session).get("selected_floorplan_asset_id")
                 or any(address.get(k) != v for k, v in expected_work_address.items())
             ):
                 raise main_flow.stale_work_floorplan()
@@ -535,6 +574,9 @@ class FakeMainFlowDb:
                     for k, v in js.items()
                     if k not in main_flow._FLOORPLAN_ANALYSIS_KEYS
                 }
+                old = self.floorplan_assets.get(prior) or {}
+                if main_flow.retired_work_plan(old.get("object_key")):
+                    row["judgment_schema"].pop("judgment_values", None)
             # migration 0016 trg_sessions_invalidate_verdict 미러(포인터 변경).
             row["rule_eval_result"] = None
             row["rule_evaluated_at"] = None
@@ -677,6 +719,13 @@ class FakeMainFlowDb:
                 return dict(row)
         return None
 
+    async def _db_history_plans(self, session_id):
+        return sorted(
+            (asset["created_at"], main_flow.retired_work_plan(asset["object_key"]))
+            for asset in self.floorplan_assets.values()
+            if asset.get("session_id") == session_id
+        )
+
     async def _db_list_chat_messages(
         self, session_id: uuid.UUID, limit: int, after_id: uuid.UUID | None = None
     ) -> list[dict[str, Any]]:
@@ -791,6 +840,8 @@ class FakeMainFlowDb:
         expected_address_id: Any,
         expected_selected_walls: Any = main_flow._UNSET,
         expected_selected_windows: Any = main_flow._UNSET,
+        expected_address_fingerprint: str | None = None,
+        expected_fields: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         row = self.sessions.get(session_id)
         if row is None:
@@ -805,6 +856,15 @@ class FakeMainFlowDb:
             expected_address_id is not main_flow._UNSET
             and row.get("address_id") != expected_address_id
         ):
+            return None
+        if expected_address_fingerprint is not None:
+            addr = await self._db_select_session_address(session_id)
+            if (
+                main_flow.report_content.address_fingerprint(addr)
+                != expected_address_fingerprint
+            ):
+                return None
+        if not main_flow._fields_match(row.get("judgment_schema"), expected_fields):
             return None
         # 평가가 읽은 선택 스냅숏과 현재 저장 선택이 같을 때만 쓴다(real seam 미러,
         # #verdict-selection-fingerprint).

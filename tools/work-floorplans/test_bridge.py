@@ -69,6 +69,9 @@ def add(env, x=96, quality=94, approve=True, name="준공도면.jpg"):
         "road_addr": "서울특별시 강서구 가상로 12",
         "jibun_addr": None,
         "road1": None,
+        "dong": "101",
+        "ho": "402",
+        "usable": True,
         "smb_folder_path": r"\\host\share" + "\\" + folder,
         "local_path": folder + "/" + name,
         "size_bytes": len(raw),
@@ -168,13 +171,14 @@ def test_dedup_select_and_metadata(env):
     add(env)
     add(env)  # identical masked bytes
     add(env, quality=90)  # re-encoded
-    add(env, x=416, name="변경전-모형.JPG")  # mirrored / distinct layout
+    add(env, x=416, name="준공도면.JPG")
+    add(env, x=341, name="변경전-모형.JPG", approve=False)
     result = client.post(SEARCH, json=ADDRESS)
     assert result.headers["Cache-Control"] == "no-store"
     assert "SECRET" not in result.text and "강서구" not in result.text
     assert result.json()["status"] == "found"
     plans = result.json()["candidates"]
-    assert [p["kind"] for p in plans] == ["as_built", "before"]
+    assert [p["kind"] for p in plans] == ["as_built", "as_built"]
     preview = base64.b64decode(plans[0]["preview_base64"], validate=True)
     assert len(preview) <= 160 * 1024 and b"SENSITIVE" not in preview
     selected = client.post(SELECT, json={**ADDRESS, "sha256": plans[0]["sha256"]})
@@ -222,6 +226,40 @@ def test_select_revalidation(env, change):
         client.post(SELECT, json={**ADDRESS, "sha256": plan["sha256"]}).status_code
         == 409
     )
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        {"building_dong": None},
+        {"unit_ho": None},
+        {"building_dong": "미정"},
+        {"unit_ho": "0"},
+        {"unit_ho": "302호", "unit_line": "3라인"},
+        {"unit_ho": "02"},
+        {"unit_ho": "100호"},
+    ],
+)
+def test_incomplete_units_never_query_work(env, monkeypatch, parts):
+    monkeypatch.setattr(bridge, "query", lambda _: pytest.fail("incomplete search"))
+    assert (
+        bridge.search(work.Address(**{**ADDRESS, **parts}))["status"] == "needs_address"
+    )
+
+
+def test_line_required_and_revalidated_even_if_address_matches(env):
+    row = add(env)
+    a = work.Address(**{**ADDRESS, "unit_ho": None, "unit_line": "2라인"})
+    row.update(dong="제 0101 동", ho="1202호")
+    found = bridge.search(a)
+    assert found["status"] == "found"
+    pick = work.Selection(**a.model_dump(), sha256=found["candidates"][0]["sha256"])
+    row.update(ho="1203호")
+    assert bridge.select(pick).status_code == 409
+    row.update(ho="1202호", dong="102동")
+    assert bridge.select(pick).status_code == 409
+    row.update(dong="101동", file_id=None, indexed=True)
+    assert bridge.search(a)["status"] == "no_match"
 
 
 def test_review_output_and_limit(env, capsys):

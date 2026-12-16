@@ -5,7 +5,6 @@ import hmac
 import json
 from pathlib import Path
 
-from layout import load_layout
 import os
 from dataclasses import dataclass
 from threading import BoundedSemaphore
@@ -26,6 +25,7 @@ from work import (
     approvals_path,
     digest,
     image,
+    is_as_built,
     jpeg,
     matches,
     parameters,
@@ -79,38 +79,29 @@ def verified(row: dict, approval: Approval) -> Plan:
     img = image(masked)
     # Hash the bytes the connector can actually deliver when this plan is selected.
     analysis = jpeg(img, 4096, 94, MAX_RELAY_BODY)
-    preview = jpeg(img, 640, 82, 160 * 1024)
+    preview = jpeg(img, 1080, 86, 160 * 1024)
     return Plan(kind, digest(analysis), analysis, preview, Fingerprint.of(img))
 
 
-def automatic(row, folder, expected):
-    _, raw = source(row)
-    if digest(raw) != expected:
+def automatic(row, folder, record):
+    """Only an original-pixel, redacted as-built JPEG can leave the Work host."""
+    from asbuilt import VERSION, read_masked
+
+    kind, raw = source(row)
+    key = digest(raw)
+    if (
+        kind != "as_built"
+        or key != record.get("sha")
+        or record.get("policy") != VERSION
+    ):
         raise ValueError("stale source")
-    result = load_layout(folder, raw)
-    if result is None:
-        raise ValueError("pending")
-    img, geometry = result
-    # Preview and analysis are rendered solely from the same geometry.
-    data = jpeg(img, 4096, 94, 750000)
-    if image(data).size != img.size:
-        raise ValueError("coordinate mismatch")
-    body = json.dumps(
-        {
-            "format": "layout-v1",
-            "jpeg": base64.b64encode(data).decode(),
-            "geometry": geometry,
-        },
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode()
-    if len(body) > MAX_RELAY_BODY:
-        raise ValueError("frame budget")
+    data = read_masked(folder, record, raw)
+    img = image(data)
     return Plan(
-        "layout",
-        digest(body),
-        body,
-        jpeg(img, 640, 85, 160 * 1024),
+        kind,
+        digest(data),
+        data,
+        jpeg(img, 1080, 86, 160 * 1024),
         Fingerprint.of(img),
     )
 
@@ -130,30 +121,39 @@ def candidates(address: Address) -> tuple[str, list[Plan]]:
     if not rows:
         return "no_match", []
     trusted = approvals()
-    folder = os.environ.get("WORK_LAYOUT_CACHE")
+    folder = os.environ.get("WORK_AS_BUILT_CACHE")
     ready = {}
+    deferred = {}
     if folder:
         index = Path(folder) / "ready.json"
         if index.is_file():
             ready = json.loads(index.read_bytes())
+        failures = Path(folder) / "deferred.json"
+        if failures.is_file():
+            deferred = json.loads(failures.read_bytes())
     denied = approvals_path().parent / "blocked"
     plans: list[Plan] = []
-    uncertain = False
+    pending = False
+    preparing = False
     no_index = False
     inaccessible = False
+    addressed = False
     attempted = 0
     seen = set()
     for row in rows:
         if not matches(row, params):
             continue
+        addressed = True
         if row["file_id"] is None:
-            no_index = True
+            no_index |= not row.get("indexed")
             continue
-        uncertain = True
-        approval = trusted.get(row["file_id"])
+        if not is_as_built(row):
+            continue
         file_id = str(row["file_id"])
-        if (denied / file_id).exists():
+        pending = True
+        if (denied / file_id).exists() or row.get("usable") is not True:
             continue
+        approval = trusted.get(row["file_id"])
         record = ready.get(file_id, {})
         if approval:
             if approval.case_id != row["case_id"]:
@@ -162,10 +162,9 @@ def candidates(address: Address) -> tuple[str, list[Plan]]:
         elif folder and record.get("case") == str(row["case_id"]):
             key = record["sha"]
         else:
-            if folder and attempted == 0:
-                if not (Path(folder) / "priority" / file_id).exists():
-                    prioritize(folder, file_id)
-                    attempted += 1
+            if folder and file_id not in deferred and not preparing:
+                prioritize(folder, file_id)
+                preparing = True
             continue
         if key in seen:
             continue
@@ -174,8 +173,10 @@ def candidates(address: Address) -> tuple[str, list[Plan]]:
             plan = (
                 verified(row, approval)
                 if approval
-                else automatic(row, Path(folder), key)
+                else automatic(row, Path(folder), record)
             )
+            if plan.kind != "as_built":
+                raise ValueError("wrong source")
         except OSError:
             inaccessible = True
         except (ValueError, Image.DecompressionBombError):
@@ -195,9 +196,13 @@ def candidates(address: Address) -> tuple[str, list[Plan]]:
         return "found", plans
     if inaccessible:
         return "unavailable", []
-    if no_index and not uncertain:
+    if preparing:
+        return "preparing", []
+    if pending:
+        return "unverified", []
+    if no_index:
         return "not_indexed", []
-    return ("unverified" if uncertain else "needs_address"), []
+    return ("no_match" if addressed else "needs_address"), []
 
 
 def lookup(address: Address) -> tuple[str, list[Plan]]:
@@ -244,8 +249,6 @@ def select(selection: Selection):
         if hmac.compare_digest(plan.sha256, selection.sha256):
             return Response(
                 content=plan.analysis,
-                media_type="application/json"
-                if plan.kind == "layout"
-                else "image/jpeg",
+                media_type="image/jpeg",
             )
     return Response(status_code=409)

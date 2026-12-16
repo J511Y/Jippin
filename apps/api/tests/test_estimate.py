@@ -10,6 +10,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 from src.services.estimate import compute_estimate
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -31,16 +33,17 @@ def test_allow_with_permit_and_fire_panel_matches_contract() -> None:
     est = compute_estimate(
         _rule_result(
             verdict="ALLOW", permit_required=True, facility_codes=["FIRE_PANEL"]
-        )
+        ),
+        heading_households=76,
     )
     assert est is not None
     EstimateResult.model_validate(est)  # 계약 정본 shape 검증
 
     codes = [i["code"] for i in est["items"]]
     assert codes == ["PERMIT_AGENCY", "RESIDENT_CONSENT", "FIRE_PANEL"]
-    # 합산 범위 = 행위허가 330k(정액) + 동의서 165k~330k + 방화판 120k~240k (전제 기반).
+    # 동의서 단가 165,000원 + 방화판 120~240k + 행위허가 330k.
     assert est["total_range"]["min"] == 330_000 + 165_000 + 120_000
-    assert est["total_range"]["max"] == 330_000 + 330_000 + 240_000
+    assert est["total_range"]["max"] == 330_000 + 165_000 + 240_000
     assert est["total_range"]["currency"] == "KRW"
     # 계약 명명 필드 — 행위허가/방화판 MoneyRange.
     assert est["permit_agency_fee_estimate"]["min"] == 330_000
@@ -65,9 +68,46 @@ def test_warn_is_estimable() -> None:
     )
     assert est is not None
     EstimateResult.model_validate(est)
-    assert est["total_range"]["min"] == 495_000
-    assert est["total_range"]["max"] == 330_000 + 330_000
-    assert est["consultation_required"] is False
+    assert est["total_range"]["min"] == est["total_range"]["max"] == 330_000
+    assert est["consultation_required"] is True
+    assert "표제부" in est["items"][1]["note"]
+
+
+@pytest.mark.parametrize(
+    "households, cost",
+    [
+        (1, 165_000),
+        (119, 165_000),
+        (120, 220_000),
+        (179, 220_000),
+        (180, 275_000),
+        (239, 275_000),
+        (240, 330_000),
+        (299, 330_000),
+        (300, None),
+        (1000, None),
+        (None, None),
+        (0, None),
+        (-1, None),
+        (True, None),
+        ("101", None),
+        (121.5, None),
+    ],
+)
+def test_consent_heading_tiers(households, cost):
+    est = compute_estimate(
+        _rule_result(verdict="ALLOW", permit_required=True, facility_codes=[]),
+        heading_households=households,
+    )
+    assert est
+    EstimateResult.model_validate(est)
+    item = est["items"][1]
+    assert item["amount_min"] == item["amount_max"] == cost
+    assert "표제부" in item["note"]
+    assert (
+        est["total_range"]["min"] == est["total_range"]["max"] == 330_000 + (cost or 0)
+    )
+    assert est["consultation_required"] == (cost is None)
 
 
 def test_fire_glass_range_and_unpriced_items_require_consultation() -> None:
@@ -93,7 +133,7 @@ def test_fire_glass_range_and_unpriced_items_require_consultation() -> None:
     assert est["consultation_required"] is True
     assert est["variance_notes"]
     # 미산정 항목은 total_range 에 포함되지 않는다.
-    assert est["total_range"]["max"] == 330_000 + 330_000 + int(143_000 * 4.8)
+    assert est["total_range"]["max"] == 330_000 + int(143_000 * 4.8)
 
 
 def test_deny_returns_none() -> None:

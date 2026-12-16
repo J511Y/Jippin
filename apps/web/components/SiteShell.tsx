@@ -299,10 +299,8 @@ export function SiteShell({ children }: { children: ReactNode }) {
           // 마케팅 랜딩(홈·가격·사전검토 랜딩)은 풀블리드 섹션을 직접 제어한다.
           children
         ) : isChatRoute(pathname) ? (
-          // 대화형 채팅 — 헤더 아래 viewport 를 '정확히' 채우고(고정 높이 + overflow:hidden),
-          // 내부 .chat-scroll 이 스스로 스크롤한다(페이지가 아닌 메시지 영역만 스크롤).
-          // 이래야 모바일 진행계획 sticky·"맨 아래로" 버튼·하단 도크가 ChatGPT 처럼 동작한다.
-          // 데스크톱 외부 footer 는 이 풀스크린 채팅 아래에 위치(페이지 스크롤로 노출).
+          // clip은 새 스크롤 영역을 만들지 않는다. 데스크톱 푸터로 이동해도 진행 단계와
+          // 리포트 링크가 페이지 상단 헤더 아래에 고정되고, 대화 본문은 별도로 스크롤된다.
           <Container
             size="lg"
             w="100%"
@@ -311,7 +309,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
               display: 'flex',
               flexDirection: 'column',
               height: `calc(100dvh - ${HEADER_HEIGHT}px)`,
-              overflow: 'hidden'
+              overflow: 'clip'
             }}
           >
             {children}

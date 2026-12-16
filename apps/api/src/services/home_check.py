@@ -18,7 +18,7 @@ import base64
 import re
 import time
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -65,6 +65,7 @@ DISCLAIMER = (
 
 _VIOLATION_VALUE = "위반건축물"
 _SCHEMA_VERSION = "1.4.0"
+AGENT_JOB_TTL = timedelta(minutes=12)
 
 # 진행 phase (정보성 — 대기 화면 표시용, schema 1.3.0). status 가 상태 기계 정본이고
 # phase 는 파이프라인이 남기는 힌트다. 값 추가는 자유(DB CHECK 없음, 계약 open string) —
@@ -176,6 +177,7 @@ async def find_reusable_home_check(
                     HomeCheck.road_addr == road_addr,
                     HomeCheck.addr_dong == (dong or None),
                     HomeCheck.addr_ho == ho,
+                    HomeCheck.created_at >= datetime.now(timezone.utc) - AGENT_JOB_TTL,
                     HomeCheck.status.in_(("querying", "needs_input")),
                 )
                 .order_by(HomeCheck.created_at.desc())
@@ -183,6 +185,20 @@ async def find_reusable_home_check(
             )
         ).first()
     return dict(row._mapping) if row else None
+
+
+async def fail_pending_check(job_id: uuid.UUID) -> None:
+    """Close a failed launch without overwriting a concurrently completed register."""
+    async with get_engine().begin() as conn:
+        await conn.execute(
+            sa.update(HomeCheck)
+            .where(HomeCheck.id == job_id, HomeCheck.status == "querying")
+            .values(
+                status="failed",
+                error_code="UPSTREAM_UNAVAILABLE",
+                queried_at=datetime.now(timezone.utc),
+            )
+        )
 
 
 async def get_home_check_row(
@@ -609,6 +625,24 @@ def _normalize_label(label: Any) -> str:
     return str(label or "").replace("※", "").replace(" ", "").strip()
 
 
+def _issued_heading_detail(heading: BuildingHeadingResult) -> dict[str, Any]:
+    """동이 일치하는 발급 표제부에서 검증한 숫자만 보존한다."""
+    if not (heading.comm_unique_no and heading.original_pdf_base64):
+        return {}
+    values = [
+        entry.get("resContents")
+        for entry in heading.detail_list
+        if isinstance(entry, dict) and entry.get("resType") == "표제부동별세대수"
+    ]
+    if (
+        len(values) != 1
+        or not isinstance(values[0], str)
+        or not re.fullmatch(r"[1-9][0-9]{0,5}", values[0])
+    ):
+        return {}
+    return {"dong_households": int(values[0]), "source": "issued_heading_pdf"}
+
+
 def _summarize_heading(heading: BuildingHeadingResult) -> BuildingHeading:
     extracted: dict[str, str | None] = {
         "main_use": None,
@@ -868,6 +902,9 @@ async def _mark_completed(
         "heading_comm_unique_no": heading.comm_unique_no if heading else None,
         "res_doc_no": exclusive.res_doc_no,
         "heading_res_doc_no": heading.res_doc_no if heading else None,
+        "heading_detail": _issued_heading_detail(heading)
+        if heading and not heading_error
+        else {},
         "res_issue_date": _parse_date(exclusive.issue_date),
         "change_list": [e.model_dump(mode="json") for e in change_history],
         "result_fields": {

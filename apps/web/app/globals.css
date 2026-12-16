@@ -561,6 +561,7 @@ a[data-faq-row]:focus-visible {
   flex: 1;
   min-height: 0;
   width: 100%;
+  overflow-anchor: none;
 }
 
 .chat-shell {
@@ -889,6 +890,7 @@ a[data-faq-row]:focus-visible {
   white-space: pre-wrap;
   padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
   background: var(--mantine-color-jippin-0);
+  border: 1px solid color-mix(in srgb, var(--jippin-brand-primary) 25%, var(--jippin-brand-surface-alt));
   border-radius: var(--mantine-radius-lg);
 }
 
@@ -920,14 +922,15 @@ a[data-faq-row]:focus-visible {
   }
 }
 
-/* 대화에 이어지는 작업은 각각의 표면과 장식 레일 없이 제목으로 구별한다.
-   리포트와 우리집 체크에서 공유하는 카드와 판정 색은 그대로 유지한다. */
-.chat-tools .a2ui-card {
-  border: 0;
-  background: transparent;
+/* 대화와 입력 도구의 경계는 한 겹만 그린다. 상태 색은 내부 아이콘과 판정에 남긴다. */
+.chat-tools .a2ui-card,
+.chat-review {
+  border: 1px solid color-mix(in srgb, var(--jippin-brand-border) 70%, var(--jippin-brand-ink));
+  background: var(--jippin-brand-surface-alt);
   box-shadow: none;
-  border-radius: 0;
-  overflow: visible;
+  border-radius: var(--mantine-radius-lg);
+  color: var(--jippin-brand-ink);
+  min-width: 0;
 }
 
 .chat-tools .a2ui-card::before {
@@ -935,8 +938,7 @@ a[data-faq-row]:focus-visible {
 }
 
 .chat-tools .a2ui-card__body {
-  padding: var(--mantine-spacing-md) 0 0;
-  border-top: 1px solid var(--jippin-brand-border);
+  padding: var(--mantine-spacing-lg);
 }
 
 .chat-tools .a2ui-card__head {
@@ -972,6 +974,157 @@ a[data-faq-row]:focus-visible {
 
 .chat-tools .a2ui-card__head + .a2ui-card__rule {
   display: none;
+#estimated-cost {
+  scroll-margin-top: calc(var(--app-shell-header-height) + var(--mantine-spacing-md));
+}
+
+}
+
+.chat-review {
+  margin-top: var(--mantine-spacing-md);
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-lg);
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+.chat-review > .mantine-Group-root:first-child > svg {
+  color: var(--jippin-brand-professional);
+  flex: none;
+}
+
+.chat-review__body,
+.chat-review__questions {
+  border-top: 1px solid var(--jippin-brand-border);
+  margin-top: var(--mantine-spacing-xs);
+  padding-block: var(--mantine-spacing-md) var(--mantine-spacing-xs);
+}
+
+.chat-review__answers {
+  margin: 0;
+}
+
+.chat-review__answers > div {
+  display: grid;
+  grid-template-columns: minmax(5em, 10em) minmax(0, 1fr) auto;
+  gap: var(--mantine-spacing-sm);
+  align-items: center;
+  border-bottom: 1px solid var(--jippin-brand-border);
+}
+
+.chat-review__answers dt {
+  font-size: var(--mantine-font-size-sm);
+  color: var(--jippin-brand-copy);
+}
+
+.chat-review__answers dd {
+  margin: 0;
+  font-weight: 500;
+}
+
+.chat-unit__fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: var(--mantine-spacing-sm);
+}
+
+.chat-unit__fields > div {
+  min-width: 0;
+}
+
+.chat-unit__fields label {
+  font-weight: 600;
+  margin-bottom: var(--mantine-spacing-xs);
+}
+
+.chat-unit__fields input,
+.chat-review input {
+  min-height: 44px;
+  color: var(--jippin-brand-ink);
+  border-color: var(--jippin-brand-copy);
+}
+
+.chat-unit__fields input:focus,
+.chat-review input:focus {
+  outline: 2px solid var(--jippin-brand-primary);
+  outline-offset: -1px;
+}
+
+.chat-unit__help {
+  margin-top: var(--mantine-spacing-xs);
+  word-break: keep-all;
+}
+
+.report-estimate {
+  border-block: 1px solid color-mix(in srgb, var(--jippin-brand-border) 65%, var(--jippin-brand-ink));
+  padding-block: var(--mantine-spacing-lg);
+  color: var(--jippin-brand-ink);
+}
+
+#estimated-cost {
+  scroll-margin-top: calc(var(--app-shell-header-height, 60px) + var(--mantine-spacing-lg));
+}
+
+.report-estimate__items > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--mantine-spacing-xs);
+  row-gap: 2px;
+  align-items: baseline;
+  font-variant-numeric: tabular-nums;
+  border-top: 1px solid var(--jippin-brand-border);
+  padding-top: var(--mantine-spacing-sm);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.report-estimate__items dd {
+  max-width: 100%;
+}
+
+.report-estimate__note {
+  grid-column: 1 / -1;
+}
+
+.report-estimate__sum {
+  word-break: keep-all;
+}
+
+@media (max-width: 22em) {
+  .report-estimate__sum {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+@media (min-width: 48em) {
+  .chat-review {
+    margin-inline-start: calc(24px + var(--mantine-spacing-sm));
+  }
+}
+
+@media (max-width: 47.99em) {
+  .chat-review,
+  .chat-tools .a2ui-card__body {
+    padding: var(--mantine-spacing-md);
+  }
+  .chat-unit__fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .chat-unit__fields button {
+    grid-column: 1 / -1;
+  }
+  .chat-unit__help {
+    margin-top: var(--mantine-spacing-sm);
+  }
+  .chat-review__answers > div {
+    grid-template-columns: minmax(4em, 30%) minmax(0, 1fr) auto;
+    gap: var(--mantine-spacing-xs);
+  }
+  .chat-review__questions [role='group'] > button {
+    flex: 1 0 auto;
+    max-width: 100%;
+  }
 }
 
 .plan-selection {
@@ -1044,6 +1197,7 @@ a[data-faq-row]:focus-visible {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   padding: var(--mantine-spacing-lg) 0 var(--mantine-spacing-sm);
   scroll-padding-block: var(--mantine-spacing-md);
 }
@@ -1124,18 +1278,22 @@ a[data-faq-row]:focus-visible {
   }
 }
 
-/* 본문 버튼이 보이면 고정 동작만 잠시 숨긴다. 키보드 포커스와 헤더 높이는 유지한다. */
-.chat-report-banner__action[data-redundant]:not(:focus) {
-  visibility: hidden;
+/* 푸터를 보러 페이지를 스크롤해도 진행 단계와 리포트 링크는 헤더 아래에 고정한다. */
+.chat-progress,
+.chat-report-banner {
+  position: sticky;
+  top: var(--app-shell-header-height);
+  z-index: 4;
+  background: var(--jippin-brand-surface-alt);
+  flex: none;
 }
 
 .chat-report-banner {
-  flex: none;
   display: flex;
   align-items: center;
   gap: var(--mantine-spacing-xs);
   padding-block: var(--mantine-spacing-xs);
-  border-bottom: 1px solid var(--jippin-brand-border);
+  border-bottom: 1px solid color-mix(in srgb, var(--jippin-brand-border) 65%, var(--jippin-brand-ink));
 }
 
 .chat-report-banner__icon {
@@ -1143,39 +1301,10 @@ a[data-faq-row]:focus-visible {
   color: var(--jippin-brand-primary);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .chat-report-banner {
-    animation: chat-fade-in 360ms ease both;
-  }
-}
-
-/* 대화 레이아웃 진입 시 부드러운 페이드+슬라이드인(컴포저가 중앙→하단으로 자리잡는
-   느낌). compose→conversation 은 별개 컴포넌트 트리라 conversation 마운트 시
-   한 번 재생한다. */
-@media (prefers-reduced-motion: no-preference) {
-  .chat-root[data-mode='conversation'] .chat-shell {
-    animation: chat-fade-in 360ms ease both;
-  }
-  .chat-root[data-mode='conversation'] .chat-dock {
-    animation: chat-dock-in 380ms ease both;
-  }
-}
-
 @keyframes chat-fade-in {
   from {
     opacity: 0;
     transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes chat-dock-in {
-  from {
-    opacity: 0;
-    transform: translateY(16px);
   }
   to {
     opacity: 1;

@@ -81,7 +81,7 @@ describe('평면도를 찾다가 다른 질문을 하면', () => {
     rerender(conversation([first, ask, { ...request('needs_address', 'again'), content: '계속 찾을 수 있어요.' }]));
     expect(screen.getByLabelText('지역과 아파트 이름')).toBe(input);
     expect(screen.getByText('계속 찾을 수 있어요.')).toBeTruthy();
-    expect(screen.getAllByText('이미지 선택')).toHaveLength(1);
+    expect(screen.queryByText('이미지 선택')).toBeNull();
     fireEvent.click(screen.getByText(resume));
     expect(document.activeElement?.contains(input)).toBe(true);
     expect(input.value).toBe('가상구 테스트단지');
@@ -90,15 +90,15 @@ describe('평면도를 찾다가 다른 질문을 하면', () => {
   });
 
   it('같은 주소에서 도면 요청을 반복해도 조회 결과와 업로드 대기 파일을 그대로 둔다', async () => {
-    search.mockResolvedValue({ status: 'unverified', candidates: [] });
+    search.mockResolvedValue({ status: 'no_match', candidates: [] });
     const first = request('saved');
     const { rerender, container } = render(conversation([first]));
-    const retry = await screen.findByText('다시 찾기');
+    const retry = await screen.findByText('직접 올리기');
     const file = new File(['x'], 'plan.png', { type: 'image/png' });
     fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
     rerender(conversation([first, ask, reply, request('saved', 'again')]));
     fireEvent.click(screen.getByText(resume));
-    expect(screen.getByText('다시 찾기')).toBe(retry);
+    expect(screen.getByText('직접 올리기')).toBe(retry);
     expect(screen.getByText('plan.png')).toBeTruthy();
     expect(container.querySelectorAll('input[type="file"]')).toHaveLength(1);
     expect(search).toHaveBeenCalledTimes(1);
@@ -112,7 +112,7 @@ describe('평면도를 찾다가 다른 질문을 하면', () => {
     const input = screen.getByLabelText('지역과 아파트 이름');
     fireEvent.change(input, { target: { value: '이전 단지' } });
     rerender(conversation([first, ask, request('different', 'new')]));
-    await screen.findByText(/일치하는 평면도가 없어요/);
+    await screen.findByText(/맞는 준공도면이 없어요/);
     expect(screen.queryByDisplayValue('이전 단지')).toBeNull();
     expect(screen.queryByText(resume)).toBeNull();
     expect(screen.getAllByText('이미지 선택')).toHaveLength(1);
@@ -125,7 +125,7 @@ describe('평면도를 찾다가 다른 질문을 하면', () => {
     render(conversation([request('saved'), ask, request('saved', 'again')]));
     expect(search).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText(resume));
-    await screen.findByText(/일치하는 평면도가 없어요/);
+    await screen.findByText(/맞는 준공도면이 없어요/);
     expect(search).toHaveBeenCalledTimes(1);
   });
 
@@ -167,7 +167,7 @@ describe('평면도를 찾다가 다른 질문을 하면', () => {
     await waitFor(() => expect(search).toHaveBeenCalledTimes(1));
     expect(search).toHaveBeenCalledWith('session', 'last', expect.any(AbortSignal));
     expect(send).not.toHaveBeenCalled();
-    await screen.findByText(/일치하는 평면도가 없어요/);
+    await screen.findByText(/맞는 준공도면이 없어요/);
   });
 
   it('이미 첨부했거나 상담으로 전환한 뒤에 과거 주소를 다시 열지 않는다', () => {

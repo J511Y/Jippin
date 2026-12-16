@@ -1,0 +1,380 @@
+"""Pre-report checks backed by saved selections, the issued register and resident choices."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from typing import Any
+
+from ..services import report_content, rule_engine, unit_address
+from ..services.session_register import current_request
+
+
+def derive_wall_type(judgment_schema: dict[str, Any]) -> str | None:
+    """selected_walls + wall_objects 에서 철거 대상 벽 종류를 유도한다.
+
+    사용자가 고른 벽 중 하나라도 내력벽 후보면 보수적으로 LOAD_BEARING(→DENY),
+    전부 비내력벽 후보면 NON_LOAD_BEARING. 선택이 없거나 매핑 불가면 None(HOLD 가 묻는다).
+
+    **VLM 영역별 의견과의 충돌**(#region-assessments, Codex P1): 세그멘테이션은 비내력
+    후보라 해도 VLM 이 같은 벽을 내력 추정/판단 어려움으로 봤다면 두 근거가 갈린 것이다.
+    이때 비내력으로 확정해 ALLOW/WARN 을 영속하면 안 되므로 None(→HOLD, 추가 확인)으로
+    강등한다 — 세션 상태 블록이 에이전트에게 주는 '단정 금지' 안내와 룰 판정을 일치시킨다.
+    """
+    selected = judgment_schema.get("selected_walls")
+    walls = judgment_schema.get("wall_objects")
+    if not isinstance(selected, list) or not selected or not isinstance(walls, list):
+        return None
+    by_id = {w.get("id"): w.get("wall_type") for w in walls if isinstance(w, dict)}
+    ids = [s for s in selected if isinstance(s, str)]
+    types = [by_id.get(s) for s in ids]
+    if any(t == "LOAD_BEARING" for t in types):
+        return "LOAD_BEARING"
+    if types and all(t == "NON_LOAD_BEARING" for t in types):
+        opinions = _region_assessments_by_id(judgment_schema)
+        if any(opinions.get(rid) in ("LOAD_BEARING", "UNCERTAIN") for rid in ids):
+            return None
+        return "NON_LOAD_BEARING"
+    return None
+
+
+def _region_assessments_by_id(judgment_schema: dict[str, Any]) -> dict[str, str]:
+    """vlm_supplement.region_assessments → {region_id: assessment}."""
+
+    supplement = judgment_schema.get("vlm_supplement")
+    items = (
+        supplement.get("region_assessments") if isinstance(supplement, dict) else None
+    )
+    if not isinstance(items, list):
+        return {}
+    return {
+        a["region_id"]: str(a.get("assessment") or "")
+        for a in items
+        if isinstance(a, dict) and isinstance(a.get("region_id"), str)
+    }
+
+
+def vlm_window_boundary(judgment_schema: dict[str, Any]) -> str | None:
+    """선택 창호의 VLM 경계 판정(region_assessments)에서 window_demolition_boundary 를
+    유도한다(#region-assessments → 룰 자동 보강).
+
+    - 선택 창호 중 하나라도 EXTERIOR 면 EXTERIOR(보수적 — 그 창은 철거 불가, DENY).
+    - 전부 BALCONY_BOUNDARY 면 BALCONY_BOUNDARY(발코니 확장 경로).
+    - 그 외(UNCERTAIN/평가 없음 포함)면 None — 룰엔진이 HOLD 로 재확인을 요구하고,
+      에이전트는 확정되지 않은 창에 대해서만 사용자에게 묻는다.
+    - VLM 전체 신뢰도가 **유효한 숫자로 문턱 이상**일 때만 승격한다 — 저신뢰는 물론
+      신뢰도가 누락/비정상(None)이어도 None 으로 두어, 측정되지 않은 추측이 HOLD 를
+      우회해 확정 판정/오거부가 되지 않게(#low-conf-gate, Codex P1).
+    """
+
+    from .tools.vlm import has_trusted_confidence
+
+    selected = judgment_schema.get("selected_windows")
+    if not isinstance(selected, list) or not selected:
+        return None
+    supplement = judgment_schema.get("vlm_supplement")
+    if not has_trusted_confidence(supplement if isinstance(supplement, dict) else None):
+        return None
+    by_id = _region_assessments_by_id(judgment_schema)
+    if not by_id:
+        return None
+    verdicts = [by_id.get(rid) for rid in selected if isinstance(rid, str)]
+    if any(v == "EXTERIOR" for v in verdicts):
+        return "EXTERIOR"
+    if verdicts and all(v == "BALCONY_BOUNDARY" for v in verdicts):
+        return "BALCONY_BOUNDARY"
+    return None
+
+
+_EVIDENCE_KEYS = (
+    "wall_objects",
+    "window_objects",
+    "selected_walls",
+    "selected_windows",
+    "vlm_supplement",
+    "register_request",
+    "register_supplement",
+)
+_PARAMS = rule_engine.BASELINE_RULESET.parameters
+
+
+def evidence(js: dict[str, Any]) -> dict[str, Any]:
+    return {key: js.get(key) for key in _EVIDENCE_KEYS}
+
+
+def unit_floor(detail: dict[str, Any]) -> int | None:
+    # Do not infer a floor from the unit number or 지상 N층 of the entire building.
+    match = re.fullmatch(
+        r"(?:지상\s*)?제?\s*([1-9][0-9]{0,2})\s*층?",
+        str(detail.get("unit_floor") or "").strip(),
+    )
+    return int(match[1]) if match else None
+
+
+def _revision(
+    session_id: Any, asset_id: Any, address: dict[str, Any], js: dict[str, Any]
+) -> str:
+    # The digest prevents accidental application to a different selection. No
+    # client facts are trusted by virtue of knowing it. All inputs are re-read.
+    data = [
+        session_id,
+        asset_id,
+        report_content.address_fingerprint(address),
+        evidence(js),
+    ]
+    return hashlib.sha256(
+        json.dumps(data, sort_keys=True, default=str).encode()
+    ).hexdigest()
+
+
+def _question(
+    key: str, title: str, options: list[tuple[str, str]], **when: str
+) -> dict[str, Any]:
+    return {
+        "key": key,
+        "title": title,
+        "label": _LABELS[key],
+        "when": when,
+        "options": [{"value": v, "label": label} for v, label in options],
+    }
+
+
+def _valid_ids(js: dict[str, Any], kind: str) -> bool:
+    selected = js.get(f"selected_{kind}s") or []
+    objects = js.get(f"{kind}_objects") or []
+    if not isinstance(selected, list) or not isinstance(objects, list):
+        return False
+    ids = [obj.get("id") for obj in objects if isinstance(obj, dict)]
+    return all(isinstance(k, str) and k and ids.count(k) == 1 for k in selected)
+
+
+def form(
+    session_id: Any, asset_id: Any, js: dict[str, Any], address: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Show only questions that affect this job. Each condition is also enforced on submit."""
+    from .tools.vlm import has_trusted_confidence
+
+    walls, windows = js.get("selected_walls"), js.get("selected_windows")
+    if not asset_id or not (walls or windows):
+        return None
+    if not _valid_ids(js, "wall") or not _valid_ids(js, "window"):
+        return {
+            "status": "hold",
+            "message": "도면에서 검토할 위치를 다시 선택해 주세요.",
+        }
+    if not address or not unit_address.can_issue(address):
+        return {
+            "status": "unit",
+            "message": "대장 확인을 위해 도로명주소와 동·호수가 필요해요.",
+        }
+    req = current_request(js, address)
+    detail = report_content.current_register(js, address)
+    if not detail:
+        if req and req["status"] in ("starting", "querying"):
+            return {
+                "status": "pending",
+                "message": "건축물대장을 확인한 뒤 다음 항목을 안내할게요.",
+            }
+        return {
+            "status": "unit",
+            "message": "건축물대장을 확인해야 검토를 이어갈 수 있어요.",
+        }
+    if not detail.get("exclusive_verified"):
+        return {
+            "status": "hold",
+            "message": "전유부 정보를 확인할 수 없어 전문가 확인이 필요해요.",
+        }
+    if detail.get("is_violation"):
+        return {
+            "status": "hold",
+            "message": "전유부에 위반 표시가 있어 전문가 확인이 필요해요.",
+        }
+    vlm = js.get("vlm_supplement")
+    if not has_trusted_confidence(vlm):
+        return {
+            "status": "hold",
+            "message": "도면만으로 위치를 구분하기 어려워 전문가 확인이 필요해요.",
+        }
+    if walls and derive_wall_type(js) != "NON_LOAD_BEARING":
+        return {
+            "status": "hold",
+            "message": "선택한 벽의 구조를 전문가와 확인해 주세요.",
+        }
+    if (vlm.get("judgment_hints") or {}).get("fire_zone") is True:
+        return {
+            "status": "hold",
+            "message": "방화구획에 해당하는지 전문가 확인이 필요해요.",
+        }
+    questions = []
+    if windows:
+        questions.append(
+            _question(
+                "boundary",
+                "선택한 창호는 어디에 있나요?",
+                [
+                    ("inner", "실내와 발코니 사이"),
+                    ("outer", "외부와 직접 닿는 창 포함"),
+                ],
+            )
+        )
+        expansion = {"boundary": "inner"}
+    else:
+        questions.append(
+            _question(
+                "scope",
+                "발코니 확장 공사인가요?",
+                [("expand", "발코니 확장"), ("interior", "실내 벽만 철거")],
+            )
+        )
+        expansion = {"scope": "expand"}
+    floor = unit_floor(detail)
+    if floor is None:
+        questions.append(_question("floor", "집이 몇 층에 있나요?", [], **expansion))
+    questions.append(
+        _question(
+            "sprinkler",
+            "확장할 발코니 전체에 스프링클러 물이 닿나요?",
+            [("yes", "전체에 닿아요"), ("no", "아니요")],
+            **expansion,
+        )
+    )
+    questions.append(
+        _question(
+            "window",
+            "발코니 바깥 창은 어떤 형태인가요?",
+            [("fixed", "고정창"), ("open", "열리는 창")],
+            **expansion,
+            sprinkler="no",
+            floor_min=str(_PARAMS.fire_spread_guard_min_floor),
+        )
+    )
+    high = {**expansion, "floor_min": str(_PARAMS.evacuation_space_min_floor)}
+    questions.append(
+        _question(
+            "stairs",
+            "이용할 수 있는 계단실은 몇 곳인가요?",
+            [("one", "한 곳"), ("multiple", "두 곳 이상")],
+            **high,
+        )
+    )
+    questions.append(
+        _question(
+            "escape",
+            "대피공간이나 옆집으로 통하는 경량칸막이가 있나요?",
+            [("yes", "있어요"), ("no", "없어요")],
+            **high,
+            stairs="one",
+        )
+    )
+    if detail.get("permit_count"):
+        questions.append(
+            _question(
+                "history",
+                "대장의 행위허가 이력과 같은 부위인가요?",
+                [("different", "다른 부위예요"), ("same", "같은 부위예요")],
+            )
+        )
+    return {
+        "status": "questions",
+        "questions": questions,
+        "revision": _revision(session_id, asset_id, address, js),
+        "floor": floor,
+        "extrinsic_window": vlm_window_boundary(js) == "EXTERIOR",
+        "history": [
+            str(e.get("reason") or "")[:100]
+            for e in (detail.get("permit_entries") or [])[-2:]
+        ],
+    }
+
+
+def active(
+    question: dict[str, Any], answers: dict[str, str], floor: int | None
+) -> bool:
+    for key, value in question["when"].items():
+        if key == "floor_min":
+            if (floor or 0) < int(value):
+                return False
+        elif answers.get(key) != value:
+            return False
+    return True
+
+
+_LABELS = {
+    "scope": "공사",
+    "boundary": "창호",
+    "floor": "세대 층",
+    "sprinkler": "스프링클러",
+    "window": "바깥 창",
+    "stairs": "계단실",
+    "escape": "대피공간·경량칸막이",
+    "history": "허가 이력",
+}
+
+
+def checked_answers(
+    form_data: dict[str, Any] | None, submission: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """The resident's visible reply must match the exact choices, never model-supplied answers."""
+    if not form_data or form_data.get("status") != "questions" or not submission:
+        return None
+    answers = submission.get("answers")
+    if (
+        not isinstance(answers, dict)
+        or submission.get("revision") != form_data["revision"]
+    ):
+        return None
+    choices: dict[str, str] = {}
+    parts: list[str] = []
+    floor = form_data["floor"]
+    for question in form_data["questions"]:
+        if not active(question, choices, floor):
+            continue
+        key = question["key"]
+        value = answers.get(key)
+        if not isinstance(value, str):
+            return None
+        if key == "floor":
+            if not re.fullmatch(r"[1-9][0-9]{0,2}", value) or int(value) > 200:
+                return None
+            floor = int(value)
+            label = f"{floor}층"
+        else:
+            option = next((o for o in question["options"] if o["value"] == value), None)
+            if option is None:
+                return None
+            label = option["label"]
+        parts.append(f"{_LABELS[key]} {label}")
+        choices[key] = value
+    if (
+        answers != choices
+        or submission.get("message")
+        != " · ".join(parts) + "\n이 내용으로 리포트를 만들어 주세요."
+    ):
+        return None
+    if choices.get("history") == "same" or (
+        form_data.get("extrinsic_window") and choices.get("boundary") == "inner"
+    ):
+        return None
+    # Fields that do not apply are never supplied as resident facts.
+    values: dict[str, Any] = {"permit_history_known": True}
+    if "boundary" in choices:
+        values["window_demolition_boundary"] = (
+            "BALCONY_BOUNDARY" if choices["boundary"] == "inner" else "EXTERIOR"
+        )
+    values["balcony_attached"] = (
+        choices.get("scope") == "expand" or choices.get("boundary") == "inner"
+    )
+    if floor is not None:
+        values["floor_count"] = floor
+    if "sprinkler" in choices:
+        values["has_sprinkler"] = choices["sprinkler"] == "yes"
+    if "window" in choices:
+        values["window_form"] = "FIXED" if choices["window"] == "fixed" else "OPENABLE"
+    if "stairs" in choices:
+        values["stairwell_count"] = (
+            1 if choices["stairs"] == "one" else _PARAMS.staircase_exception_min_count
+        )
+    if "escape" in choices:
+        values["has_evacuation_space"] = choices["escape"] == "yes"
+    return values
