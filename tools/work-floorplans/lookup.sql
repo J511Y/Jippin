@@ -31,7 +31,12 @@ LEFT JOIN LATERAL (
       AND lower(normalize(trim(regexp_replace(local_path,'^.*/','')), NFC))
           IN ('준공도면.jpg','변경전-모형.jpg')
 ) f ON true
-ORDER BY (f.id IS NOT NULL) DESC, (c.same_dong AND c.same_ho) DESC NULLS LAST,
+-- A large complex can span several roads. Exact address rows must survive
+-- the limit even when newer files exist for a namesake in the same district.
+ORDER BY (trim(c.road1) = ANY(%(roads)s::text[])
+          OR trim(split_part(c.road_addr, '(', 1)) = ANY(%(roads)s::text[])
+          OR trim(split_part(c.jibun_addr, '(', 1)) = ANY(%(lots)s::text[])) IS TRUE DESC,
+         (f.id IS NOT NULL) DESC, (c.same_dong AND c.same_ho) DESC NULLS LAST,
          c.same_dong DESC NULLS LAST,
          (lower(normalize(trim(regexp_replace(f.local_path,'^.*/','')), NFC))
              = '준공도면.jpg') DESC,

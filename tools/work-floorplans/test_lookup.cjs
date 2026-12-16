@@ -22,6 +22,13 @@ async function run() {
   assert.equal((await db.query(audit,[null])).rows.length,5)
   await db.exec("update files set missing_at=now()")
   assert.deepEqual(await results(),[null])
+  // More than a page of other roads at the same apartment must not hide the exact home.
+  await db.exec("insert into cases(id,road_addr,status,sido,sigungu,building_name) select i,'서울 강서구 다른로 2','done','서울','강서구','가상단지' from generate_series(100,399) i;insert into services select i,'permit','done',null from generate_series(100,399) i;insert into files(id,case_id,local_path) select i,i,'a/준공도면.jpg' from generate_series(100,399) i")
+  const crowded = await results()
+  assert.equal(crowded.length,257)
+  assert.equal(crowded[0],null)
+  await db.exec("update files set missing_at=null where id=1")
+  assert.equal((await results())[0],1)
   console.log('SQL checks passed')
 }
 run().catch(e=>{console.error(e); process.exitCode=1}).finally(()=>db.close())

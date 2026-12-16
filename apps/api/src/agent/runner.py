@@ -31,6 +31,7 @@ from ..errors import ZippinException
 from ..logging import get_logger
 from ..services import main_flow
 from .events import SseEventStream
+from .plan_actions import PlanAction, handle_plan_action, plan_action
 from .projection import AssistantMessage, ProjectionWriter, ToolEnd, ToolStart
 from .tools import TOOL_KINDS, RunContext, build_tools
 from .tools.vlm import INTERNAL_LLM_TAG
@@ -45,6 +46,7 @@ _CANCEL_POLL_SECONDS = 15.0
 #  _STEP_STREAMING : 그래프가 첫 출력을 냄 = 입력이 체크포인트됨(재개 시 reconnect 가능).
 _STEP_SUBMITTING = "submitting"
 _STEP_STREAMING = "streaming"
+_STEP_PLAN_ACTION = "plan_action"
 
 
 def _runtime_error_code(exc: Exception) -> str:
@@ -437,6 +439,7 @@ class AgentRunner:
         self,
         *,
         user_message: str | None,
+        metadata: dict[str, Any] | None = None,
         agent: Any | None = None,
         is_disconnected: Callable[[], Awaitable[bool]] | None = None,
         create_run: bool = False,
@@ -459,6 +462,14 @@ class AgentRunner:
         # interrupted 런의 재개는 "재연결" — 새 user 턴을 append/전송하지 않고
         # 체크포인트에서 이어 돌린다(#reconnect-idempotent).
         reconnect = False
+        # 이미 고른 주소나 정해진 버튼은 그래프에서 다시 추측하지 않는다.
+        # 일반 메시지와 같은 소유권·런 점유·대화 기록·SSE 경로를 사용한다.
+        action = (
+            plan_action(user_message, metadata)
+            if create_run and getattr(settings, "work_floorplan_enabled", False)
+            else None
+        )
+        replay_action = False
 
         try:
             try:
@@ -532,7 +543,11 @@ class AgentRunner:
                         # 체크포인트된 경우만. row/헤더만 만들어지고 astream 진입 전
                         # disconnect → interrupted 면 current_step 이 _STEP_STREAMING 이
                         # 아니므로 재전송한다(프롬프트 유실 방지, #replay-after-accept).
-                        reconnect = (
+                        replay_action = (
+                            prior.get("status") == "interrupted"
+                            and prior.get("current_step") == _STEP_PLAN_ACTION
+                        )
+                        reconnect = replay_action or (
                             prior.get("status") == "interrupted"
                             and prior.get("current_step") == _STEP_STREAMING
                         )
@@ -603,8 +618,25 @@ class AgentRunner:
                     # 되면 _STEP_STREAMING 이 아니라 _STEP_SUBMITTING 으로 남아, 재개가
                     # reconnect 가 아니라 재전송으로 처리된다(프롬프트 유실 방지).
                     await main_flow.update_agent_run(
-                        run_id=self.run_id, current_step=_STEP_SUBMITTING
+                        run_id=self.run_id,
+                        current_step=_STEP_PLAN_ACTION if action else _STEP_SUBMITTING,
                     )
+                if action or replay_action:
+                    reply = await self._plan_reply(action)
+                    # 투영과 마감을 끝내고 첫 프레임을 전송한다. 고객이 바로
+                    # 다음 버튼을 눌러도 앞선 런이 세션을 계속 점유하지 않는다.
+                    terminal = await self._finalize("succeeded")
+                    finalized = True
+                    if terminal == "succeeded":
+                        yield sse.message(
+                            role="assistant",
+                            content=reply["content"],
+                            message_id=str(reply["id"]),
+                            ui_components=reply.get("ui_components") or [],
+                        )
+                        yield await self._state_frame(sse)
+                    yield sse.done(run_status=terminal)
+                    return
                 if agent is None:
                     agent = await self._build_agent()
                 # 도면 비전 해석은 분석 단계의 AI-002 VLM(segment_floorplan)이 담당하고, 그
@@ -685,15 +717,7 @@ class AgentRunner:
             final_status = await self._finalize(run_status)
             finalized = True
             # 최종 세션 상태 통지.
-            session = await main_flow.get_owned_session(
-                self.session_id,
-                owner_user_id=self.owner_user_id,
-                owner_is_anonymous=self.owner_is_anonymous,
-            )
-            yield sse.state_change(
-                session_status=session["status"],
-                completion_decision=session.get("completion_decision"),
-            )
+            yield await self._state_frame(sse)
             yield sse.done(run_status=final_status)
         finally:
             # 클라이언트 abort/disconnect 로 제너레이터가 닫히면(GeneratorExit/
@@ -706,6 +730,45 @@ class AgentRunner:
                     await asyncio.shield(self._finalize("interrupted"))
                 except Exception:  # noqa: BLE001
                     log.warning("agent_run_release_failed", run_id=str(self.run_id))
+
+    async def _state_frame(self, sse: SseEventStream) -> str:
+        session = await main_flow.get_owned_session(
+            self.session_id,
+            owner_user_id=self.owner_user_id,
+            owner_is_anonymous=self.owner_is_anonymous,
+        )
+        return sse.state_change(
+            session_status=session["status"],
+            completion_decision=session.get("completion_decision"),
+        )
+
+    async def _plan_reply(self, action: PlanAction | None) -> dict[str, Any]:
+        message_id = f"plan-action:{self.run_id}"
+        if action is None:
+            # 재연결 때 다른 대화의 그래프 체크포인트를 실행하거나 이전 주소를
+            # 다시 저장하지 않는다. 완료된 메시지 또는 내구 버퍼만 복원한다.
+            saved = await main_flow.find_chat_message_by_lc_id(
+                session_id=self.session_id, lc_message_id=message_id
+            )
+            if saved is not None:
+                return saved
+            content = "연결이 끊겼어요. 선택한 내용을 확인하고 다시 시도해 주세요."
+        else:
+            content = await handle_plan_action(
+                action,
+                session_id=self.session_id,
+                owner_user_id=self.owner_user_id,
+                owner_is_anonymous=self.owner_is_anonymous,
+                run_id=self.run_id,
+                run_context=self._run_context,
+            )
+        ui, _ = await self._drain_ui()
+        reply, _ = await self._writer.project_message(
+            AssistantMessage(lc_message_id=message_id, content=content, ui_components=ui)
+        )
+        if reply is None:
+            raise RuntimeError("plan reply unavailable")
+        return reply
 
     async def _drain_ui(self) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
         """A2UI 버퍼를 drain 한다 — 메모리(같은 스트림) 우선, 비었으면 내구 버퍼(resume).

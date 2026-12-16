@@ -20,6 +20,7 @@ import type { A2uiComponent, ChatActivityStep, ChatMessage } from '@/components/
 import { apiBaseUrl } from '@/lib/api-base-url';
 import { getAccessToken, setAccessToken } from '@/lib/auth-token';
 import { ensureAnonymousSession } from '@/lib/leads/ensure-anonymous-session';
+import type { WorkAddressChoice } from '@/lib/sessions/work-floorplans';
 import { createClient } from '@/lib/supabase/client';
 
 import { parseSseFrame, splitSseBuffer, type AgentSseEvent } from './sse';
@@ -393,7 +394,7 @@ export interface UseAgentStream {
   plan: PlanTodo[];
   status: AgentStreamStatus;
   error: string | null;
-  send: (content: string, onFailure?: () => void) => Promise<void>;
+  send: (content: string, onFailure?: () => void, choice?: WorkAddressChoice) => Promise<void>;
   stop: () => void;
 }
 
@@ -633,7 +634,7 @@ export function useAgentStream(
   ]);
 
   const send = useCallback(
-    async (content: string, onFailure?: () => void) => {
+    async (content: string, onFailure?: () => void, choice?: WorkAddressChoice) => {
       const text = content.trim();
       // 빈 sessionId(compose 단계)면 send 를 no-op 으로 둔다(SessionChat 이 세션 생성 후 재마운트).
       if (!text || !sessionId || streamingRef.current) {
@@ -661,6 +662,8 @@ export function useAgentStream(
         JSON.stringify({
           schema_version: '1.0.0',
           ...(msg !== null ? { message: { role: 'user', content: msg } } : {}),
+          // 끊긴 이전 턴을 복구하는 빈 요청에는 새 주소를 포함하지 않는다.
+          ...(msg !== null && choice ? { metadata: { work_address: choice } } : {}),
         });
       const makeInit = (tok: string, payload: string): RequestInit => ({
         method: 'POST',

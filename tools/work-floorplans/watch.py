@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, wait
 import json
 import os
 import subprocess
@@ -70,6 +71,55 @@ def catch_up(events, state, now, operation=sync):
     return attempted
 
 
+def intake(folder):
+    marker = folder / "events.json"
+    state = read(marker)
+    events = rows(EVENTS.format(baseline=int(state["baseline"])))
+    if os.environ.get("WORK_SYNC_COMMAND") and not (
+        (folder / "indexing").exists()
+        and time.time() - (folder / "indexing").stat().st_mtime < 86400
+    ):
+        catch_up(events, state["events"], time.time())
+        atomic(marker, state)
+    return {e["case_id"] for e in events}, {
+        "events": len(events),
+        "sync_errors": sum("error" in v for v in state["events"].values()),
+    }
+
+
+def run_cycle(folder, handler, pool):
+    new_cases, counts = intake(folder)
+
+    def publish(stats):
+        atomic(folder / "status.json", {**stats, **counts, "at": int(time.time())})
+
+    def started(stats):
+        publish({**stats, "started_at": int(time.time())})
+
+    future = pool.submit(
+        cycle,
+        rows(COMPLETED),
+        folder,
+        handler,
+        bulk=(folder / "backlog").is_file(),
+        new_cases=new_cases,
+        on_start=started,
+    )
+    # One model job at a time. Keep polling the existing outbox independently
+    # while a large drawing runs, without starting another inference on error.
+    while not wait([future], timeout=120).done:
+        try:
+            _, counts = intake(folder)
+            status = read(folder / "status.json")
+            if status.get("processing"):
+                publish(status)
+        except Exception as exc:
+            print(type(exc).__name__, flush=True)
+    stats = future.result()
+    publish(stats)
+    return stats
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--once", action="store_true")
@@ -100,41 +150,19 @@ def main():
     marker = folder / "events.json"
     if not marker.exists():
         atomic(marker, {"baseline": rows(BASELINE)[0]["n"], "events": {}})
-    while True:
-        try:
-            state = read(marker)
-            events = rows(EVENTS.format(baseline=int(state["baseline"])))
-            if os.environ.get("WORK_SYNC_COMMAND") and not (
-                (folder / "indexing").exists()
-                and time.time() - (folder / "indexing").stat().st_mtime < 86400
-            ):
-                catch_up(events, state["events"], time.time())
-                atomic(marker, state)
-            stats = cycle(
-                rows(COMPLETED),
-                folder,
-                handler,
-                bulk=(folder / "backlog").is_file(),
-                new_cases={e["case_id"] for e in events},
-            )
-            atomic(
-                folder / "status.json",
-                {
-                    **stats,
-                    "at": int(time.time()),
-                    "events": len(events),
-                    "sync_errors": sum("error" in v for v in state["events"].values()),
-                },
-            )
-            if args.once:
-                print(json.dumps(stats))
-                return
-            time.sleep(5 if stats["queued"] else 120)
-        except Exception as exc:
-            if args.once:
-                raise
-            print(type(exc).__name__, flush=True)
-            time.sleep(120)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        while True:
+            try:
+                stats = run_cycle(folder, handler, pool)
+                if args.once:
+                    print(json.dumps(stats))
+                    return
+                time.sleep(5 if stats["queued"] else 120)
+            except Exception as exc:
+                if args.once:
+                    raise
+                print(type(exc).__name__, flush=True)
+                time.sleep(120)
 
 
 if __name__ == "__main__":

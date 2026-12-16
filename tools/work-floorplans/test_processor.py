@@ -181,7 +181,7 @@ def test_worker_spreads_coverage_and_avoids_repeating_held_inference(
     def infer(model, data):
         calls[data] += 1
         if data == b"hold":
-            raise ValueError()
+            raise ValueError("insufficient evidence")
         return {"source_sha256": work.digest(data), "result": result()}
 
     monkeypatch.setattr(processor, "infer", infer)
@@ -192,7 +192,9 @@ def test_worker_spreads_coverage_and_avoids_repeating_held_inference(
 
     assert step(0)["available"] == 1
     assert step(1)["held"] == 1
-    assert step(2)["held"] == 1
+    duplicate = step(2)
+    assert duplicate["held"] == 1
+    assert duplicate["deferred_groups"] == {"confidence": 2}
     assert step(3)["available"] == 2
     assert step(100000)["held"] == 0
     assert calls[b"hold"] == 1
@@ -200,3 +202,91 @@ def test_worker_spreads_coverage_and_avoids_repeating_held_inference(
     rows[2].update(data=b"next", filesystem_modified_at=2)
     assert step(100001)["available"] == 3
     assert calls[b"next"] == 1
+
+
+def test_worker_displays_active_job_and_refreshes_intake_midway(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    case = uuid4()
+    rows = [
+        {
+            "case_id": case,
+            "file_id": uuid4(),
+            "size_bytes": 4,
+            "local_path": "never-report-this",
+            "filesystem_modified_at": 1,
+        }
+        for _ in range(2)
+    ]
+    started, finish = Event(), Event()
+    calls = []
+
+    def intake(folder):
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError("intake retry")
+        if len(calls) >= 3:
+            current = processor.read(folder / "status.json")
+            assert current["processing"] == 1
+            assert current["queued"] == 1
+            assert current["available"] == 0
+            assert current["started_at"] <= current["at"]
+            assert str(case) not in str(current)
+            assert "never-report-this" not in str(current)
+            finish.set()
+        return {str(case)}, {"events": len(calls), "sync_errors": 0}
+
+    def infer(row, folder, handler):
+        started.set()
+        assert finish.wait(5)
+        return {"case": str(case), "sha": "x", "version": processor.version(row)}
+
+    def wait(tasks, timeout):
+        assert timeout == 120
+        assert started.wait(5)
+        if finish.is_set():
+            tasks[0].result(timeout=5)
+        from concurrent.futures import wait as wait_real
+
+        return wait_real(tasks, timeout=0)
+
+    monkeypatch.setattr(watch, "wait", wait)
+    monkeypatch.setattr(watch, "intake", intake)
+    monkeypatch.setattr(watch, "rows", lambda _: rows)
+    monkeypatch.setattr(processor, "make_layout", infer)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        stats = watch.run_cycle(tmp_path, lambda: None, pool)
+    assert len(calls) == 3
+    assert stats["processing"] == 0 and stats["queued"] == 1 and stats["available"] == 1
+    summary = processor.read(tmp_path / "status.json")
+    assert summary["events"] == 3 and "started_at" not in summary
+
+
+def test_intake_defers_sync_during_backfill_and_resumes_after(tmp_path, monkeypatch):
+    marker = tmp_path / "events.json"
+    processor.atomic(marker, {"baseline": 123, "events": {}})
+    flag = tmp_path / "indexing"
+    flag.touch()
+    seen = []
+    monkeypatch.setenv("WORK_SYNC_COMMAND", "internal")
+    monkeypatch.setattr(watch, "rows", lambda sql: [{"case_id": "case", "event": 124}])
+    monkeypatch.setattr(
+        watch, "catch_up", lambda events, state, now: seen.append(len(events))
+    )
+    assert watch.intake(tmp_path) == ({"case"}, {"events": 1, "sync_errors": 0})
+    assert not seen
+    flag.unlink()
+    watch.intake(tmp_path)
+    assert seen == [1]
+
+
+def test_progress_never_exposes_source_or_raw_errors():
+    counts = processor.deferred_stats(
+        {
+            "folder/file": {"reason": "LayoutHeld", "group": "private reason"},
+            "file": {"reason": "OSError", "group": "private path"},
+            "older": {"reason": "LayoutHeld"},
+        }
+    )
+    assert counts == {"deferred": 3, "deferred_groups": {"other": 2, "retry": 1}}

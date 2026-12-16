@@ -85,8 +85,13 @@ function AddressLookup({ disabled }: { disabled: boolean }) {
         <UnstyledButton key={i} type="button" className="a2ui-option" mih={44}
           disabled={locked}
           onClick={() => {
-            const label = item.bd_nm ? ` (${item.bd_nm})` : '';
-            void actions?.sendMessage(`이 주소로 평면도를 찾아 주세요. ${item.road_addr_part1}${label}`);
+            const road = item.road_addr_part1.trim();
+            const name = item.bd_nm?.trim();
+            const label = name ? ` (${name})` : '';
+            void actions?.sendMessage(`이 주소로 평면도를 찾아 주세요. ${road}${label}`, undefined, {
+              road_address: road,
+              ...(name ? { apartment_name: name } : {})
+            });
           }}>
           <span>{item.road_addr_part1}{item.bd_nm ? ` (${item.bd_nm})` : ''}</span>
         </UnstyledButton>
@@ -147,7 +152,9 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
         color={error ? 'danger' : 'info'}
         icon={<IconAlertCircle size={18} aria-hidden />}
       >
-        {guidance[status]}
+        {status === 'needs_address' && revision !== 'needs_address'
+          ? '이 주소와 일치하는 평면도를 확인하지 못했어요. 다른 주소를 찾거나 직접 올려 주세요.'
+          : guidance[status]}
         {retry && (
           <Button
             mt="xs"

@@ -95,6 +95,7 @@ async def start_agent_run(
     )
     generator = runner.stream(
         user_message=payload.message.content,
+        metadata=payload.metadata,
         is_disconnected=request.is_disconnected,
         create_run=True,
     )
