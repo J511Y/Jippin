@@ -227,9 +227,15 @@ def build_session_state_context(
             lines.append(
                 f"- 평면도: 첨부 + 분석 완료 (비내력벽 후보 {nonload}곳, 내력벽 후보 "
                 f"{load}곳{unknown_txt}{window_txt}). 도면이 이미 있으니 **도면 기준으로 "
-                f"진행**하고 도면을 다시 요청하지 말 것. 도면 분석과 위치 선택은 가능하지만 "
+                f"진행**하고 도면을 다시 요청하지 말 것. "
                 f"리포트는 동·호수와 건축물대장, 선택한 위치의 확인 질문을 마친 뒤에만 가능하다."
             )
+            if not (nonload or unknown):
+                lines.append(
+                    "  창호만 선택 가능. 벽 철거 문의에 창호 선택을 권하지 말고 전문가 확인을 안내할 것."
+                    if window_count
+                    else "  선택 가능한 대상 없음. 선택·재첨부 요청과 리포트 생성을 보류하고 전문가 확인을 안내할 것."
+                )
             if unknown:
                 lines.append(
                     "  (미확정 벽 = 도면만으로 내력/비내력을 가르지 못해 판단을 보류한 "

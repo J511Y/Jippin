@@ -52,12 +52,10 @@
 .fp-poly-selectable:not([data-selected='1']):hover {
   fill-opacity: 0.46;
 }
-/* 키보드 포커스 링 — 색만이 아니라 굵은 실선으로(WCAG). */
+/* 포커스는 도형 밖에 둔다. 미확정 벽의 회색 점선과 선택 후 흰 실선을 덮지 않는다. */
 .fp-poly-selectable:focus-visible {
-  outline: none;
-  stroke: var(--jippin-brand-primary);
-  stroke-width: 3.5;
-  stroke-dasharray: none;
+  outline: 2px solid var(--jippin-brand-professional);
+  outline-offset: 3px;
 }
 /* 진입 펄스 — 선택 가능 벽이 "여길 누르세요"를 1회 알린다(모션 비선호 시 생략). */
 @media (prefers-reduced-motion: no-preference) {
