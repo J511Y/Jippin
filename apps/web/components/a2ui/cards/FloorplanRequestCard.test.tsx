@@ -197,7 +197,7 @@ describe('FloorplanRequestCard 단위세대 평면도 예시 안내', () => {
     expect(screen.getByText('평면도를 올려 주세요')).toBeTruthy();
     expect(screen.getByTestId('floorplan-sample-guide')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /크게 보기$/ })).toHaveLength(2);
-    expect(screen.getByText('이런 도면을 올려 주세요 — 단위세대 평면도')).toBeTruthy();
+    expect(screen.getByText('단위세대 평면도 예시')).toBeTruthy();
   });
 
   it('첨부 완료로 잠긴 카드에는 예시 안내가 없다', async () => {
@@ -267,13 +267,14 @@ describe('FloorplanRequestCard 드래그앤드롭 업로드', () => {
     await waitFor(() => expect(screen.getByText('평면도를 받았어요')).toBeTruthy());
   });
 
-  it('이미지가 아닌 파일을 놓으면 생활어 사유를 보여 주고 제출 버튼은 잠긴다', () => {
-    render(<DropCard sendMessage={vi.fn()} />);
+  it('이미지가 아닌 파일은 사유를 표시하고 분석·업로드·발화를 모두 막는다', () => {
+    const sendMessage = vi.fn();
+    render(<DropCard sendMessage={sendMessage} />);
     drop(new File(['x'], 'plan.pdf', { type: 'application/pdf' }));
     expect(screen.getByRole('alert').textContent).toContain('이미지 파일만 첨부할 수 있어요');
-    expect(
-      (screen.getByRole('button', { name: '도면 첨부하고 분석' }) as HTMLButtonElement).disabled
-    ).toBe(true);
+    expect(screen.queryByRole('button', { name: '도면 첨부하고 분석' })).toBeNull();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(apiMocks.createFloorplanAsset).not.toHaveBeenCalled();
     expect(uploadMocks.uploadSessionFloorplan).not.toHaveBeenCalled();
   });
 });

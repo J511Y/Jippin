@@ -34,23 +34,8 @@ function focusCard(id: string) {
 
 function Avatar() {
   return (
-    <Box
-      aria-hidden
-      visibleFrom="sm"
-      style={{
-        flex: '0 0 auto',
-        width: 30,
-        height: 30,
-        borderRadius: 999,
-        display: 'grid',
-        placeItems: 'center',
-        background: 'var(--jippin-brand-surface-alt, #FFFFFF)',
-        border: '1px solid var(--jippin-brand-border)',
-        boxShadow: '0 1px 2px rgba(13, 27, 42, 0.10)',
-        overflow: 'hidden'
-      }}
-    >
-      <Image src="/logo.png" alt="" width={18} height={18} style={{ display: 'block' }} />
+    <Box aria-hidden visibleFrom="sm" className="chat-avatar">
+      <Image src="/logo.png" alt="" width={24} height={24} />
     </Box>
   );
 }
@@ -133,7 +118,13 @@ function AssistantTurn({
             카드)가 새로고침 시 사라지던 문제 해소(#ui-only-render). */}
         {hasDynamics ? (
           <CurrentAssistantTurn.Provider value={allowLookup}>
-            <Stack gap="xs" mt={2} id={planAnchor} tabIndex={planAnchor ? -1 : undefined}>
+            <Stack
+              gap="lg"
+              className="chat-tools"
+              data-current-tools={current || undefined}
+              id={planAnchor}
+              tabIndex={planAnchor ? -1 : undefined}
+            >
               {cards.map(({ component, consultation }, index) => {
                 const key = `${bubbleKey}-dyn-${index}`;
                 if (!consultation) return <A2uiSurface key={key} component={component} />;
@@ -143,6 +134,7 @@ function AssistantTurn({
                     key={key}
                     variant="light"
                     mih={44}
+                    style={{ alignSelf: 'flex-start' }}
                     aria-controls={id}
                     onClick={() => focusCard(id)}
                   >
@@ -165,24 +157,8 @@ function AssistantTurn({
 
 function UserBubble({ message }: { message: ChatMessage }) {
   return (
-    <Box style={{ alignSelf: 'flex-end', maxWidth: '85%' }}>
-      <Box
-        style={{
-          padding: '10px 14px',
-          borderRadius: 16,
-          borderTopRightRadius: 4,
-          background: 'var(--jippin-brand-primary)',
-          color: 'var(--jippin-brand-primary-fg)',
-          boxShadow: '0 1px 2px rgba(13, 27, 42, 0.10)'
-        }}
-      >
-        <Text
-          size="sm"
-          style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', overflowWrap: 'break-word' }}
-        >
-          {message.content}
-        </Text>
-      </Box>
+    <Box className="chat-user-text">
+      {message.content}
     </Box>
   );
 }
@@ -216,7 +192,7 @@ export function MessageThread({ messages, streamingText, activity, streaming, er
   const showInProgress = displayText.length > 0 || activity.length > 0 || showTyping;
 
   return (
-    <Stack gap="md" style={{ width: '100%' }}>
+    <Stack gap="lg" className="chat-thread">
       {messages.map((message, index) =>
         message.role === 'user' ? (
           <UserBubble key={message.id} message={message} />
@@ -239,6 +215,7 @@ export function MessageThread({ messages, streamingText, activity, streaming, er
         <Button
           variant="light"
           mih={44}
+          style={{ alignSelf: 'flex-start' }}
           aria-controls={anchor}
           onClick={() => {
             setResumedId(plan.id);

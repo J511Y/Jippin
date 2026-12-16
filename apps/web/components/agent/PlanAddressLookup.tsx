@@ -1,6 +1,7 @@
 'use client';
 
 import { Button, Group, Stack, Text, TextInput, UnstyledButton } from '@mantine/core';
+import { IconChevronRight } from '@tabler/icons-react';
 import { useState } from 'react';
 import { searchAddress, type AddressItem } from '@/lib/leads/api';
 import type { WorkAddressChoice } from '@/lib/sessions/work-floorplans';
@@ -25,10 +26,17 @@ export function PlanAddressLookup({ disabled, onPick, firstScreen = false }: {
     setNotice('');
     try {
       const result = await searchAddress(query);
-      const valid = result.items.filter((item) => item.road_addr_part1?.trim());
+      const seen = new Set<string>();
+      const valid = result.items.filter((item) => {
+        const road = item.road_addr_part1?.trim();
+        const key = JSON.stringify([road, item.bd_nm?.trim() || '']);
+        if (!road || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
       setItems(valid.slice(0, 5));
       if (!valid.length) setNotice('검색 결과가 없어요. 지역과 아파트 이름을 함께 적어 주세요.');
-      else if (result.total_count > 5) setNotice('처음 5곳을 보여 드려요. 동네 이름을 더하면 결과를 좁힐 수 있어요.');
+      else if (valid.length > 5 || (valid.length === 5 && result.total_count > 5)) setNotice('처음 5곳을 보여 드려요. 동네 이름을 더하면 결과를 좁힐 수 있어요.');
     } catch {
       setNotice(firstScreen
         ? '지금은 주소 검색이 어려워요. 다시 시도하거나 질문으로 돌아가 주소를 적어 주세요.'
@@ -38,7 +46,7 @@ export function PlanAddressLookup({ disabled, onPick, firstScreen = false }: {
     }
   }
   return (
-    <Stack gap="xs">
+    <Stack gap="xs" className="chat-address">
       <form onSubmit={(event) => { event.preventDefault(); void lookup(); }}>
         <Group wrap="nowrap" align="flex-end" gap="xs">
           <TextInput
@@ -61,7 +69,8 @@ export function PlanAddressLookup({ disabled, onPick, firstScreen = false }: {
           />
           <Button
             type="submit"
-            variant="light"
+            variant="filled"
+            size="md"
             mih={44}
             aria-busy={loading}
             disabled={locked || keyword.trim().length < 2}
@@ -76,21 +85,37 @@ export function PlanAddressLookup({ disabled, onPick, firstScreen = false }: {
       {items.length > 0 && !firstScreen && (
         <Text size="sm" role="status">우리 집 주소를 선택하면 평면도를 찾아볼게요.</Text>
       )}
-      {items.map((item, i) => (
-        <UnstyledButton key={i} type="button" className="a2ui-option" mih={44}
-          disabled={locked}
-          onClick={() => {
+      {items.length > 0 && (
+        <ul className="chat-address__results" aria-label="주소 검색 결과">
+          {items.map((item) => {
             const road = item.road_addr_part1.trim();
             const name = item.bd_nm?.trim();
-            const label = name ? ` (${name})` : '';
-            onPick(`이 주소로 평면도를 찾아 주세요. ${road}${label}`, {
-              road_address: road,
-              ...(name ? { apartment_name: name } : {})
-            });
-          }}>
-          <span>{item.road_addr_part1}{item.bd_nm ? ` (${item.bd_nm})` : ''}</span>
-        </UnstyledButton>
-      ))}
+            const label = name ? `${road} (${name})` : road;
+            return (
+              <li key={label}>
+                <UnstyledButton
+                  type="button"
+                  className="a2ui-option"
+                  aria-label={label}
+                  disabled={locked}
+                  onClick={() => {
+                    onPick(`이 주소로 평면도를 찾아 주세요. ${label}`, {
+                      road_address: road,
+                      ...(name ? { apartment_name: name } : {})
+                    });
+                  }}
+                >
+                  <span className="chat-address__result">
+                    {name && <strong>{name}</strong>}
+                    <span>{road}</span>
+                  </span>
+                  <IconChevronRight className="a2ui-option__chevron" size={18} aria-hidden />
+                </UnstyledButton>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </Stack>
   );
 }

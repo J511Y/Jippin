@@ -65,7 +65,7 @@ async function openPlan() {
 describe('평면도 선택', () => {
   it('주소가 없는 첫 요청도 주소 찾기와 상담을 제공하고 빈 주소로 조회하지 않는다', async () => {
     render(card({ revision: 'needs_address' }));
-    expect(screen.getByText(/평면도가 없어도.*지역과 아파트 이름.*동·호수/)).toBeTruthy();
+    expect(screen.getByText(/지역과 아파트 이름.*동·호수는 필요 없어요/)).toBeTruthy();
     expect(screen.getByRole('button', {name: '주소 찾기'})).toBeTruthy();
     fireEvent.click(screen.getByRole('button', {name: '도면 없이 상담하는 방법 보기'}));
     expect(sendMessage).toHaveBeenCalledWith(expect.stringContaining('도면 없이 상담'));
@@ -141,7 +141,7 @@ describe('평면도 선택', () => {
   it('검색에 실패해도 직접 올리기는 유지하고 기술 오류를 노출하지 않는다', async () => {
     post.mockRejectedValueOnce(new Error('internal'));
     render(card());
-    expect(await screen.findByText(/지금은 평면도를 불러오기 어려워요/)).toBeTruthy();
+    expect(await screen.findByText(/평면도를 불러오지 못했어요/)).toBeTruthy();
     expect(screen.queryByText(/internal/)).toBeNull();
     expect(screen.getByTestId('floorplan-dropzone')).toBeTruthy();
   });
@@ -155,7 +155,7 @@ describe('평면도 선택', () => {
     fireEvent.load(img);
     fireEvent.click(confirm);
     fireEvent.click(await screen.findByRole('button', { name: '다시 찾기' }));
-    expect(await screen.findByText(/지금 바로 보여 드릴 수 있는 평면도/)).toBeTruthy();
+    expect(await screen.findByText(/아직 준비된 평면도가 없어요/)).toBeTruthy();
     expect(screen.getByTestId('floorplan-dropzone')).toBeTruthy();
     expect(sendMessage).not.toHaveBeenCalled();
     expect(post).toHaveBeenCalledTimes(3);
@@ -164,7 +164,7 @@ describe('평면도 선택', () => {
   it('이전 주소의 서명이 만료되면 주소 찾기와 직접 첨부를 함께 안내한다', async () => {
     post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 409 } });
     render(card());
-    expect(await screen.findByText(/이전 검색이 만료/)).toBeTruthy();
+    expect(await screen.findByText(/주소를 다시 선택해 주세요/)).toBeTruthy();
     expect(screen.getByLabelText('지역과 아파트 이름')).toBeTruthy();
     expect(screen.getByTestId('floorplan-dropzone')).toBeTruthy();
     expect(post).toHaveBeenCalledTimes(1);
@@ -229,7 +229,7 @@ describe('평면도 선택', () => {
     const signal = post.mock.calls[0]![2].signal;
     view.rerender(card({ revision: 'changed' }));
     expect(signal.aborted).toBe(true);
-    expect(await screen.findByText(/이 주소로 바로 보여 드릴 평면도/)).toBeTruthy();
+    expect(await screen.findByText(/일치하는 평면도가 없어요/)).toBeTruthy();
     expect(screen.getByTestId('floorplan-dropzone')).toBeTruthy();
   });
 });

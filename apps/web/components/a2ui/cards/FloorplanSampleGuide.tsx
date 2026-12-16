@@ -49,7 +49,7 @@ export const FLOORPLAN_SAMPLES: readonly FloorplanSample[] = [
     label: '예시 1 · 인쇄 도면을 찍은 사진',
     alt: '인쇄된 단위세대 평면도를 찍은 사진. 벽 두께와 치수, 방 이름이 또렷하고 도면 전체가 들어와 있다.',
     description:
-      '벽의 두께·치수·방 이름이 읽힐 만큼 선명하고, 도면 전체가 잘리지 않게 찍혔어요.'
+      '벽 두께와 방 이름이 선명하고 도면 전체가 보여요.'
   },
   {
     src: '/precheck/floorplan-samples/unit-plan-2.jpg',
@@ -59,7 +59,7 @@ export const FLOORPLAN_SAMPLES: readonly FloorplanSample[] = [
     label: '예시 2 · 청사진 도면',
     alt: '청사진으로 된 단위세대 평면도. 한 세대의 방·거실·발코니 배치와 벽 두께가 그려져 있다.',
     description:
-      '한 세대의 방·거실·발코니와 벽 두께가 그려진 단위세대 평면도예요. 오래된 청사진도 전체가 보이면 괜찮아요.'
+      '방 배치와 벽 두께가 보이는 청사진도 좋아요.'
   }
 ];
 
@@ -83,8 +83,8 @@ export function FloorplanSampleGuide() {
 
   return (
     <Stack gap="xs" data-testid="floorplan-sample-guide">
-      <Text size="xs" fw={600} c="var(--jippin-brand-ink)" style={{ wordBreak: 'keep-all' }}>
-        이런 도면을 올려 주세요 — 단위세대 평면도
+      <Text size="sm" fw={600} c="var(--jippin-brand-ink)" style={{ wordBreak: 'keep-all' }}>
+        단위세대 평면도 예시
       </Text>
       <div className="a2ui-samples__grid">
         {FLOORPLAN_SAMPLES.map((sample, i) => (
@@ -125,19 +125,12 @@ export function FloorplanSampleGuide() {
           </button>
         ))}
       </div>
-      <List size="xs" spacing={2} c="var(--jippin-brand-copy)" style={{ wordBreak: 'keep-all' }}>
+      <List size="sm" spacing={4} c="var(--jippin-brand-copy)" style={{ wordBreak: 'keep-all' }}>
         <List.Item>
-          <strong>단위세대 평면도</strong>: 우리 집 한 세대의 방·거실·발코니와{' '}
-          <strong>벽 두께</strong>가 그려진 도면이에요. 관리사무소 또는 건축물현황도
-          도면이나, 예시처럼 인쇄된 도면을 찍은 사진이 좋아요.
+          관리사무소에서 <strong>벽 두께</strong>가 표시된 우리 집 평면도를 받으세요.
         </List.Item>
         <List.Item>
-          부동산 앱의 작은 평면도처럼 벽이 선 하나로만 그려진 그림이나 단지 배치도는 벽
-          구조를 알아보기 어려워요.
-        </List.Item>
-        <List.Item>
-          사진으로 찍을 땐 도면 <strong>전체가 잘리지 않게</strong>, 글자가 읽힐 만큼{' '}
-          <strong>선명하게</strong> 찍어 주세요.
+          사진은 <strong>전체가 잘리지 않게</strong>, 글자가 <strong>선명하게</strong> 나오도록 찍어 주세요.
         </List.Item>
       </List>
       <Lightbox

@@ -26,6 +26,12 @@ type Pt = { x: number; y: number };
 type WallLike = { id: string; kind: 'wall' | 'window'; wallType: string; pts: Pt[] };
 
 const SELECT_STROKE = 'var(--jippin-brand-professional)';
+const LEGEND = {
+  NON_LOAD_BEARING: '비내력벽 후보',
+  LOAD_BEARING: '내력벽 후보',
+  WINDOW: '창호',
+  UNKNOWN: '미확정 벽'
+};
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -146,9 +152,7 @@ export function FloorplanUnavailable({ onRetry }: { onRetry: () => void }) {
       <Stack gap="sm" align="center">
         <Text fw={600}>도면 이미지를 지금 불러올 수 없어요</Text>
         {/* PDF 도 같은 저장 객체를 읽으므로 '도면이 PDF 엔 있다'고 약속하지 않는다(중립 문구). */}
-        <Text size="sm" c="dimmed" style={{ wordBreak: 'keep-all' }}>
-          판정과 근거는 그대로 유효해요. 잠시 후 다시 시도해 주세요.
-        </Text>
+        <Text size="sm" c="var(--jippin-brand-copy)">잠시 후 다시 시도해 주세요.</Text>
         {/* 모바일 터치 타깃 ≥44px(AGENTS §4.8.1) — 실패 복구의 유일한 액션. */}
         <Button
           size="sm"
@@ -231,112 +235,119 @@ export function ReportFloorplan({
   const base = Math.max(dims.w, dims.h);
   const lineW = Math.max(2, base / 220);
   const badgeR = Math.max(10, base / 36);
+  const present = new Set(objects.map((o) => strokeOf(o.wallType)));
+  const marked = objects.filter((o) => selected.includes(o.id));
+  const dashed = new Set(
+    objects
+      .filter((o) => !selected.includes(o.id) && dashFor(o.wallType, lineW))
+      .map((o) => strokeOf(o.wallType))
+  );
 
   return (
-    // 카드 패딩 lg(20px) · 세로 리듬 sm(12px) — 판정 카드와 같은 표면 문법(theme Card 기본값).
-    <Card withBorder>
-      <Stack gap="sm">
-        <div style={{ borderRadius: 'var(--mantine-radius-md)', overflow: 'hidden' }}>
-          <svg
-            viewBox={`0 0 ${dims.w} ${dims.h}`}
-            role="img"
-            style={{ display: 'block', width: '100%', height: 'auto', maxHeight: 420 }}
-            aria-label={
-              selected.length
-                ? `도면 위에 선택한 철거 검토 대상 ${selected.length}곳을 번호로 표시`
-                : '분석한 도면'
-            }
-          >
-            <image href={url} width={dims.w} height={dims.h} />
-            {/* 선택 대상은 네이비 헤일로 + 진한 선, 나머지는 옅게 — PDF 와 동일 위계. */}
-            {objects.map((o) => {
-              const picked = selected.includes(o.id);
-              const attr = pointsAttr(o.pts);
-              return picked ? (
-                <g key={o.id}>
-                  <polyline
-                    points={attr}
-                    fill="none"
-                    stroke={SELECT_STROKE}
-                    strokeOpacity={0.4}
-                    strokeWidth={lineW * 3.2}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                  <polyline
-                    points={attr}
-                    fill="none"
-                    stroke={strokeOf(o.wallType)}
-                    strokeWidth={lineW * 1.6}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </g>
-              ) : (
+    <Stack component="figure" className="report-floorplan" gap="sm">
+      <div style={{ borderRadius: 'var(--mantine-radius-md)', overflow: 'hidden' }}>
+        <svg
+          viewBox={`0 0 ${dims.w} ${dims.h}`}
+          role="img"
+          style={{ display: 'block', width: '100%', height: 'auto', maxHeight: 420 }}
+          aria-label={
+            marked.length
+              ? `도면 위에 선택한 철거 검토 대상 ${marked.length}곳을 번호로 표시`
+              : '분석한 도면'
+          }
+        >
+          <image href={url} width={dims.w} height={dims.h} />
+          {/* 선택 대상은 네이비 헤일로 + 진한 선, 나머지는 옅게 — PDF 와 동일 위계. */}
+          {objects.map((o) => {
+            const picked = selected.includes(o.id);
+            const attr = pointsAttr(o.pts);
+            return picked ? (
+              <g key={o.id}>
                 <polyline
-                  key={o.id}
                   points={attr}
                   fill="none"
-                  stroke={strokeOf(o.wallType)}
-                  strokeOpacity={0.55}
-                  strokeWidth={lineW * 1.1}
-                  strokeDasharray={dashFor(o.wallType, lineW)}
+                  stroke={SELECT_STROKE}
+                  strokeOpacity={0.4}
+                  strokeWidth={lineW * 3.2}
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
-              );
-            })}
-            {selected.map((id, i) => {
-              const o = objects.find((x) => x.id === id);
-              if (!o) return null;
-              const c = centroid(o.pts);
-              return (
-                <g key={`badge-${id}`}>
-                  <circle
-                    cx={c.x}
-                    cy={c.y}
-                    r={badgeR}
-                    fill={SELECT_STROKE}
-                    stroke="#FFFFFF"
-                    strokeWidth={badgeR * 0.12}
-                  />
-                  <text
-                    x={c.x}
-                    y={c.y}
-                    fill="#FFFFFF"
-                    fontSize={badgeR * 1.2}
-                    fontWeight={700}
-                    textAnchor="middle"
-                    dominantBaseline="central"
-                  >
-                    {i + 1}
-                  </text>
-                </g>
-              );
-            })}
-          </svg>
+                <polyline
+                  points={attr}
+                  fill="none"
+                  stroke={strokeOf(o.wallType)}
+                  strokeWidth={lineW * 1.6}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </g>
+            ) : (
+              <polyline
+                key={o.id}
+                points={attr}
+                fill="none"
+                stroke={strokeOf(o.wallType)}
+                strokeOpacity={0.55}
+                strokeWidth={lineW * 1.1}
+                strokeDasharray={dashFor(o.wallType, lineW)}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            );
+          })}
+          {selected.map((id, i) => {
+            const o = objects.find((x) => x.id === id);
+            if (!o) return null;
+            const c = centroid(o.pts);
+            return (
+              <g key={`badge-${id}`}>
+                <circle
+                  cx={c.x}
+                  cy={c.y}
+                  r={badgeR}
+                  fill={SELECT_STROKE}
+                  stroke="#FFFFFF"
+                  strokeWidth={badgeR * 0.12}
+                />
+                <text
+                  x={c.x}
+                  y={c.y}
+                  fill="#FFFFFF"
+                  fontSize={badgeR * 1.2}
+                  fontWeight={700}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                >
+                  {i + 1}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+      {/* 색 단독 전달 금지(DESIGN §2.4) — 범례 라벨을 항상 붙이고, 보조기기에도 읽히게
+          aria-hidden 을 두지 않는다(선 색이 뜻하는 벽 종류는 여기서만 설명된다). */}
+      <figcaption>
+        <div className="report-legend" role="group" aria-label="도면 범례">
+          {marked.length > 0 && <span className="pick">번호는 선택한 곳</span>}
+          {Object.entries(LEGEND).map(([kind, label]) => {
+            const color = strokeOf(kind);
+            if (!present.has(color)) return null;
+            return (
+              <span
+                key={kind}
+                className={dashed.has(color) ? 'dash' : undefined}
+                style={{ '--sw': color } as React.CSSProperties}
+              >
+                {label}
+              </span>
+            );
+          })}
         </div>
-        {/* 색 단독 전달 금지(DESIGN §2.4) — 범례 라벨을 항상 붙이고, 보조기기에도 읽히게
-            aria-hidden 을 두지 않는다(선 색이 뜻하는 벽 종류는 여기서만 설명된다). */}
-        <div className="report-legend" aria-label="도면 범례">
-          <span className="pick">번호 = 선택한 철거 검토 대상</span>
-          <span className="dash">점선 = 선택 가능한 벽 · 실선 = 내력벽</span>
-          <span style={{ '--sw': 'var(--floorplan-wall-nonload)' } as React.CSSProperties}>
-            비내력벽 후보
-          </span>
-          <span style={{ '--sw': 'var(--floorplan-wall-load)' } as React.CSSProperties}>
-            내력벽 후보(선택 불가)
-          </span>
-          <span style={{ '--sw': 'var(--floorplan-window)' } as React.CSSProperties}>창호</span>
-          <span style={{ '--sw': 'var(--floorplan-wall-uncertain)' } as React.CSSProperties}>
-            미확정 벽
-          </span>
-        </div>
-        <Text size="xs" c="dimmed" style={{ wordBreak: 'keep-all' }}>
-          도면상 비내력벽으로 보여도 실제 시공·현장 조건에 따라 다를 수 있어요. 최종 철거 가부는
-          전문가 정밀 검토와 구조안전확인서로 확정합니다.
+        <Text size="sm" mt="xs" c="var(--jippin-brand-copy)">
+          실제 구조는 도면과 다를 수 있어요. 철거 전 전문가 검토와 구조안전확인서가 필요해요.
         </Text>
-      </Stack>
-    </Card>
+      </figcaption>
+    </Stack>
   );
 }

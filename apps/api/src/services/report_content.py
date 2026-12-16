@@ -52,31 +52,22 @@ _WALL_TYPE_META: dict[str, dict[str, str]] = {
 }
 
 #: 내력벽 vs 비내력벽 차이 설명(리포트 도면 섹션 교육 박스). /faq?category=glossary 정본.
-#: 사용자는 도면에서 비내력벽 후보만 선택할 수 있어, 개별 반복 설명 대신 차이를 보여준다.
+#: 같은 벽 종류는 도면 아래에 한 번만 설명한다.
 WALL_EDU: list[dict[str, str]] = [
     {
         "label": "비내력벽 (가벽)",
         "tone": "success",
-        "desc": (
-            "공간을 나누기 위한 벽으로 건물 하중을 직접 받지 않아요. 그래서 철거·"
-            "변경의 사전검토 대상이 되는 경우가 많아, 도면에서 선택할 수 있어요."
-        ),
+        "desc": "공간을 나누며 하중을 직접 받지 않아요. 철거 가능성을 검토할 수 있어요.",
     },
     {
         "label": "내력벽",
         "tone": "danger",
-        "desc": (
-            "위층·지붕·바닥의 무게를 떠받아 건물 기초로 전달하는 벽이에요. 구조를 "
-            "지탱하기 때문에 원칙적으로 철거할 수 없어, 선택 대상에서 제외돼요."
-        ),
+        "desc": "건물의 무게를 지탱해요. 원칙적으로 철거할 수 없어 선택에서 제외해요.",
     },
 ]
 
 #: 벽체 판단 공통 주의(개별 벽마다 반복하지 않고 섹션에 한 번만 단다).
-WALL_CAVEAT = (
-    "도면상 비내력벽으로 보여도 실제 시공·현장 조건에 따라 다를 수 있어, 최종 철거 "
-    "가부는 전문가 정밀 검토와 구조안전확인서로 확정합니다."
-)
+WALL_CAVEAT = "실제 구조는 도면과 다를 수 있어요. 철거 전 전문가 검토와 구조안전확인서가 필요해요."
 
 
 def address_fingerprint(address: dict[str, Any] | None) -> str:
@@ -219,8 +210,7 @@ LEGAL_NOTICE = (
 
 #: 필요 방화시설이 비었을 때 리포트에 보여줄 안내.
 FACILITIES_EMPTY_NOTE = (
-    "현재 판정 기준으로는 추가로 요구되는 방화·안전시설이 확인되지 않았어요. "
-    "다만 현장 조건에 따라 달라질 수 있어 상담에서 다시 확인해 드려요."
+    "추가 안전시설은 확인되지 않았어요. 현장 조건에 따라 달라질 수 있어요."
 )
 
 # ── 진행 일정 (고정) ───────────────────────────────────────────────────────────
@@ -230,7 +220,7 @@ SCHEDULE: list[dict[str, Any]] = [
         "step": "STEP 1",
         "phase": "공사 전",
         "items": [
-            "입주민 동의서 수령(해당 동 50% 이상)",
+            "입주민 동의서(해당 동 50% 이상)",
             "행위허가 서류 접수(신청서·확장 전후 도면·구조안전확인서)",
             "관청 검토 후 행위허가증 교부",
         ],
@@ -269,9 +259,10 @@ def verdict_view(rule_eval_result: dict[str, Any]) -> dict[str, Any]:
     )
     # HOLD(데이터 부족)는 엔진이 permit_required 를 보수적으로 직렬화하므로 '필요'로
     # 단정하지 않는다(리포트 화면 page.tsx 와 동일 규칙).
-    if code == "HOLD":
-        permit_text = "행위허가 미정 (추가 확인 필요)"
-    elif rule_eval_result.get("permit_required"):
+    permit = rule_eval_result.get("permit_required")
+    if code == "HOLD" or not isinstance(permit, bool):
+        permit_text = "행위허가 미정"
+    elif permit:
         permit_text = "행위허가 필요"
     else:
         permit_text = "행위허가 불요(또는 신고 대상)"
@@ -333,12 +324,8 @@ def consultation_view(origin: str) -> dict[str, str]:
     site = base.split("://", 1)[-1] if "://" in base else base
     return {
         # BRAND.md §4.1 — "100%" 같은 단정 표현은 쓰지 않는다. 무료라는 사실만 담백하게.
-        "headline": "궁금한 점은 전문가 상담으로 이어가세요",
-        "body": (
-            "상담은 무료예요. 사전검토 · 행위허가 대행 · 방화 시공 중 필요한 단계만 "
-            "골라 진행할 수 있어요. 2007년부터 행위허가 분야 전문성을 쌓아온 팀이 "
-            "함께합니다."
-        ),
+        "headline": "전문가와 다음 절차를 확인하세요",
+        "body": "사전검토, 행위허가 대행, 방화 시공 중 필요한 단계만 상담할 수 있어요.",
         "url": f"{base}/leads/new",
         "site": site,
     }
