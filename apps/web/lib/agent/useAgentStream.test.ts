@@ -8,10 +8,13 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+const auth = vi.hoisted(() => ({
+  getSession: vi.fn(async () => ({ data: { session: { access_token: 'tok' } } }))
+}));
 vi.mock('@/lib/supabase/client', () => ({
   createClient: () => ({
     auth: {
-      getSession: async () => ({ data: { session: { access_token: 'tok' } } }),
+      getSession: auth.getSession,
       refreshSession: async () => ({ data: { session: null } })
     }
   })
@@ -22,6 +25,8 @@ vi.mock('@/lib/leads/ensure-anonymous-session', () => ({
 vi.mock('@/lib/api-base-url', () => ({ apiBaseUrl: () => 'http://api.test' }));
 
 import { useAgentStream } from './useAgentStream';
+import { clearAccessToken } from '@/lib/auth-token';
+import { ensureAnonymousSession } from '@/lib/leads/ensure-anonymous-session';
 
 const BASE = 'http://api.test/sessions/s1/agent';
 
@@ -81,6 +86,49 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   window.sessionStorage.clear();
+});
+
+describe('대화 연결 실패', () => {
+  it('인증 갱신에 실패하면 질문을 남기고 다음 전송을 허용한다', async () => {
+    installFetch((method, url) => {
+      if (url.startsWith(`${BASE}/messages`)) return json({ messages: [] });
+      if (url === `${BASE}/runs/active`) return notActive();
+      if (url === `${BASE}/runs` && method === 'POST') return reply('m', '안녕하세요', 'r');
+      return unexpected(method, url);
+    });
+    const { result } = renderHook(() => useAgentStream('s1'));
+    await waitFor(() => expect(result.current.historyState).toBe('ready'));
+    clearAccessToken();
+    auth.getSession.mockRejectedValueOnce(new Error('session failed'));
+    vi.mocked(ensureAnonymousSession).mockRejectedValueOnce(new Error('token failed'));
+    await act(async () => result.current.send('거실 벽을 허물고 싶어요'));
+    expect(result.current.status).toBe('error');
+    expect(result.current.messages.at(-1)?.content).toBe('거실 벽을 허물고 싶어요');
+    expect(result.current.error).not.toContain('token failed');
+    await act(async () => result.current.send('다시 질문'));
+    expect(result.current.status).toBe('done');
+  });
+
+  it('대화 복원 실패와 빈 대화를 구분하고, 재전송 전에 서버 진단 내용은 가린다', async () => {
+    installFetch((method, url, n) => {
+      if (url.startsWith(`${BASE}/messages`)) return json({}, 500);
+      if (url === `${BASE}/runs/active`) return notActive();
+      if (url === `${BASE}/runs` && method === 'POST') {
+        if (n === 1) throw new Error('raw diagnostic');
+        return reply('m', '확인할게요', 'r');
+      }
+      return unexpected(method, url);
+    });
+    const { result } = renderHook(() => useAgentStream('s1'));
+    await waitFor(() => expect(result.current.historyState).toBe('failed'));
+    await act(async () => result.current.send('질문'));
+    expect(result.current.error).toContain('다시 보내');
+    expect(result.current.error).not.toContain('raw diagnostic');
+    expect(result.current.messages.at(-1)?.content).toBe('질문');
+    await act(async () => result.current.send('다시 질문'));
+    expect(result.current.status).toBe('done');
+    expect(result.current.error).toBeNull();
+  });
 });
 
 describe('useAgentStream 전송 중 409 복구', () => {
