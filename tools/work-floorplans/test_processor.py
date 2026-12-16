@@ -421,6 +421,71 @@ def test_retry_priority_without_spinning(tmp_path, monkeypatch, permanent):
     assert not processor.requested_files(tmp_path)
 
 
+@pytest.mark.parametrize("reason", ["privacy", "unreachable", "invalid"])
+def test_lookup_distinguishes_held_files_from_transient_read_errors(
+    tmp_path, monkeypatch, reason
+):
+    approvals = tmp_path / "approvals.json"
+    approvals.write_text("{}")
+    folder = tmp_path / "cache"
+    monkeypatch.setenv("WORK_FLOORPLANS_APPROVALS", str(approvals))
+    monkeypatch.setenv("WORK_AS_BUILT_CACHE", str(folder))
+    rows = synthetic_rows(2)
+    for r in rows:
+        r.update(
+            road_addr="서울 강서구 가상로 1",
+            road1=None,
+            jibun_addr=None,
+            dong="101",
+            ho="502",
+            usable=True,
+        )
+    first, second = (str(r["file_id"]) for r in rows)
+    address = work.Address(
+        road_address=rows[0]["road_addr"], building_dong="101", unit_line="02"
+    )
+    monkeypatch.setattr(bridge, "query", lambda params: rows[:1])
+    now = bridge.time.time()
+
+    def prepare(*args):
+        if reason == "privacy":
+            raise processor.DrawingHeld("privacy")
+        if reason == "invalid":
+            raise ValueError("case boundary")
+        raise OSError("temporary")
+
+    monkeypatch.setattr(processor, "prepare_drawing", prepare)
+
+    def step(*, bulk=False):
+        return processor.cycle(rows, folder, None, now=lambda: now, bulk=bulk)
+
+    def expect(status):
+        assert bridge.search(address) == {"status": status, "candidates": []}
+
+    assert step(bulk=True)["held"] == 1
+    if reason == "unreachable":
+        expect("preparing")
+        assert processor.requested_files(folder) == {first}
+        assert step()["held"] == 1
+        assert processor.read(folder / "deferred.json")[first]["requested"]
+    expect("unverified" if reason == "privacy" else "unavailable")
+    assert not processor.requested_files(folder)
+    assert step()["held"] == 0
+    # A second viable candidate should still be prepared and polled.
+    monkeypatch.setattr(bridge, "query", lambda params: rows)
+    expect("preparing")
+    assert processor.requested_files(folder) == {second}
+    assert step()["held"] == 1
+    monkeypatch.setattr(bridge, "query", lambda params: rows[:1])
+    if reason == "unreachable":
+        monkeypatch.setattr(bridge.time, "time", lambda: now + 1801)
+        expect("preparing")
+        assert processor.requested_files(folder) == {first}
+    rows[0]["filesystem_modified_at"] += 1
+    expect("preparing")
+    assert processor.requested_files(folder) == {first}
+
+
 def test_six_sheet_backlog_shares_one_snapshot(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 

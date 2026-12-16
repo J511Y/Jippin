@@ -93,12 +93,12 @@ describe('평면도를 찾다가 다른 질문을 하면', () => {
     search.mockResolvedValue({ status: 'no_match', candidates: [] });
     const first = request('saved');
     const { rerender, container } = render(conversation([first]));
-    const retry = await screen.findByText('직접 올리기');
+    const drop = await screen.findByTestId('floorplan-dropzone');
     const file = new File(['x'], 'plan.png', { type: 'image/png' });
     fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
     rerender(conversation([first, ask, reply, request('saved', 'again')]));
     fireEvent.click(screen.getByText(resume));
-    expect(screen.getByText('직접 올리기')).toBe(retry);
+    expect(screen.getByTestId('floorplan-dropzone')).toBe(drop);
     expect(screen.getByText('plan.png')).toBeTruthy();
     expect(container.querySelectorAll('input[type="file"]')).toHaveLength(1);
     expect(search).toHaveBeenCalledTimes(1);
@@ -151,10 +151,10 @@ describe('평면도를 찾다가 다른 질문을 하면', () => {
     search.mockResolvedValue({ status: 'unverified', candidates: [] });
     const first = request('saved');
     const { rerender } = render(conversation([first]));
-    const retry = await screen.findByText('다시 찾기');
+    const consult = await screen.findByRole('button', { name: '전문가 상담' });
     rerender(conversation([first, ask, reply]));
     fireEvent.click(screen.getByText(resume));
-    expect(screen.getByText('다시 찾기')).toBe(retry);
+    expect(screen.getByRole('button', { name: '전문가 상담' })).toBe(consult);
     expect(search).toHaveBeenCalledTimes(1);
   });
 
