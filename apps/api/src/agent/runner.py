@@ -596,7 +596,11 @@ class AgentRunner:
                     content_key = hashlib.sha256(
                         user_message.encode("utf-8")
                     ).hexdigest()[:16]
-                    lc_user_id = f"user-turn:{self.run_id}:{content_key}"
+                    lc_user_id = (
+                        f"plan-user:{self.run_id}"
+                        if action
+                        else f"user-turn:{self.run_id}:{content_key}"
+                    )
                     existing_turn = await main_flow.find_chat_message_by_lc_id(
                         session_id=self.session_id, lc_message_id=lc_user_id
                     )
@@ -623,6 +627,11 @@ class AgentRunner:
                     )
                 if action or replay_action:
                     reply = await self._plan_reply(action)
+                    await self._checkpoint_plan_turn(
+                        user_message=None if replay_action else user_message,
+                        reply=reply,
+                        agent=agent,
+                    )
                     # 투영과 마감을 끝내고 첫 프레임을 전송한다. 고객이 바로
                     # 다음 버튼을 눌러도 앞선 런이 세션을 계속 점유하지 않는다.
                     terminal = await self._finalize("succeeded")
@@ -740,6 +749,44 @@ class AgentRunner:
         return sse.state_change(
             session_status=session["status"],
             completion_decision=session.get("completion_decision"),
+        )
+
+    async def _checkpoint_plan_turn(
+        self,
+        *,
+        user_message: str | None,
+        reply: dict[str, Any],
+        agent: Any | None,
+    ) -> None:
+        """카드 대화도 다음 자유 질문에서 볼 수 있게 두 문장만 체크포인트에 넣는다.
+
+        agent 노드의 완료 상태를 갱신한다. 모델이나 도구를 실행하지 않으며
+        카드 데이터, 도면, 선택 토큰은 전달하지 않는다. 재연결은 같은 메시지
+        ID를 사용하므로 LangGraph의 add_messages가 중복 없이 복원한다.
+        """
+        from langchain_core.messages import AIMessage, HumanMessage
+
+        user_id = f"plan-user:{self.run_id}"
+        if user_message is None:
+            saved = await main_flow.find_chat_message_by_lc_id(
+                session_id=self.session_id, lc_message_id=user_id
+            )
+            if not saved or saved.get("role") != "user":
+                raise RuntimeError("plan question unavailable")
+            user_message = saved["content"]
+        if agent is None:
+            agent = await self._build_agent()
+        await agent.aupdate_state(
+            {"configurable": {"thread_id": str(self.session_id)}},
+            {
+                "messages": [
+                    HumanMessage(id=user_id, content=user_message),
+                    AIMessage(
+                        id=f"plan-action:{self.run_id}", content=reply["content"]
+                    ),
+                ]
+            },
+            as_node="agent",
         )
 
     async def _plan_reply(self, action: PlanAction | None) -> dict[str, Any]:

@@ -49,6 +49,22 @@ def test_button_accepts_an_unnamed_building():
 
 
 async def setup_session(monkeypatch, *, enabled=True):
+    from langchain_openai import ChatOpenAI
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from src.agent import checkpointer, graph
+
+    memory = InMemorySaver()
+    monkeypatch.setattr(
+        checkpointer, "get_checkpointer", AsyncMock(return_value=memory)
+    )
+    model = ChatOpenAI(
+        model="offline", api_key="offline", use_responses_api=True, store=False
+    )
+    monkeypatch.setattr(graph, "_build_model", lambda *a, **kw: model)
+    monkeypatch.setattr(
+        ChatOpenAI, "_agenerate", AsyncMock(side_effect=AssertionError("no generation"))
+    )
     fake = install_main_flow_fake(monkeypatch)
     owner = uuid.uuid4()
     session = await main_flow.create_session(
@@ -110,6 +126,15 @@ async def test_plan_buttons_are_durable_and_do_not_call_model_or_submit_a_lead(
         == "ConsultationHandoff"
     )
     assert fake.sessions[sid]["status"] != "handoff"
+    graph = await AgentRunner(**args, run_id=rid)._build_agent()
+    state = await graph.aget_state({"configurable": {"thread_id": str(sid)}})
+    history = state.values["messages"]
+    assert not state.next
+    assert [msg.type for msg in history] == ["human", "ai"] * 3
+    assert [msg.content for msg in history[::2]] == [START, TEXT, CONSULT]
+    assert history[-1].content == answers[0]["content"]
+    assert "work_address_revision" not in str(history)
+    assert "ConsultationHandoff" not in str(history)
 
 
 @pytest.mark.parametrize("switching", [True, False])
@@ -159,6 +184,14 @@ async def test_reconnect_replays_only_this_card_and_cannot_overwrite_new_address
     frames = [f async for f in app.stream(user_message=None, resume=True)]
     assert [m for e, m in _parse(frames) if e == "message"] == replies
     update.assert_not_called()
+    graph = await app._build_agent()
+    state = await graph.aget_state(
+        {"configurable": {"thread_id": str(args["session_id"])}}
+    )
+    assert [m.content for m in state.values["messages"]] == [
+        TEXT,
+        replies[0]["content"],
+    ]
 
 
 async def test_already_attached_plan_survives_a_late_pick(monkeypatch):
