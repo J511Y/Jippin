@@ -323,3 +323,77 @@ def test_refuse_even_a_small_gap_across_a_long_line(monkeypatch, vertical):
     monkeypatch.setattr(asbuilt, "detach_number", unsafe_cut)
     with pytest.raises(ValueError, match="overlapping linework"):
         asbuilt.protected_masks(sheet, [box], attached=[box])
+
+
+def test_rotations_run_in_isolated_reads_and_keep_source_order():
+    from threading import Barrier, Lock
+    from mask_draft import detect
+
+    im = Image.new("RGB", (120, 90), "white")
+    for x, y, value in [(0, 0, 1), (119, 0, 2), (0, 89, 3), (119, 89, 4)]:
+        im.putpixel((x, y), (value, 0, 0))
+    gate = Barrier(2, timeout=5)
+    lock = Lock()
+    active = peak = 0
+
+    def single(frame):
+        return [{"text": str(frame.getpixel((0, 0))[0]), "box": [1, 4, 9, 8]}]
+
+    def pair(frame):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        gate.wait()
+        words = single(frame)
+        with lock:
+            active -= 1
+        return words
+
+    observed = []
+    angles = (0, 90, 270, 180)
+    boxes = detect(
+        im,
+        pair,
+        angles=angles,
+        parallel=True,
+        on_box=lambda box, word: observed.append(word["text"]),
+    )
+    assert boxes == detect(im, single, angles=angles)
+    assert peak == 2 and active == 0
+    assert observed == ["1", "2", "3", "4"]
+
+
+def test_failure_in_one_orientation_blocks_both(monkeypatch):
+    frame = Image.new("RGB", (900, 800), "white")
+    frame.putpixel((899, 799), (0, 0, 0))
+
+    def unavailable(rotated):
+        if rotated.getpixel((0, 0))[0] == 0:
+            raise OSError("offline")
+        return []
+
+    monkeypatch.setattr(asbuilt, "local_reader", unavailable)
+    monkeypatch.setenv("WORK_VISION_JOBS", "2")
+    with pytest.raises(OSError, match="offline"):
+        asbuilt.privacy_boxes(frame, unavailable)
+
+
+@pytest.mark.parametrize(
+    "jobs,size,allowed",
+    [
+        ("1", (640, 480), False),
+        ("2", (2000, 2000), True),
+        ("2", (2001, 2000), False),
+        ("3", (640, 480), False),
+    ],
+)
+def test_only_small_local_frames_allow_two_reads(monkeypatch, jobs, size, allowed):
+    detector = Mock(return_value=[])
+    monkeypatch.setattr(asbuilt, "detect", detector)
+    monkeypatch.setenv("WORK_VISION_JOBS", jobs)
+    frame = Image.new("L", size)
+    asbuilt.privacy_boxes(frame, asbuilt.local_reader)
+    assert detector.call_args.kwargs["parallel"] is allowed
+    asbuilt.privacy_boxes(frame, lambda _: [])
+    assert not detector.call_args.kwargs["parallel"]

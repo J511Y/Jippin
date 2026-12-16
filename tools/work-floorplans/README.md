@@ -18,6 +18,7 @@ Python 3.13 및 기존 apps/api/uv.lock의 FastAPI, Uvicorn, psycopg, Pydantic, 
 | WORK_AS_BUILT_STATE | 기존 완료 이벤트·색인 상태를 읽고 쓰는 사내 비공개 디렉터리 |
 | WORK_AS_BUILT_CACHE | 위 상태 폴더와 별도로 새로 만드는 가림 좌표 캐시. 커넥터와 작업자에 동일 경로 지정 |
 | WORK_VISION_BIN | macOS 작업자에서 아래 명령으로 빌드한 로컬 실행 파일의 절대 경로 |
+| WORK_VISION_JOBS | 기본 1. 사내 작업자에서 2로 설정하면 400만 픽셀 이하의 같은 이미지에서 두 방향을 동시에 검사한다. 방향마다 새 프로세스를 사용한다. |
 | WORK_MODEL_DIR | 사내에 검증된 도면 모델과 handler.py가 설치된 디렉터리 |
 
 ```sh
