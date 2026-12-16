@@ -77,7 +77,7 @@ export function UnitDetails({ revision, disabled, register = false, onUnchanged 
         <form onSubmit={(e) => { e.preventDefault(); setError(''); submit(); }}>
           <div className="chat-unit__fields">
             <TextInput label="동" placeholder="예) 101" value={dong} maxLength={8} disabled={locked}
-              autoComplete="off" size="md" enterKeyHint="next"
+              autoFocus={!!onUnchanged} autoComplete="off" size="md" enterKeyHint="next"
               onChange={(e) => { setDong(e.currentTarget.value); setError(''); }} />
             <TextInput label={lineOnly ? '라인' : '호수'} placeholder={lineOnly ? '예) 03' : '예) 1203'}
               maxLength={7} inputMode="numeric" value={lineOnly ? line : unit}

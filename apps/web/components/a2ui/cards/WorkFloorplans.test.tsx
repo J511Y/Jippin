@@ -1,6 +1,6 @@
 import { MantineThemeProvider, Modal } from '@mantine/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@/test-utils';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@/test-utils';
 import { ChatActionsProvider, CurrentAssistantTurn } from '@/components/agent/chat-actions';
 import type { SessionResponse } from '@/lib/sessions/api';
 import { FloorplanRequestCard } from './FloorplanRequestCard';
@@ -299,6 +299,66 @@ describe('평면도 선택', () => {
     expect(screen.queryByText('다른 도면으로 다시 올리기')).toBeNull();
   });
 
+  it('비교 중 도면을 바꾸면 확대와 확인 상태를 초기화하고 열어 본 후보만 선택한다', async () => {
+    post.mockResolvedValueOnce(found).mockResolvedValueOnce({ data: { id: 'asset' } });
+    render(card());
+    const { img, confirm } = await openPlan();
+    fireEvent.load(img);
+    fireEvent.click(screen.getByRole('button', { name: '확대해서 보기' }));
+    fireEvent.click(screen.getByRole('button', { name: '다음 도면' }));
+    expect(screen.getByRole('button', { name: '확대해서 보기' })).toBeTruthy();
+    expect(confirm.disabled).toBe(true);
+    fireEvent.load(img);
+    expect(confirm.disabled).toBe(true);
+    const next = screen.getByRole('img', { name: '준공도면 2 미리보기' });
+    expect(next.getAttribute('src')).toContain('/9j/BB==');
+    fireEvent.load(next);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    expect(post).toHaveBeenLastCalledWith(
+      '/sessions/session/work-floorplans/select', { token: 'another' }, { timeout: 55_000 }
+    );
+  });
+
+  it('다르거나 흐리면 첨부·업로드·상담 신청 없이 도면 비교로 돌아가거나 동·호수를 고친다', async () => {
+    post.mockResolvedValueOnce(found);
+    render(card());
+    const { img } = await openPlan();
+    fireEvent.load(img);
+    fireEvent.click(screen.getByRole('button', { name: '다음 도면' }));
+    fireEvent.click(screen.getByRole('button', { name: '다르거나 흐려요' }));
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.queryByRole('button', { name: /분석하기/ })).toBeNull();
+    expect(document.activeElement).toBe(dialog.getByText('우리 집 주소 확인'));
+    expect(screen.queryByTestId('floorplan-dropzone')).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: '도면 다시 보기' }));
+    expect(document.activeElement).toBe(dialog.getByText('준공도면 2 / 2'));
+    expect(dialog.getByRole('img', { name: '준공도면 2 미리보기' })).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: '이전 도면' }));
+    expect(dialog.getByRole('img', { name: '준공도면 1 미리보기' })).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: '다르거나 흐려요' }));
+    fireEvent.click(dialog.getByRole('button', { name: '동·호수 수정' }));
+    expect(document.activeElement).toBe(screen.getByLabelText('동'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByTestId('floorplan-dropzone')).toBeNull();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('후보가 한 장일 때에도 사용자가 선택해야 전문가 확인 대화가 시작된다', async () => {
+    post.mockResolvedValueOnce({ data: { status: 'found', candidates: [candidate] } });
+    render(card());
+    fireEvent.click(await screen.findByRole('button', { name: '도면 크게 보기' }));
+    expect(screen.queryByRole('button', { name: '다음 도면' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '다르거나 흐려요' }));
+    expect(sendMessage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '전문가 상담' }));
+    expect(sendMessage).toHaveBeenCalledWith('전문가 확인을 받고 싶어요.');
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('floorplan-dropzone')).toBeNull();
+  });
+
   it('후보가 있더라도 첨부하지 않고 다른 주소를 찾을 수 있다', async () => {
     post.mockResolvedValueOnce(found);
     render(card());
@@ -317,8 +377,39 @@ describe('평면도 선택', () => {
     const { img, confirm } = await openPlan();
     fireEvent.error(img);
     expect(confirm.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: /분석하기/ })).toBeNull();
     expect(screen.getByText(/미리보기를 열지 못했어요/)).toBeTruthy();
     expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('깨진 미리보기는 그 자리에서 새로 조회하고 이전 선택을 폐기한다', async () => {
+    post.mockResolvedValueOnce(found).mockResolvedValueOnce({ data: { status: 'unavailable', candidates: [] } });
+    render(card());
+    const { img } = await openPlan();
+    fireEvent.error(img);
+    fireEvent.click(screen.getByRole('button', { name: '다시 찾기' }));
+    expect(await screen.findByText(/준공도면 조회가 원활하지 않아요/)).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByTestId('floorplan-dropzone')).toBeNull();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(post.mock.calls.map(([url]) => url.split('/').pop())).toEqual(['search', 'search']);
+  });
+
+  it('작은 이미지가 열리지 않으면 빈 프레임 대신 다시 확인하는 방법을 표시한다', async () => {
+    post.mockResolvedValueOnce(found);
+    render(card());
+    const first = await screen.findByRole('button', { name: '준공도면 1 비교하기' });
+    fireEvent.error(first.querySelector('img')!);
+    const issue = screen.getByRole('button', { name: '준공도면 1 다시 확인' });
+    expect(issue.querySelector('img')).toBeNull();
+    fireEvent.click(issue);
+    const image = screen.getByRole('img', { name: '준공도면 1 미리보기' });
+    fireEvent.error(image);
+    expect(screen.queryByRole('button', { name: /분석하기/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '다음 도면' }));
+    expect(screen.getByRole('img', { name: '준공도면 2 미리보기' })).toBeTruthy();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 
   it('등록 이후 대화 요청이 실패하면 도면 선택 없이 분석만 다시 요청한다', async () => {
