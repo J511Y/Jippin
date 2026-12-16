@@ -13,6 +13,9 @@ deep agent 는 user 메시지 + 체크포인터 히스토리만 본다. 그래�
 from __future__ import annotations
 
 from typing import Any
+from ..services import report_content, unit_address
+from ..services.estimate import consent_fee
+from ..services.session_register import current_request
 
 
 def _data(value: str) -> str:
@@ -154,10 +157,50 @@ def build_session_state_context(
         if extra:
             lines.append(f"  (확정된 건물 정보: {', '.join(extra)})")
 
-    # 도면 — 첨부/분석됐으면 도면 우선, 도면을 다시 요청하지 말 것. 단, 분석이 끝났는데
-    # 벽·창호 후보가 하나도 없으면(=이 도면으로는 검토 불가) 예외로 재업로드를 유도한다
-    # (#floorplan-reupload-exception). 분석이 돌면 wall_objects 키가 빈 리스트라도 생기므로,
-    # 키 존재 여부로 '분석 전'과 '분석했지만 벽 0'을 가른다.
+    if session.get("floorplan_needs_refresh"):
+        lines.append(
+            "- 과거 도면과 분석은 폐기됨. 이전 대화의 판단·리포트를 사용하지 말고 준공도면을 다시 확인할 것."
+        )
+    if address and not unit_address.can_search(address):
+        lines.append("- 도면 조회 전. 주소와 동, 호수 또는 라인을 먼저 확인할 것.")
+    if address and unit_address.explicit_line(address) and not address.get("unit_ho"):
+        lines.append(
+            "- 라인만 확인됨. 도면 조회 가능, 대장과 리포트는 정확한 호수가 필요함."
+        )
+    req = current_request(judgment, address)
+    detail = report_content.current_register(judgment, address)
+    if detail:
+        floor_value = _data(str(detail.get("unit_floor") or "미확인"))
+        if detail.get("exclusive_verified"):
+            lines.append(
+                f"- 전유부 확인. 층 {floor_value}, 위반 표시 {bool(detail.get('is_violation'))}, "
+                f"행위허가 이력 {detail.get('permit_count',0)}건. 재발급하지 말 것."
+            )
+        else:
+            lines.append(
+                "- 전유부 미확인. 위반 여부를 단정하거나 리포트를 만들지 말 것."
+            )
+        count = report_content.heading_households(judgment, address)
+        if count:
+            lines.append(f"- 발급 표제부 해당 동 {count}세대.")
+        amount = consent_fee(count)
+        lines.append(
+            f"- 입주민 동의서 대행 예상 {amount:,}원(부가세 포함)."
+            if amount is not None
+            else "- 동의서 대행은 별도 견적. 임의의 금액을 안내하거나 합산하지 말 것."
+        )
+        for entry in detail.get("permit_entries", [])[:5]:
+            lines.append(f"- 대장 이력 {_data(str(entry.get('reason') or '')[:160])}")
+    elif req:
+        lines.append(
+            f"- 대장 조회 상태 {req['status']}. 리포트 보류. 세대 수정 또는 조회 완료 후 검토."
+        )
+
+    # Only a customer's own upload can be replaced via the upload card.
+    if session.get("work_attached"):
+        lines.append(
+            "- 고객이 선택한 실물 준공도면. 이전 도면으로 한 판단을 사용하지 말 것. 다시 업로드를 요구하지 말 것."
+        )
     walls = judgment.get("wall_objects")
     if session.get("selected_floorplan_asset_id"):
         analyzed = isinstance(walls, list)
@@ -184,8 +227,8 @@ def build_session_state_context(
             lines.append(
                 f"- 평면도: 첨부 + 분석 완료 (비내력벽 후보 {nonload}곳, 내력벽 후보 "
                 f"{load}곳{unknown_txt}{window_txt}). 도면이 이미 있으니 **도면 기준으로 "
-                f"진행**하고 도면을 다시 요청하지 말 것. 주소는 건축물대장 조회·룰 평가의 "
-                f"보조 입력일 뿐이라, 도면이 있으면 주소가 없어도 분석/검토를 이어갈 수 있다."
+                f"진행**하고 도면을 다시 요청하지 말 것. 도면 분석과 위치 선택은 가능하지만 "
+                f"리포트는 동·호수와 건축물대장, 선택한 위치의 확인 질문을 마친 뒤에만 가능하다."
             )
             if unknown:
                 lines.append(
@@ -228,6 +271,10 @@ def build_session_state_context(
                     + ". 사용자가 '○○ 벽'을 말하면 이 위치로 어느 영역인지 짚어 주고, "
                     "거실-발코니 사이가 창호로 잡혀 있으면 그 사실을 먼저 알려 줄 것.)"
                 )
+        elif analyzed and session.get("work_attached"):
+            lines.append(
+                "- 준공도면에서 벽·창호를 구분하기 어려움. 전문가 상담을 안내하고 리포트는 보류할 것."
+            )
         elif analyzed:
             lines.append(
                 "- 평면도: 첨부 + 분석 완료 — 그러나 **벽·창호 후보가 하나도 잡히지 "
@@ -313,35 +360,15 @@ def build_session_state_context(
             for rid in win_ids
         }
         if verdicts == {"BALCONY_BOUNDARY"}:
-            resolution = (
-                "VLM 판정이 모두 **발코니-실내 경계 창**이다 — 사용자에게 다시 묻지 말고 "
-                "이를 근거로 발코니 확장 검토로 진행할 것(규칙 평가에는 서버가 "
-                "BALCONY_BOUNDARY 를 자동 반영한다). 사용자가 다르게 말하면 사용자 답을 "
-                "우선하되 도면 관찰과 다르다는 점을 한 문장으로 알릴 것."
-            )
+            resolution = "발코니와 실내 사이 창 후보. 채팅에서 다시 묻지 말고 검토 항목에서 고객이 위치를 확인하도록 안내."
         elif "EXTERIOR" in verdicts:
-            resolution = (
-                "VLM 판정에 **외기와 직접 닿는 바깥 창**이 포함돼 있다 — 그 창은 철거할 수 "
-                "없다고 먼저 알리고(규칙 평가에는 서버가 EXTERIOR 를 자동 반영한다), "
-                "경계 창만 남기고 다시 고르고 싶으면 show_floorplan_overlay 로 도면을 다시 "
-                "띄워 줄 것. 사용자가 '내부 분합창'이라고 정정하면 사용자 답을 우선하고 "
-                "window_demolition_boundary=BALCONY_BOUNDARY 로 넘길 것."
-            )
+            resolution = "외기와 직접 닿는 바깥 창 후보 포함. 위치가 다르면 show_floorplan_overlay로 다시 선택하거나 전문가 확인 안내."
         elif low_conf:
             resolution = (
-                "도면 분석 신뢰도가 낮아(또는 측정되지 않아) VLM 창호 판정을 그대로 쓰지 "
-                "않는다 — 고른 창마다 "
-                "생활어로 한 번 확인하고(예: '거실과 발코니 사이 창인가요, 바깥 공기와 바로 "
-                "닿는 창인가요?'), 답을 window_demolition_boundary(EXTERIOR|BALCONY_BOUNDARY)"
-                "로 넘길 것."
+                "도면 분석 신뢰도가 낮아 창호 경계를 확정할 수 없음. 전문가 확인 필요."
             )
         else:
-            resolution = (
-                "VLM 이 경계를 확정하지 못한 창이 있다 — **그 창에 대해서만** 생활어로 한 번 "
-                "확인하고(예: '거실과 발코니 사이 창인가요, 바깥 공기와 바로 닿는 창인가요?'), "
-                "답을 window_demolition_boundary(EXTERIOR|BALCONY_BOUNDARY)로 넘길 것. "
-                "확정된 창을 다시 묻지 말 것."
-            )
+            resolution = "창호 위치 미확인. 검토 항목에서 고객이 위치를 확인하기 전까지 판단 보류."
         lines.append(
             f"- 사용자가 도면에서 철거 검토 대상으로 직접 선택한 창호: {len(win_ids)}곳. "
             f"region_id: {shown_windows}. {resolution}"

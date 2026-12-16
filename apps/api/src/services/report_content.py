@@ -93,6 +93,40 @@ def address_fingerprint(address: dict[str, Any] | None) -> str:
     return "|".join(parts).strip("|")
 
 
+def current_register(
+    judgment_schema: dict[str, Any] | None, address: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """현재 주소에 묶인 서버 발급 건만 판정과 단가에 사용한다."""
+    from .unit_address import can_issue
+
+    if not address or not can_issue(address) or not judgment_schema:
+        return None
+    supplement = judgment_schema.get("register_supplement")
+    request = judgment_schema.get("register_request")
+    if not isinstance(supplement, dict) or not isinstance(request, dict):
+        return None
+    if not request.get("home_check_id") or request.get("status") != "completed":
+        return None
+    if supplement.get("home_check_id") != request["home_check_id"]:
+        return None
+    if any(
+        obj.get("address_fingerprint") != address_fingerprint(address)
+        for obj in (request, supplement)
+    ):
+        return None
+    return supplement
+
+
+def heading_households(
+    judgment_schema: dict[str, Any] | None, address: dict[str, Any] | None
+) -> int | None:
+    register = current_register(judgment_schema, address)
+    if not register or register.get("household_source") != "issued_heading_pdf":
+        return None
+    count = register.get("dong_households")
+    return count if type(count) is int and count > 0 else None
+
+
 def register_check_notes(
     judgment_schema: dict[str, Any] | None,
     *,

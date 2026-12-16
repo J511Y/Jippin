@@ -246,22 +246,12 @@ _CONSERVATIVE_DEFAULTS: dict[str, object] = {
 
 #: 미확인으로 보수적 가정한 필드를 리포트에 첨부할 생활어 라벨(추가 확인 항목).
 _UNCONFIRMED_CHECK_LABELS: dict[str, str] = {
-    "floor_count": "세대 층수가 확인되지 않아 보수적으로 가정했어요(정확한 층수를 알려 주시면 더 정확해져요).",
-    "has_sprinkler": "스프링클러 설치 여부가 확인되지 않아, 없는 것으로 보고 방화시설이 필요하다고 판단했어요.",
-    "has_evacuation_space": "대피공간·경량칸막이 확보 여부가 확인되지 않아, 없는 것으로 보고 판단했어요.",
-    "stairwell_count": "이용 가능한 계단실 수가 확인되지 않아, 예외(2개소 이상)에 해당하지 않는 것으로 보았어요.",
-    "window_form": "외부 창호 형태가 확인되지 않아, 일반(비고정형) 기준으로 보았어요.",
-    "fire_zone": "방화구획 포함 여부가 확인되지 않았어요. 포함되는 경우 별도 검토가 필요해요.",
-}
-
-#: user_message 한 줄에 묶어 넣을 미확인 항목 짧은 이름.
-_UNCONFIRMED_FIELD_NAMES: dict[str, str] = {
-    "floor_count": "층수",
-    "has_sprinkler": "스프링클러 유무",
-    "has_evacuation_space": "대피공간 유무",
-    "stairwell_count": "계단실 수",
-    "window_form": "창호 형태",
-    "fire_zone": "방화구획 포함 여부",
+    "floor_count": "5층으로 가정했어요. 실제 층수를 확인해 주세요.",
+    "has_sprinkler": "스프링클러가 없는 것으로 가정했어요. 살수 범위를 확인해 주세요.",
+    "has_evacuation_space": "대피공간이나 경량칸막이가 있는지 확인해 주세요.",
+    "stairwell_count": "직통계단을 한 곳으로 가정했어요. 실제 개수를 확인해 주세요.",
+    "window_form": "열리는 창으로 가정했어요. 고정창인지 확인해 주세요.",
+    "fire_zone": "철거 부위가 방화구획에 포함되면 별도 검토가 필요해요.",
 }
 
 
@@ -867,20 +857,28 @@ _USER_MESSAGES: dict[Verdict, str] = {
 
 
 def _build_user_message(verdict: Verdict, unconfirmed: tuple[str, ...]) -> str:
-    """판정별 기본 문구에 미확인 항목 안내를 한 줄로 덧붙인다(리포트에 첨부 — 운영 스코핑).
-
-    엄격한 rule-eval-result 계약을 건드리지 않고 미확인 항목을 사용자에게 노출하는
-    채널이다(리포트 화면이 user_message 를 그대로 보여 준다).
-    """
-
-    base = _USER_MESSAGES[verdict]
+    # 어떤 조건인지와 확인할 내용은 additional_checks 에 한 번만 표시한다.
     if unconfirmed:
-        labels = ", ".join(_UNCONFIRMED_FIELD_NAMES[name] for name in unconfirmed)
-        base += (
-            f" 다만 {labels}은(는) 확인되지 않아 보수적으로 가정했어요 — 현장 확인 시 "
-            "결과가 달라질 수 있어요."
-        )
-    return base
+        return "일부 조건이 확인되지 않아 현장 확인이 필요해요."
+    return _USER_MESSAGES[verdict]
+
+
+def _relevant_checks(
+    defaulted: list[str], effective: RuleInput, ruleset: Ruleset
+) -> tuple[str, ...]:
+    """조건부 질문에서 제외한 항목은 현장 확인 목록에도 올리지 않는다."""
+    assert effective.floor_count is not None
+    skip = set()
+    if (
+        effective.has_sprinkler
+        or effective.floor_count < ruleset.parameters.fire_spread_guard_min_floor
+    ):
+        skip.add("window_form")
+    if effective.floor_count < ruleset.parameters.evacuation_space_min_floor:
+        skip.add("stairwell_count")
+    if not _evacuation_required(effective, ruleset):
+        skip.add("has_evacuation_space")
+    return tuple(field for field in defaulted if field not in skip)
 
 
 def evaluate(rule_input: RuleInput, ruleset: Ruleset = BASELINE_RULESET) -> RuleVerdict:
@@ -942,6 +940,7 @@ def evaluate(rule_input: RuleInput, ruleset: Ruleset = BASELINE_RULESET) -> Rule
                     overrides[field_name] = default
                     defaulted.append(field_name)
             effective = replace(rule_input, **overrides) if overrides else rule_input
+            # 현장 확인 목록만 압축한다. 보수적 가정에 따른 WARN 판정은 유지한다.
             unconfirmed = tuple(defaulted)
 
             if rule_input.balcony_attached is None:
@@ -954,7 +953,7 @@ def evaluate(rule_input: RuleInput, ruleset: Ruleset = BASELINE_RULESET) -> Rule
             _evaluate_evacuation(evaluation, effective, ruleset)
             _evaluate_facilities(evaluation, effective, ruleset)
 
-            for field_name in defaulted:
+            for field_name in _relevant_checks(defaulted, effective, ruleset):
                 evaluation.additional_checks.append(
                     _UNCONFIRMED_CHECK_LABELS[field_name]
                 )

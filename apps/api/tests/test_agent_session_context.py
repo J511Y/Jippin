@@ -40,6 +40,36 @@ def test_includes_address_and_floor() -> None:
     assert "다시 묻지" in ctx
 
 
+def test_fee_uses_issued_building_only_and_marks_unknowns_separately():
+    from src.services.report_content import address_fingerprint
+
+    address = {"road_address": "테스트로 1", "building_dong": "101", "unit_ho": "1203"}
+    request = {
+        "home_check_id": "00000000-0000-0000-0000-000000000001",
+        "address_fingerprint": address_fingerprint(address),
+        "status": "completed",
+    }
+    for count, text in [
+        (119, "165,000원"),
+        (120, "220,000원"),
+        (300, "별도 견적"),
+        (None, "별도 견적"),
+    ]:
+        session = {
+            "judgment_schema": {
+                "register_request": request,
+                "register_supplement": {
+                    **request,
+                    "household_source": "issued_heading_pdf",
+                    "dong_households": count,
+                },
+            }
+        }
+        ctx = build_session_state_context(session, address)
+        assert ctx and text in ctx and "전유부 미확인" in ctx
+        assert "위반 표시 False" not in ctx
+
+
 def test_floorplan_analyzed_counts_and_priority() -> None:
     session = {
         "selected_floorplan_asset_id": "asset-1",
@@ -128,8 +158,7 @@ def test_selected_windows_surface_with_boundary_delegation() -> None:
     assert "창호 2곳" in ctx  # 분석된 창호 수가 평면도 라인에 실린다
     assert "직접 선택한 창호: 1곳" in ctx
     assert "pred:7" in ctx
-    assert "window_demolition_boundary" in ctx
-    assert "EXTERIOR|BALCONY_BOUNDARY" in ctx
+    assert "전문가 확인 필요" in ctx
 
 
 def test_floorplan_no_candidates_requests_reupload() -> None:
@@ -342,7 +371,7 @@ def test_selected_windows_all_boundary_skips_question() -> None:
     )
     assert ctx is not None
     assert "다시 묻지 말고" in ctx
-    assert "BALCONY_BOUNDARY 를 자동 반영" in ctx
+    assert "고객이 위치를 확인" in ctx
     assert "pred:7 — 분석 분류: 창호 / VLM 위치: «pred:7 위치»" in ctx
 
 
@@ -360,8 +389,7 @@ def test_selected_windows_uncertain_asks_only_that_window() -> None:
         _window_session({"pred:7": "BALCONY_BOUNDARY", "pred:8": "UNCERTAIN"}), None
     )
     assert ctx is not None
-    assert "그 창에 대해서만" in ctx
-    assert "window_demolition_boundary(EXTERIOR|BALCONY_BOUNDARY)" in ctx
+    assert "고객이 위치를 확인하기 전까지 판단 보류" in ctx
 
 
 def test_selected_windows_low_confidence_asks_user() -> None:

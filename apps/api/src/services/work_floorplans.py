@@ -1,4 +1,4 @@
-"""Read-only Work search. A session receives only approved previews and opaque grants."""
+"""Only verified as-built JPEGs for the chosen building and line can be attached."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from ..auth.request_token import RequestUser
 from ..config import Settings, get_settings
 from ..errors import ZippinException
 from ..logging import get_logger
-from . import main_flow, storage
+from . import main_flow, storage, unit_address
 
 logger = get_logger("zippin.work_floorplans")
 _QUERY = ("road_address", "jibun_address", "apartment_name", "building_dong", "unit_ho")
@@ -40,9 +40,15 @@ _CONTEXT = (
 _GRANT_TTL = 600
 _MAX_IMAGE = 10 * 1024**2
 _MAX_PREVIEW = 160 * 1024
-Kind = Literal["as_built", "before", "layout"]
+Kind = Literal["as_built"]
 Status = Literal[
-    "found", "no_match", "not_indexed", "unverified", "needs_address", "unavailable"
+    "found",
+    "no_match",
+    "not_indexed",
+    "unverified",
+    "needs_address",
+    "unavailable",
+    "preparing",
 ]
 
 
@@ -95,7 +101,9 @@ def address_revision(address: dict[str, Any]) -> str:
 
 def _cipher(settings: Settings) -> Fernet:
     key = hmac.digest(
-        settings.work_floorplan_signing_key.encode(), b"work-selection-v1", "sha256"
+        settings.work_floorplan_signing_key.encode(),
+        b"work-selection-as-built-v2",
+        "sha256",
     )
     return Fernet(base64.urlsafe_b64encode(key))
 
@@ -133,6 +141,10 @@ async def _call(
     digest: str | None = None,
 ) -> bytes:
     payload = {k: address.get(k) for k in _QUERY}
+    if not unit_address.can_search(address):
+        raise main_flow.stale_work_floorplan()
+    if not payload["unit_ho"]:
+        payload["unit_line"] = unit_address.explicit_line(address)
     if digest:
         payload["sha256"] = digest
     action = "select" if digest else "search"
@@ -167,11 +179,7 @@ async def _call(
                     .strip()
                     .lower()
                 )
-                if mime not in (
-                    ("image/jpeg", "application/json")
-                    if digest
-                    else ("application/json",)
-                ):
+                if mime != ("image/jpeg" if digest else "application/json"):
                     raise ValueError("unexpected type")
                 data = bytearray()
                 async for chunk in response.aiter_bytes():
@@ -214,7 +222,7 @@ async def search(
         return SearchResult(status="needs_address")
     if not hmac.compare_digest(address_revision(address), revision):
         raise main_flow.stale_work_floorplan()
-    if not (address.get("road_address") or address.get("jibun_address")):
+    if not unit_address.can_search(address):
         return SearchResult(status="needs_address")
     try:
         matches = _Matches.model_validate_json(await _call(settings, user, address))
@@ -253,65 +261,17 @@ async def search(
     return result
 
 
-def _layout_key(path: str, digest: str) -> str:
-    return "work:layout:" + hashlib.sha256((path + ":" + digest).encode()).hexdigest()
-
-
-async def cache_layout(settings, path, digest, geometry, jpeg):
-    # No OCR, source identifiers, raw drawing or user-controlled upload keys.
-    if not isinstance(geometry, dict) or not isinstance(geometry.get("image"), dict):
-        raise ValueError("layout shape")
-    rows = geometry.get("predictions")
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 500:
-        raise ValueError("region count")
-    with Image.open(io.BytesIO(jpeg), formats=("JPEG",)) as im:
-        if max(im.size) > 4096 or geometry["image"] != {
-            "width": im.width,
-            "height": im.height,
-        }:
-            raise ValueError("layout size")
-        for row in rows:
-            poly = row["polygon"]
-            if (
-                not isinstance(poly, list)
-                or not 6 <= len(poly) <= 8192
-                or len(poly) % 2
-                or any(
-                    type(v) not in (int, float) or not 0 <= v <= im.size[i % 2]
-                    for i, v in enumerate(poly)
-                )
-            ):
-                raise ValueError("layout polygon")
-    async with Redis.from_url(
-        settings.redis_url, socket_timeout=2, socket_connect_timeout=2
-    ) as client:
-        await client.set(
-            _layout_key(path, digest),
-            json.dumps(geometry, allow_nan=False),
-            ex=30 * 86400,
-        )
-
-
-async def saved_layout(settings, asset):
-    try:
-        async with Redis.from_url(
-            settings.redis_url, socket_timeout=2, socket_connect_timeout=2
-        ) as client:
-            data = await client.get(
-                _layout_key(asset["object_key"], asset["sha256_hex"])
-            )
-            return json.loads(data) if data else None
-    except _FAILURES:
-        return None
-
-
 async def select(
     session_id: uuid.UUID, user: RequestUser, token: str
 ) -> dict[str, Any]:
     await _owned(session_id, user)
     settings = get_settings()
     address = await main_flow.get_session_address(session_id)
-    if not settings.work_floorplan_enabled or not address:
+    if (
+        not settings.work_floorplan_enabled
+        or not address
+        or not unit_address.can_search(address)
+    ):
         raise main_flow.stale_work_floorplan()
     try:
         raw = _cipher(settings).decrypt(token.encode(), ttl=_GRANT_TTL)
@@ -325,19 +285,11 @@ async def select(
     ):
         raise main_flow.stale_work_floorplan()
     bucket = settings.session_floorplan_bucket
-    path = f"{user.user_id}/{session_id}/work/{uuid.uuid4()}.jpg"
+    path = f"{user.user_id}/{session_id}/work/{uuid.uuid4()}.as-built.jpg"
     try:
         data = await _call(settings, user, address, digest)
         if hashlib.sha256(data).hexdigest() != digest:
             raise main_flow.stale_work_floorplan()
-        if data.startswith(b"{"):
-            packet = json.loads(data)
-            if not isinstance(packet, dict) or packet.get("format") != "layout-v1":
-                raise ValueError("unsupported layout")
-            data = base64.b64decode(packet["jpeg"], validate=True)
-            digest = hashlib.sha256(data).hexdigest()
-            path = path.removesuffix(".jpg") + ".layout.jpg"
-            await cache_layout(settings, path, digest, packet["geometry"], data)
         await asyncio.to_thread(_jpeg, data, 32_000_000)
         uploaded = await storage.upload_object(
             settings,

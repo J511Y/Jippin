@@ -566,7 +566,9 @@ def test_missing_wall_type_holds():
 )
 def test_missing_safety_field_is_conservative_not_hold(missing_field: str):
     # v2: 안전 변수 미확인은 HOLD 가 아니라 보수적 가정 + 미확인 caveat → WARN.
-    values = {k: v for k, v in _FULL_BASE.items() if k != missing_field}
+    # 모든 조건부 질문이 실제로 적용되는 층에서 한 항목씩 누락시킨다.
+    values = {**_FULL_BASE, "floor_count": 5}
+    values.pop(missing_field)
     result = evaluate_judgment_values(values).to_dict()
     assert result["verdict"] != Verdict.HOLD.value
     assert HoldReason.INSUFFICIENT_DATA.value not in result["hold_reasons"]
@@ -575,6 +577,29 @@ def test_missing_safety_field_is_conservative_not_hold(missing_field: str):
     # 보수적 가정이 섞이면 확정(ALLOW) 대신 WARN 으로 낮춘다.
     assert result["verdict"] == Verdict.WARN.value
     assert result["user_message"] and "확인되지 않아" in result["user_message"]
+    assert "은(는)" not in result["user_message"]
+
+
+@pytest.mark.parametrize("floor, stairs", [(1, None), (3, None), (12, 2)])
+def test_review_does_not_reopen_inapplicable_questions(floor, stairs):
+    values = {
+        **_FULL_BASE,
+        "floor_count": floor,
+        "has_sprinkler": True,
+        "stairwell_count": stairs,
+        "has_evacuation_space": None,
+        "window_form": None,
+        "fire_zone": None,
+    }
+    result = evaluate_judgment_values(values).to_dict()
+    assert result["verdict"] == Verdict.WARN.value
+    assert len(result["additional_checks"]) == 1
+    assert "방화구획" in result["additional_checks"][0]
+    assert "방화구획" not in result["user_message"]
+    # 안내만 간소화하고 원래의 보수적 판정은 그대로 유지한다.
+    result = evaluate_judgment_values({**values, "fire_zone": False}).to_dict()
+    assert result["verdict"] == Verdict.WARN.value
+    assert not result["additional_checks"]
 
 
 @pytest.mark.parametrize("optional_field", sorted(OPTIONAL_INPUT_FIELDS))

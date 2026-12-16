@@ -44,7 +44,9 @@ def test_no_plan_and_privacy_followup_guidance_is_scoped() -> None:
     enabled = system_prompt(work_enabled=True)
     disabled = system_prompt(work_enabled=False)
     assert "다시 업로드로 돌려보내지" in enabled
-    assert "첫 구조 비교에는 필요 없다고" in enabled
+    assert "동, 호수 또는 라인이 모두" in enabled
+    assert "실물 준공도면만" in enabled and "참고도" not in enabled
+    assert "경우에만 업로드" in enabled
     assert "이 질문만으로 도구를 다시 호출하지" in enabled
     assert "평면도 찾기와 첫 구조 비교" not in disabled
     assert "확인 전 철거를 권하지" in disabled
@@ -94,19 +96,12 @@ def test_prompt_forbids_parroting_selection() -> None:
     assert "어디에 있는 벽인지" in SYSTEM_PROMPT
 
 
-def test_prompt_uses_vlm_window_verdict_first() -> None:
-    assert "VLM 판정을 기본으로" in SYSTEM_PROMPT
-    assert "판단이 어려운 창에 대해서만" in SYSTEM_PROMPT
-    # 사용자 정정은 VLM 판정보다 우선(단, 관찰과 달랐다는 점은 알림).
-    assert "VLM 판정과 다르게 말하면" in SYSTEM_PROMPT
-
-
-def test_prompt_drops_pre_report_confirmation_round() -> None:
-    # 대피공간·스프링클러는 가부 조건이 아니라 결과와 함께 주는 안내 항목.
-    assert "리포트 전 확인 라운드" not in SYSTEM_PROMPT
-    assert "확인 라운드를 건너뛰고" not in SYSTEM_PROMPT
-    assert "미리 묻지 않습니다" in SYSTEM_PROMPT
-    assert "함께 챙길 것" in SYSTEM_PROMPT
+def test_prompt_requires_explicit_review_before_report() -> None:
+    assert "선택만으로 확장 공사를 가정하지" in SYSTEM_PROMPT
+    assert "리포트 만들기" in SYSTEM_PROMPT
+    assert "라인은 호수가 아닙니다" in SYSTEM_PROMPT
+    assert "REVIEW_INCOMPLETE" in SYSTEM_PROMPT
+    assert "대장 없이" not in SYSTEM_PROMPT
 
 
 def test_prompt_requires_overlay_tool_for_reselection() -> None:

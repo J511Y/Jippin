@@ -160,6 +160,13 @@ class SessionResponse(BaseModel):
     # 키와 달리 새 도면의 재검토가 완료돼도 되돌아가지 않는 단조 신호라, 스탬프 없는
     # 레거시 결과 카드의 상담 CTA 신선도 판정에 쓴다.
     floorplan_replaced: bool | None = None
+    floorplan_needs_refresh: bool = False
+    work_enabled: bool | None = None
+    work_attached: bool = False
+    work_detail_revision: str | None = None
+    work_can_search: bool | None = None
+    register_state: dict[str, Any] | None = None
+    review_form: dict[str, Any] | None = None
     # 영속 verdict 의 리비전(rule_evaluated_at epoch ms, #judgment-selection-stamp) —
     # 결과 카드의 selection_key 스탬프와 대조해 재분석/재평가로 무효화된 결과를 가른다.
     # verdict 가 없으면 None.
