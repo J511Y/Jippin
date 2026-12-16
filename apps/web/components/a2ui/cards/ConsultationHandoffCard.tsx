@@ -38,9 +38,6 @@ export function isConsultationHandoffPayload(
   return isPlainObject(payload);
 }
 
-const DEFAULT_REASON =
-  '지금 단계에서는 자동으로 확인하기 어려운 부분이 있어요. 전문가가 직접 도면을 보고 더 정확히 안내해 드릴게요.';
-
 export function ConsultationHandoffCard({
   payload
 }: {
@@ -56,7 +53,7 @@ export function ConsultationHandoffCard({
   const reason =
     typeof payload.reason === 'string' && payload.reason.trim().length > 0
       ? payload.reason.trim()
-      : DEFAULT_REASON;
+      : null;
   const address =
     typeof payload.prefill_address === 'string' ? payload.prefill_address : undefined;
 
@@ -64,13 +61,12 @@ export function ConsultationHandoffCard({
     <CardShell accent="primary" labelledBy={titleId}>
       <CardHeader
         icon={<IconHeadset size={17} aria-hidden />}
-        eyebrow="전문가 상담"
         title={
           submitted
             ? '상담 신청이 접수되었어요'
             : prior
               ? '이 대화에서 상담을 신청한 기록이 있어요'
-              : '전문가 상담으로 도와드릴게요'
+              : '전문가 상담 신청'
         }
         titleId={titleId}
       />
@@ -96,9 +92,7 @@ export function ConsultationHandoffCard({
         </Stack>
       ) : (
         <Stack gap="sm" onInputCapture={() => setEditing(true)}>
-          <Text size="sm" c="var(--jippin-brand-copy)" style={{ lineHeight: 1.6 }}>
-            {reason}
-          </Text>
+          {reason && <Text size="md">{reason}</Text>}
           {/* 사전검토 빠른 상담폼 — 이름/연락처만(로그인 시 자동) + 세션이 아는 주소로 바로 제출. */}
           <QuickPrecheckConsultForm
             prefillAddress={address}

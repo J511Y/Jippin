@@ -18,7 +18,7 @@ describe('FloorplanSampleGuide (단위세대 평면도 예시 안내)', () => {
       FLOORPLAN_SAMPLES.map((s) => s.thumb)
     );
     // 어떤 도면인지(단위세대 평면도) + 촬영 조건(전체·선명) 안내.
-    expect(screen.getByText('이런 도면을 올려 주세요 — 단위세대 평면도')).toBeTruthy();
+    expect(screen.getByText('단위세대 평면도 예시')).toBeTruthy();
     expect(screen.getByText('전체가 잘리지 않게')).toBeTruthy();
     expect(screen.getByText('선명하게')).toBeTruthy();
     // 닫혀 있을 때는 라이트박스가 없다.

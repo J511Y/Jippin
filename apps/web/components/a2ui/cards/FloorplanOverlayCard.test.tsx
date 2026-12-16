@@ -1,4 +1,4 @@
-import { cleanup, render, waitFor } from '@/test-utils';
+import { cleanup, fireEvent, render, waitFor } from '@/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatActionsProvider } from '@/components/agent/chat-actions';
@@ -12,8 +12,9 @@ const apiMocks = vi.hoisted(() => ({
         judgment_schema: { selected_walls: ['wall:1'], selected_windows: [] }
       })
   ),
-  updateSelectedWalls: vi.fn(() =>
-    Promise.resolve({ selected_walls: [], selected_windows: [] })
+  updateSelectedWalls: vi.fn(
+    (): Promise<{ selected_walls: string[]; selected_windows: string[] }> =>
+      Promise.resolve({ selected_walls: [], selected_windows: [] })
   )
 }));
 
@@ -63,6 +64,88 @@ const wallPayload: FloorplanOverlayPayload = {
     }
   ]
 };
+
+describe('도면의 선택 안내', () => {
+  it('표시된 범례만 읽히며 키보드 선택과 줌이 서로 간섭하지 않는다', async () => {
+    apiMocks.getSession.mockResolvedValueOnce({ judgment_schema: {} });
+    const view = render(<Card payload={wallPayload} />);
+    const group = await view.findByRole('group', { name: '도면 분석 오버레이' });
+    const wall = view.getByRole('button', { name: /비내력벽 후보, 누르면/ });
+    const zoom = view.getByRole('button', { name: '확대' });
+    expect(group.contains(wall)).toBe(true);
+    expect(group.contains(zoom)).toBe(false);
+    expect(view.queryByText(/내력벽 후보 · 선택 불가/)).toBeNull();
+    expect(view.queryByText(/바깥 공기/)).toBeNull();
+    fireEvent.keyDown(wall, { key: 'Enter' });
+    expect(wall.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(zoom);
+    expect(view.getByText('140%')).toBeTruthy();
+    expect(wall.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.keyDown(wall, { key: ' ' });
+    expect(wall.getAttribute('aria-pressed')).toBe('false');
+    expect(apiMocks.updateSelectedWalls).not.toHaveBeenCalled();
+  });
+
+  it('내력벽 후보만 있으면 선택과 검토 제출을 안내하지 않는다', async () => {
+    const view = render(<Card payload={{
+      ...wallPayload,
+      regions: [{
+        region_id: 'bearing',
+        class_name: 'wall_reinforced_concrete',
+        polygon: [10, 10, 20, 10, 20, 20]
+      }]
+    }} />);
+    await view.findByRole('group', { name: '도면 분석 오버레이' });
+    expect(view.getByText('내력벽 후보 · 선택 불가')).toBeTruthy();
+    expect(view.getByText(/다른 도면을 올려 주세요/)).toBeTruthy();
+    expect(view.queryByText(/점선을 눌러/)).toBeNull();
+    expect(view.queryByRole('button', { name: /검토할 곳|철거 검토하기/ })).toBeNull();
+  });
+});
+
+describe('선택 확인과 재시도', () => {
+  function mountSelection() {
+    const sendMessage = vi.fn();
+    apiMocks.getSession.mockResolvedValueOnce({ judgment_schema: {} });
+    const view = render(
+      <ChatActionsProvider value={{ sessionId: 'session-1', busy: false, sendMessage }}>
+        <FloorplanOverlayCard payload={wallPayload} />
+      </ChatActionsProvider>
+    );
+    return { view, sendMessage };
+  }
+
+  it.each(['network', 'mismatch'])('%s 오류일 때 선택을 보존하고 저장된 경우만 전달한다', async (mode) => {
+    const { view, sendMessage } = mountSelection();
+    if (mode === 'network') {
+      apiMocks.updateSelectedWalls.mockRejectedValueOnce(new Error('offline'));
+    }
+    const wall = await view.findByRole('button', { name: /비내력벽 후보, 누르면/ });
+    fireEvent.click(wall);
+    fireEvent.click(view.getByRole('button', { name: /선택한 1곳/ }));
+    await view.findByRole('alert');
+    expect(wall.getAttribute('aria-pressed')).toBe('true');
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    apiMocks.updateSelectedWalls.mockResolvedValueOnce({ selected_walls: ['wall:1'], selected_windows: [] });
+    fireEvent.click(view.getByRole('button', { name: '다시 시도' }));
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    expect(sendMessage.mock.calls[0]?.[0]).toContain('비내력벽 후보 1곳');
+    expect(view.queryByRole('alert')).toBeNull();
+    expect(apiMocks.updateSelectedWalls).toHaveBeenCalledTimes(2);
+  });
+
+  it('저장 후 대화 요청이 실패하면 같은 선택으로 다시 시도할 수 있다', async () => {
+    const { view, sendMessage } = mountSelection();
+    sendMessage.mockImplementationOnce((_: string, onFailure: () => void) => onFailure());
+    apiMocks.updateSelectedWalls.mockResolvedValueOnce({ selected_walls: ['wall:1'], selected_windows: [] });
+    fireEvent.click(await view.findByRole('button', { name: /비내력벽 후보, 누르면/ }));
+    fireEvent.click(view.getByRole('button', { name: /선택한 1곳/ }));
+    expect((await view.findByRole('alert')).textContent).toContain('검토가 끝나지');
+    expect(view.getByRole('button', { name: '다시 시도' }).hasAttribute('disabled')).toBe(false);
+    expect(view.queryByText(/검토 요청을 보냈어요/)).toBeNull();
+  });
+});
 
 describe('FloorplanOverlayCard 도면 복원', () => {
   it('같은 A2UI payload가 새 객체로 재구성돼도 signed URL과 세션을 다시 조회하지 않는다', async () => {
@@ -184,7 +267,7 @@ describe('FloorplanOverlayCard 재제공(재선택) 모드 (#overlay-reshow)', (
     );
 
     expect(view.getByText('거실 날개벽을 골라 주세요')).toBeTruthy();
-    expect(view.getByText('철거할 벽·창호를 다시 골라 제출해 주세요')).toBeTruthy();
+    expect(view.getByText('검토할 벽·창호 다시 선택')).toBeTruthy();
     // 이전 선택(wall:1)은 복원되지만 버튼은 '보냈어요'가 아니라 재제출 가능 상태.
     await waitFor(() =>
       expect(view.getByRole('button', { name: '선택한 1곳 철거 검토하기' })).toBeTruthy()
@@ -201,7 +284,7 @@ describe('FloorplanOverlayCard 재제공(재선택) 모드 (#overlay-reshow)', (
       judgment_schema: { selected_walls: ['wall:1'], selected_windows: [] }
     });
     const view = render(<Card payload={{ ...wallPayload, reason: '   ' }} />);
-    expect(view.queryByText('철거할 벽·창호를 다시 골라 제출해 주세요')).toBeNull();
+    expect(view.queryByText('검토할 벽·창호 다시 선택')).toBeNull();
     await waitFor(() =>
       expect(
         view.getByRole('button', { name: '철거 검토 요청을 보냈어요 · 1곳' })

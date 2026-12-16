@@ -88,7 +88,7 @@ describe('평면도를 찾다가 다른 질문을 하면', () => {
     await waitFor(() => expect(search).toHaveBeenCalledTimes(1));
     expect(search).toHaveBeenCalledWith('session', 'last', expect.any(AbortSignal));
     expect(send).not.toHaveBeenCalled();
-    await screen.findByText(/이 주소로 바로 보여 드릴/);
+    await screen.findByText(/일치하는 평면도가 없어요/);
   });
 
   it('이미 첨부했거나 상담으로 전환한 뒤에 과거 주소를 다시 열지 않는다', () => {

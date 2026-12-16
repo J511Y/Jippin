@@ -2,9 +2,7 @@
 
 import {
   Anchor,
-  Badge,
   Box,
-  Card,
   Container,
   Group,
   SegmentedControl,
@@ -113,9 +111,6 @@ export function QuickConsultSection() {
       >
         <SimpleGrid cols={{ base: 1, md: 2 }} spacing={48} verticalSpacing="xl">
           <Stack gap="md" justify="center">
-            <Badge color="jippin" variant="outline" radius="sm" size="lg" w="fit-content">
-              빠른 상담
-            </Badge>
             <Title
               order={2}
               style={{
@@ -125,9 +120,7 @@ export function QuickConsultSection() {
                 wordBreak: 'keep-all'
               }}
             >
-              전화 한 통 없이,
-              <br />
-              여기서 바로 신청하세요
+              전문가 상담 신청
             </Title>
             <Stack gap="xs" mt="xs">
               {POINTS.map((p) => (
@@ -143,14 +136,7 @@ export function QuickConsultSection() {
             </Stack>
           </Stack>
 
-          <Card
-            withBorder
-            padding="xl"
-            shadow="sm"
-            component="form"
-            onSubmit={handleSubmit(onSubmit)}
-            noValidate
-          >
+          <form className="chat-consult" onSubmit={handleSubmit(onSubmit)} noValidate>
             <Stack gap="md">
               <Controller
                 name="applicant_kind"
@@ -227,7 +213,7 @@ export function QuickConsultSection() {
                 에 동의하는 것으로 간주됩니다.
               </Text>
             </Stack>
-          </Card>
+          </form>
         </SimpleGrid>
       </Container>
     </Box>

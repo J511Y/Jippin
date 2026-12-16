@@ -274,7 +274,7 @@ export function FloorplanDropInput({
           />
         </Group>
       ) : (
-        <Stack gap="xs" align="center">
+        <Stack gap="xs" align="center" className="jippin-dropzone__empty">
           <span className="jippin-dropzone__icon" aria-hidden>
             <IconPhotoUp size={20} />
           </span>

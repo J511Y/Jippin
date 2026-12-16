@@ -20,6 +20,8 @@ import {
 export function LeadCtaButton({
   cta,
   fromSession,
+  color,
+  variant,
   ...buttonProps
 }: ButtonProps & {
   /** 인입 지점 식별자 — `lib/analytics/lead-cta.ts` 의 표 참고. */
@@ -32,6 +34,8 @@ export function LeadCtaButton({
       component={Link}
       href={leadsNewHref(cta, { fromSession })}
       onClick={() => trackLeadCtaClick(cta)}
+      color={color === 'coral' && (!variant || variant === 'filled') ? 'coral.8' : color}
+      variant={variant}
       {...buttonProps}
     />
   );

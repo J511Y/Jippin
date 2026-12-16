@@ -17,10 +17,6 @@ import {
   IconFileSearch,
   IconFlame,
   IconMessageCircle2,
-  IconReportAnalytics,
-  IconRulerMeasure,
-  IconShieldCheck,
-  IconUpload,
   IconUsersGroup
 } from '@tabler/icons-react';
 import type { Metadata } from 'next';
@@ -31,6 +27,7 @@ import { Reveal } from '@/components/landing/Reveal';
 import { StatBand } from '@/components/landing/StatBand';
 import { QuickConsultSection } from '@/components/QuickConsultSection';
 import {
+  PRECHECK_STEPS,
   SITE_DESCRIPTION,
   SITE_KEYWORDS,
   SITE_OG_IMAGE,
@@ -51,60 +48,37 @@ export const metadata: Metadata = {
   }
 };
 
-const STEPS = [
-  {
-    icon: IconUpload,
-    title: '도면·주소 업로드',
-    body: '평면도 한 장과 주소만 입력하면 끝. 로그인 없이 1분이면 됩니다.'
-  },
-  {
-    icon: IconRulerMeasure,
-    title: '도면 자동 인식',
-    body: 'AI 가 평면도에서 벽체·개구부·치수를 인식해 구조를 읽어냅니다.'
-  },
-  {
-    icon: IconShieldCheck,
-    title: '구조 판별 · 위험 진단',
-    body: '내력·비내력을 판별하고, 행위허가 필요 여부와 주의 구간을 진단합니다.'
-  },
-  {
-    icon: IconReportAnalytics,
-    title: '사전검토 리포트',
-    body: '철거·확장 가능성을 신호등 리포트로 즉시 확인하고, 바로 상담으로 이어갈 수 있어요.'
-  }
-];
-
 // 카피는 BRAND §4.1(한 문장 한 사실, 60자 이내) — 사실·숫자는 유지하고 수식만 덜어냈다.
 const FEATURES = [
   {
     icon: IconFileSearch,
     title: 'AI 사전검토',
-    body: '도면으로 철거·확장 가능성과 행위허가 필요 여부를 1분 만에 진단합니다.'
+    body: '도면으로 철거·확장 가능성과 행위허가 필요 여부를 검토해요.'
   },
   {
     icon: IconMessageCircle2,
     title: '전문가 상담',
-    body: '20년 경력 전문가가 사전검토 결과를 바탕으로 우리 집에 맞는 진행 방법을 1:1로 안내합니다.'
+    body: '검토 결과를 바탕으로 필요한 절차를 안내해요.'
   },
   {
     icon: IconUsersGroup,
     title: '입주민 동의서 대행',
-    body: '이웃 방문부터 서명까지 담당자가 직접. 평일 저녁·주말 방문으로 부재 세대까지 받습니다.'
+    body: '담당자가 평일 저녁과 주말에도 이웃을 방문해 서명을 받아요.'
   },
   {
     icon: IconFileCheck,
     title: '행위허가 대행',
-    body: '서류 준비부터 지자체 접수까지 약 7일. 2007년부터 누적 2만5천여 건.'
+    body: '서류 준비부터 지자체 접수까지 맡아 진행해요.'
   },
   {
     icon: IconFlame,
     title: '방화 판·유리·문 시공',
-    body: '발코니 확장 시 의무인 90cm 이상 방화판·방화유리를 KS F 2845 기준으로 시공합니다.'
+    body: '발코니 확장에 필요한 방화판과 방화유리를 시공해요.'
   },
   {
     icon: IconClipboardCheck,
     title: '사용검사 · 건축물대장 등재',
-    body: '사용검사 후 건축물대장에 정식 등재해야 법적으로 완료됩니다. 이 절차까지 맡습니다.'
+    body: '공사 후 사용검사와 건축물대장 등재를 도와드려요.'
   }
 ];
 
@@ -167,8 +141,7 @@ export default function HomePage() {
                 data-reveal-order="2"
                 style={{ wordBreak: 'keep-all', lineHeight: 1.6 }}
               >
-                인테리어로 집 안의 벽을 트거나 옮기고 싶을 때, 철거해도 되는 벽인지
-                도면과 주소만으로 미리 확인해 드려요.
+                주소로 평면도를 찾거나 직접 올려서, 철거하려는 벽을 골라 보세요.
               </Text>
               <Group gap="sm" mt="xs" data-reveal data-reveal-order="3">
                 {/* 1차 액션(제품 진입) = jippin filled. 이 화면의 코랄 1회는
@@ -196,17 +169,17 @@ export default function HomePage() {
               data-reveal-order="4"
               style={{ position: 'relative' }}
             >
-              <Card shadow="md" padding="xl" withBorder radius="lg">
+              <Card padding="lg" withBorder radius="lg">
                 <Stack gap="md">
                   <Group justify="space-between" align="flex-start">
                     <Stack gap={2}>
                       <Text size="xs" c="dimmed" fw={600} tt="uppercase">
-                        사전검토 리포트
+                        사전검토 리포트 예시
                       </Text>
                       <Text fw={700}>서울 강남구 ○○로 12</Text>
                     </Stack>
-                    <Badge color="success" variant="light" radius="sm" size="lg">
-                      철거 가능성 높음
+                    <Badge color="warning" variant="light" radius="sm" size="lg">
+                      조건부 가능
                     </Badge>
                   </Group>
                   {/* 미니 도면 — '도면을 읽는 AI' 시각 신호. 내력벽=danger 실선,
@@ -336,7 +309,7 @@ export default function HomePage() {
               wordBreak: 'keep-all'
             }}
           >
-            도면 한 장으로, 1분 사전검토
+            평면도 찾기부터 검토 결과까지
           </Title>
         </Stack>
         <Reveal>
@@ -360,17 +333,17 @@ export default function HomePage() {
             }}
           />
           <ol className="landing-steps" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
-            {STEPS.map((step, i) => (
-              <li key={step.title} data-reveal className="landing-step">
+            {PRECHECK_STEPS.map((step, i) => (
+              <li key={step.name} data-reveal className="landing-step">
                 <span className="landing-step__num" aria-hidden>
                   {i + 1}
                 </span>
                 <Stack gap={4}>
                   <Text fw={600} size="lg" style={{ wordBreak: 'keep-all' }}>
-                    {step.title}
+                    {step.name}
                   </Text>
                   <Text size="sm" c="dimmed" style={{ wordBreak: 'keep-all' }}>
-                    {step.body}
+                    {step.text}
                   </Text>
                 </Stack>
               </li>
@@ -410,35 +383,30 @@ export default function HomePage() {
             >
               AI 사전검토부터 행위허가·시공까지
             </Title>
-            <Text c="dimmed" style={{ wordBreak: 'keep-all', lineHeight: 1.6 }}>
-              2007년부터 행위허가만 누적 2만5천여 건. 베테랑 전문가가 건축법 기준을 지켜
-              사전검토부터 허가·시공까지 끝까지 책임집니다.
-            </Text>
           </Stack>
-          {/* 큰 숫자 스탯 밴드 — 한눈에 들어오는 신뢰 앵커 (뷰포트 진입 시 카운트업) */}
           <StatBand />
 
           <Reveal stagger={0.08}>
-          {/* 6개 서비스 — 모바일은 아이콘 왼쪽 컴팩트 행(전부 노출), sm 2열, md 3열.
-              레이아웃은 globals.css .landing-features / .landing-feature. */}
-          <div className="landing-features">
-            {FEATURES.map((f) => (
-              <div key={f.title} data-reveal className="landing-feature">
-                <span className="landing-feature__icon" aria-hidden>
-                  <f.icon size={24} />
-                </span>
-                <Stack gap={4}>
-                  <Text fw={600} size="lg" style={{ wordBreak: 'keep-all' }}>
-                    {f.title}
-                  </Text>
-                  <Text size="sm" c="dimmed" style={{ wordBreak: 'keep-all' }}>
-                    {f.body}
-                  </Text>
-                </Stack>
-              </div>
-            ))}
-          </div>
-          </Reveal>
+            {/* 6개 서비스 — 모바일은 아이콘 왼쪽 컴팩트 행(전부 노출), sm 2열, md 3열.
+                레이아웃은 globals.css .landing-features / .landing-feature. */}
+            <div className="landing-features">
+              {FEATURES.map((f) => (
+                <div key={f.title} data-reveal className="landing-feature">
+                  <span className="landing-feature__icon" aria-hidden>
+                    <f.icon size={24} />
+                  </span>
+                  <Stack gap={4}>
+                    <Text fw={600} size="lg" style={{ wordBreak: 'keep-all' }}>
+                      {f.title}
+                    </Text>
+                    <Text size="sm" c="dimmed" style={{ wordBreak: 'keep-all' }}>
+                      {f.body}
+                    </Text>
+                  </Stack>
+                </div>
+              ))}
+            </div>
+            </Reveal>
         </Container>
       </Box>
 

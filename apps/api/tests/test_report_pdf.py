@@ -48,6 +48,18 @@ def test_verdict_view_hold_is_permit_undecided() -> None:
     assert "미정" in v["permit_text"]
 
 
+@pytest.mark.parametrize("raw", [None, "false", 0, 1])
+def test_non_boolean_permit_is_not_a_decision(raw: object) -> None:
+    assert (
+        "미정" in report_content.verdict_view(_rule(permit_required=raw))["permit_text"]
+    )
+    assert "미정" in report_content.verdict_view({"verdict": "WARN"})["permit_text"]
+    assert (
+        "불요"
+        in report_content.verdict_view(_rule(permit_required=False))["permit_text"]
+    )
+
+
 def test_verdict_view_unknown_verdict_is_neutral() -> None:
     v = report_content.verdict_view(_rule(verdict="???", user_message=None))
     assert v["tone"] == "neutral"
@@ -223,6 +235,10 @@ def test_build_overlay_draws_selected_windows() -> None:
     assert "#3C8896" in svg  # 창호 톤(웹 --floorplan-window 와 동일)
     assert ">1</text>" in svg  # 선택 창호 번호 배지
     assert "파랑 = 창호" in ov["caption"]
+    assert ov["numbered"] is True
+    # 다른 창호(win2)는 선택하지 않았으므로 점선도 설명해야 한다.
+    assert ov["legend"] == [{"label": "창호", "color": "#3C8896", "dashed": True}]
+    assert "stroke-dasharray" in svg
 
 
 def test_build_overlay_downsamples_large_image() -> None:
@@ -489,6 +505,30 @@ def test_build_context_appends_register_notes() -> None:
     assert any("행위허가" in c for c in ctx["additional_checks"])
 
 
+def test_pdf_checks_trim_and_deduplicate_without_mutating_input() -> None:
+    checks = ["  배관 확인", "", " ", "배관 확인 ", "도면 대조"]
+    ctx = report_pdf._build_context(
+        session_id=uuid.uuid4(),
+        rule_eval_result=_rule(additional_checks=checks),
+        estimate_dict=None,
+        address=None,
+        judgment_schema={},
+        overlay={"available": False},
+        origin="https://jippin.ai",
+        now=datetime(2026, 6, 29, tzinfo=timezone.utc),
+    )
+    assert ctx["report"]["additional_checks"] == ["배관 확인", "도면 대조"]
+    assert len(checks) == 5
+
+
+def test_pdf_legend_only_includes_drawn_objects_and_keeps_selected_type() -> None:
+    html = report_pdf.render_html(_sample_context())
+    legend = html.split('class="legend">', 1)[1].split("</div>", 1)[0]
+    assert "번호" in legend and "비내력벽 후보" in legend
+    assert "창호" not in legend and "미확정 벽" not in legend
+    assert report_content.LEGAL_NOTICE in html
+
+
 def test_render_html_contains_all_sections() -> None:
     html = report_pdf.render_html(_sample_context())
     assert len(html) > 3000
@@ -497,7 +537,7 @@ def test_render_html_contains_all_sections() -> None:
     assert "조건부 가능" in html  # 판정 배너
     assert "<svg" in html and "data:image/png;base64," in html  # 도면 오버레이
     assert "내력벽과 비내력벽" in html  # 벽체 교육 박스
-    assert "철거 시 챙겨야 할 요소" in html
+    assert "필요 안전시설" in html
     assert "방화판" in html  # 시설 고정 설명
     assert "예상 견적" in html  # 견적 섹션
     assert "진행 일정" in html  # 일정 섹션

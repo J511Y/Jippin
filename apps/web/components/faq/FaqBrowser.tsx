@@ -1,7 +1,6 @@
 'use client';
 
 import {
-  Badge,
   Box,
   Button,
   Group,
@@ -14,7 +13,7 @@ import {
 import { IconChevronRight } from '@tabler/icons-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   FAQ_CATEGORY_LABELS,
@@ -29,7 +28,7 @@ const PAGE_SIZE = 10;
 type CategoryFilter = FaqCategory | 'all';
 
 function isCategoryFilter(value: string | null): value is CategoryFilter {
-  return value === 'all' || (value !== null && value in FAQ_CATEGORY_LABELS);
+  return value === 'all' || (value !== null && Object.hasOwn(FAQ_CATEGORY_LABELS, value));
 }
 
 /**
@@ -49,6 +48,7 @@ export function FaqBrowser({ items }: { items: FaqItem[] }) {
   const [category, setCategory] = useState<CategoryFilter>('all');
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(1);
+  const results = useRef<HTMLDivElement>(null);
 
   // 공유된 URL(`/faq?category=&q=&page=`)의 상태는 마운트 후 한 번만 반영한다.
   // SSR 을 기본 상태로 렌더해 hydration 불일치 없이 질문 링크를 HTML 에 남기기
@@ -90,6 +90,8 @@ export function FaqBrowser({ items }: { items: FaqItem[] }) {
   const handlePage = (value: number) => {
     setPage(value);
     syncUrl({ category, q: query, page: value });
+    results.current?.focus({ preventScroll: true });
+    results.current?.scrollIntoView({ block: 'start' });
   };
 
   const keyword = query.trim();
@@ -114,9 +116,11 @@ export function FaqBrowser({ items }: { items: FaqItem[] }) {
       <TextInput
         value={query}
         onChange={(event) => handleQuery(event.currentTarget.value)}
-        placeholder="궁금한 내용을 검색해 보세요 (예: 비용, 방화)"
-        aria-label="자주묻는질문 검색"
+        placeholder="질문 검색"
+        aria-label="자주 묻는 질문 검색"
         size="md"
+        className="faq-search"
+        styles={{ input: { minHeight: 44 } }}
         radius="md"
       />
 
@@ -145,75 +149,46 @@ export function FaqBrowser({ items }: { items: FaqItem[] }) {
         })}
       </Group>
 
-      <Text size="sm" c="dimmed">
-        총 {filtered.length}개의 질문
-        {keyword ? ` — "${keyword}" 검색 결과` : ''}
-      </Text>
-
-      {/* 질문 목록 — 흰 표면 카드로 페이지 배경과 구분한다. 클릭 시 상세로 이동. */}
-      <Stack
-        gap={0}
-        style={{
-          background: 'var(--jippin-brand-surface-alt)',
-          border: '1px solid var(--jippin-brand-border)',
-          borderRadius: 'var(--mantine-radius-lg)',
-          overflow: 'hidden'
-        }}
+      <Box
+        ref={results}
+        tabIndex={-1}
+        style={{ scrollMarginTop: '6rem' }}
       >
+        <Text size="sm" c="var(--jippin-brand-copy)" role="status">
+          질문 {filtered.length}개
+          {totalPages > 1 && ` · ${currentPage} / ${totalPages}페이지`}
+        </Text>
+      </Box>
+
+      <Stack gap={0} className="faq-rows">
         {visible.length === 0 ? (
           <Text p="xl" c="dimmed" ta="center">
             검색 결과가 없습니다. 다른 검색어나 카테고리를 선택해 보세요.
           </Text>
         ) : (
-          visible.map((item, index) => (
+          visible.map((item) => (
             <Box
               key={item.id}
               component={Link}
               href={`/faq/${item.id}`}
               data-faq-row
-              px="lg"
+              px="sm"
               py="md"
-              style={{
-                display: 'block',
-                textDecoration: 'none',
-                color: 'inherit',
-                borderTop:
-                  index === 0
-                    ? undefined
-                    : '1px solid var(--jippin-brand-border)'
-              }}
             >
               {/* 우측 chevron — 행이 상세로 이어지는 링크임을 보여주는 affordance. */}
               <Group gap="sm" wrap="nowrap" justify="space-between" align="center">
-                <Stack gap={6}>
-                  {/* 카테고리는 보조 정보 — 중립 outline 뱃지로 둔다. */}
-                  <Group gap={6}>
-                    {item.categories.map((slug) => (
-                      <Badge
-                        key={slug}
-                        variant="outline"
-                        color="gray"
-                        size="md"
-                        radius="sm"
-                        fw={500}
-                      >
-                        {FAQ_CATEGORY_LABELS[slug]}
-                      </Badge>
-                    ))}
-                  </Group>
-                  <Group gap={8} wrap="nowrap" align="flex-start">
-                    <Text fw={700} c="var(--jippin-brand-ink)">
-                      Q.
-                    </Text>
-                    <Highlight
-                      highlight={keyword}
-                      fw={600}
-                      c="var(--jippin-brand-ink)"
-                      style={{ wordBreak: 'keep-all' }}
-                    >
-                      {item.question}
-                    </Highlight>
-                  </Group>
+                <Stack gap={4}>
+                  <Text size="sm" c="var(--jippin-brand-copy)">
+                    {item.categories.map((slug) => FAQ_CATEGORY_LABELS[slug]).join(' · ')}
+                  </Text>
+                  <Highlight
+                    highlight={keyword}
+                    fw={600}
+                    c="var(--jippin-brand-ink)"
+                    style={{ wordBreak: 'keep-all', overflowWrap: 'anywhere' }}
+                  >
+                    {item.question}
+                  </Highlight>
                 </Stack>
                 <IconChevronRight
                   size={18}
@@ -227,14 +202,20 @@ export function FaqBrowser({ items }: { items: FaqItem[] }) {
       </Stack>
 
       {filtered.length > PAGE_SIZE ? (
-        <Group justify="center">
-          <Pagination
-            total={totalPages}
-            value={currentPage}
-            onChange={handlePage}
-            radius="md"
-          />
-        </Group>
+        <Pagination
+          layout="responsive"
+          formatLabel={({ page, totalPages }) => `${page} / ${totalPages}페이지`}
+          total={totalPages}
+          value={currentPage}
+          onChange={handlePage}
+          radius="md"
+          style={{ display: 'flex', justifyContent: 'center' }}
+          styles={{ control: { minWidth: 44, height: 44 } }}
+          getItemProps={(n) => ({ 'aria-label': `${n}페이지` })}
+          getControlProps={(key) => ({
+            'aria-label': { first: '첫 페이지', last: '마지막 페이지', previous: '이전 페이지', next: '다음 페이지' }[key]
+          })}
+        />
       ) : null}
     </Stack>
   );

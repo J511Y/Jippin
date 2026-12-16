@@ -88,16 +88,11 @@ export function AddressCandidatesCard({
     <CardShell accent="blueprint" labelledBy={titleId}>
       <CardHeader
         icon={<IconMapPin size={17} aria-hidden />}
-        eyebrow="주소 확인"
-        title="어느 주소인가요?"
+        title={`주소 후보 ${payload.candidates.length}곳`}
         titleId={titleId}
       />
 
-      <Text className="a2ui-meta" mt={6} mb="xs">
-        검색된 후보 {payload.candidates.length}곳 중 하나를 선택해 주세요.
-      </Text>
-
-      <Stack gap={8} role="group" aria-labelledby={titleId}>
+      <Stack gap={0} role="group" aria-labelledby={titleId}>
         {payload.candidates.map((candidate, index) => (
           <UnstyledButton
             key={candidate.id}
