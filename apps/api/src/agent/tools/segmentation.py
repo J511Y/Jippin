@@ -1292,7 +1292,11 @@ async def segment_session_floorplan(
     )
     if not result.get("ok"):
         return result
-    if not result.get("regions"):
+    work_plan = "/work/" in str(asset.get("object_key"))
+    no_targets = "준공도면에서 벽과 창호를 구분하기 어려워요. 전문가 확인이 필요해요."
+    asset_id = asset["id"]
+
+    async def store_empty(outcome: dict[str, Any]) -> dict[str, Any]:
         # 검출 0 인 **완료된** 분석도 빈 산출로 영속한다(#empty-analysis-persist) —
         # wall_objects 키가 없으면 다음 턴 세션 상태가 '분석 진행/대기(재요청 금지)'로
         # 오인해, 같은 턴 재요청이 유실됐을 때 사용자가 갇힌다. asset 지문으로 조건부
@@ -1311,7 +1315,7 @@ async def segment_session_floorplan(
                     # (#vlm-freshness).
                     "vlm_supplement": None,
                 },
-                expected_asset_id=asset["id"],
+                expected_asset_id=asset_id,
             )
         except ZippinException as exc:
             if exc.code == "ANALYSIS_INPUT_STALE":
@@ -1333,7 +1337,14 @@ async def segment_session_floorplan(
             log.warning(
                 "segmentation_judgment_persist_failed", session_id=str(session_id)
             )
-        return result
+        return outcome
+
+    if not result.get("regions"):
+        if work_plan:
+            return await store_empty(
+                {**result, "summary": no_targets, "overlay_emitted": False}
+            )
+        return await store_empty(result)
     # 분석 성공 — 오버레이 카드 방출 + 공통 판단 스키마(wall/space objects) 누적 + LLM
     # 반환분에서 좌표 제거(컨텍스트 leanness). 카드 방출/판단 누적 실패는 분석 자체를
     # 무르지 않는다(best-effort) — 좌표 없는 요약만 LLM 에 돌려도 흐름은 유지된다.
@@ -1369,16 +1380,19 @@ async def segment_session_floorplan(
     # 오탐 영역으로 오버레이/판정까지 흘러가지 않게 여기서 degrade 한다 — 다른(진짜) 도면을
     # 요청하도록 ok=false 로 돌린다(#not-floorplan).
     if supplement is not None and supplement.get("is_floorplan") is False:
-        return _result(
+        invalid = _result(
             False,
             error_code="SEGMENTATION_NOT_FLOORPLAN",
             summary="준공도면을 분석하기 어려워요. 전문가 확인이 필요해요."
-            if "/work/" in str(asset.get("object_key"))
+            if work_plan
             else (
                 "업로드하신 이미지가 평면도가 아닌 것 같아요. 우리 집 한 세대의 벽 두께가 "
                 "그려진 단위세대 평면도 이미지를 전체가 보이게 올려 주세요."
             ),
         )
+        # A failed recheck of an attached Work drawing must not leave an
+        # earlier selection available for a new report on that same drawing.
+        return await store_empty(invalid) if work_plan else invalid
 
     # 분석 성공(세그멘테이션 + VLM 평면도 검증 통과) 시에만 status 를 analyzing 으로 전진한다 —
     # 서명/엔드포인트/도면판정/not-floorplan 실패로 early-return 하는 경로에서 배지가 analyzing
@@ -1529,6 +1543,8 @@ async def segment_session_floorplan(
             summary += f" (벽 {len(vlm_ids)}곳은 이미지 기준으로 분류를 보정했어요.)"
         if low_conf:
             summary += " 다만 분석 신뢰도가 낮아 재확인이 필요할 수 있어요."
+    if work_plan and not selectable_found:
+        summary = no_targets
     # LLM 반환은 **최소·생활어 요약만** 싣는다. 좌표·instances·VLM notes/confidence/
     # reclassify 같은 원시 분석값은 절대 싣지 않는다 — 모델이 그 raw 데이터를 받으면 답변
     # 본문에 JSON/분석 덤프로 그대로 토해 내(스트리밍 중 raw JSON 이 보이고 끝나서야 카드가

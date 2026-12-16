@@ -69,6 +69,8 @@ class AgentMessageItem(BaseModel):
     content: str
     ui_components: list[Any] = Field(default_factory=list)
     created_at: datetime
+    # True only for a user turn whose following reply the server retired.
+    reply_retired: bool = False
 
 
 class AgentMessageHistoryResponse(BaseModel):

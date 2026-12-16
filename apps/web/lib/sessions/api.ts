@@ -97,6 +97,8 @@ export interface SessionResponse {
   floorplan_needs_refresh?: boolean;
   work_enabled?: boolean;
   work_attached?: boolean;
+  /** 선택한 준공도면의 실제 분석 좌표계 [너비, 높이]. */
+  work_plan_size?: [number, number] | null;
   work_detail_revision?: string | null;
   work_can_search?: boolean;
   register_state?: RegisterState | null;

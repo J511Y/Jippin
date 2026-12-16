@@ -21,6 +21,13 @@ export function isSessionSnapshot(row: SessionResponse, sessionId: string) {
   return typeof asset === 'string' && asset.trim().length > 0 && !row.floorplan_needs_refresh;
 }
 
+/** 응답에 두 목록이 모두 있어야 한다. 분석 전이거나 조회하지 못한 경우는 제외한다. */
+export function hasNoPlanTargets(session?: SessionResponse) {
+  const schema = session?.judgment_schema;
+  return Array.isArray(schema?.wall_objects) && schema.wall_objects.length === 0 &&
+    Array.isArray(schema?.window_objects) && schema.window_objects.length === 0;
+}
+
 export interface ChatActions {
   /** 현재 세션 ID. */
   sessionId: string;

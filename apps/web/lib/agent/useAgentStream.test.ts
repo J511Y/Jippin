@@ -88,6 +88,22 @@ afterEach(() => {
   window.sessionStorage.clear();
 });
 
+it('실제 답변이 제외된 기록만 이전 도면 입력으로 복원한다', async () => {
+  installFetch((method, url) => {
+    if (url === `${BASE}/runs/active`) return notActive();
+    if (url.startsWith(`${BASE}/messages`)) return json({ messages: [
+      { id: 'old', role: 'user', content: '이전 질문', reply_retired: true },
+      { id: 'other', role: 'user', content: '기존 질문', reply_retired: 'true' },
+      { id: 'reply', role: 'assistant', content: '새 안내', reply_retired: true },
+      { id: 'current', role: 'user', content: '최근 질문' }
+    ] });
+    return unexpected(method, url);
+  });
+  const { result } = renderHook(() => useAgentStream('s1'));
+  await waitFor(() => expect(result.current.historyState).toBe('ready'));
+  expect(result.current.messages.filter((m) => m.replyRetired).map((m) => m.id)).toEqual(['old']);
+});
+
 describe('대화 연결 실패', () => {
   it('인증 갱신에 실패하면 질문을 남기고 다음 전송을 허용한다', async () => {
     installFetch((method, url) => {
