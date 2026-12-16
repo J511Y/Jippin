@@ -3,23 +3,13 @@
 /**
  * 사전검토 리포트 화면.
  *
- * 구조 — TYPOGRAPHY.md §3 결과 카드 4구간을 화면 전체에 적용한다.
- *   1. 결론 한 장: 판정 카드(h2 + 한 줄 사유 + 3행 요약) → 선택 도면 오버레이.
- *      상태색은 판정 카드 한 곳에만(틴트 배경 + 아이콘 색).
- *   2. 다음 행동: PDF 로 받기(jippin filled) + 전문가 상담(코랄, 이 화면의 코랄 1회).
- *   3. 근거·상세: 법적 근거·추가 확인·안전시설·예상 견적을 접이식으로. 결론과 근거가 같은
- *      시야에 있도록 법적 근거와 추가 확인은 기본 펼침(DESIGN §2.1).
- *   4. 법적 고지(봉인 문구, AGENTS §4.6).
- *
- * 스타일은 Mantine 공통 컴포넌트(Card·Stack·Accordion)와 theme 기본값(Card radius lg ·
- * padding lg · 브랜드 보더)에 맡긴다. 페이지 전용 CSS 클래스는 두지 않는다 — 카드 패딩
- * 20px(lg), 카드 안 세로 리듬 12px(sm)/16px(md), 본문 md · 보조 sm dimmed · 각주 xs dimmed.
+ * 판정, 행위허가 여부, 확인할 조건을 한데 모은다. 큰 화면에서는 선택 도면과 나란히 본다.
+ * 법적 근거는 기본 펼침, 안전시설·견적은 필요할 때 펼친다. 법적 고지는 항상 노출한다.
  */
 
 import {
   Accordion,
   Alert,
-  Badge,
   Box,
   Button,
   Card,
@@ -288,9 +278,12 @@ export default function SessionReportPage() {
   const result = report?.rule_eval_result as RuleEval | undefined;
   const verdict = result?.verdict ? VERDICT[result.verdict] : undefined;
   const tone: Tone = verdict?.tone ?? 'info';
-  const additionalChecks = (result?.additional_checks ?? []).filter(
-    (c): c is string => typeof c === 'string' && c.length > 0
-  );
+  const additionalChecks = [...new Set(
+    (result?.additional_checks ?? [])
+      .filter((c): c is string => typeof c === 'string')
+      .map((c) => c.trim())
+      .filter(Boolean)
+  )];
   const facilities = result?.required_facilities ?? [];
   const legalBasis = result?.legal_basis ?? [];
   const evaluatedKr = formatDateTimeKr(report?.evaluated_at);
@@ -298,47 +291,20 @@ export default function SessionReportPage() {
   // HOLD(데이터 부족)면 엔진이 permit_required 를 보수적으로 true 로 직렬화하지만 실제
   // 행위허가 필요 여부는 미정이다. boolean 만 보고 '필요'로 단정하지 않는다.
   const permit =
-    result?.verdict === 'HOLD'
-      ? { text: '미정 · 추가 확인 필요', tone: 'info' as const }
-      : result?.permit_required
-        ? { text: '필요', tone: 'warning' as const }
-        : { text: '불요(또는 신고 대상)', tone: 'success' as const };
-
-  const detailsDefault = [
-    ...(legalBasis.length ? ['legal'] : []),
-    ...(additionalChecks.length ? ['checks'] : [])
-  ];
-  // PDF 안내 문구는 실제로 실리는 섹션만 말한다 — 견적·일정 모두 ALLOW·WARN 에서만
-  // (운영 estimate.compute_estimate 의 _ESTIMABLE_VERDICTS 와 report_pdf.py 게이팅 동일).
-  const estimable = result?.verdict === 'ALLOW' || result?.verdict === 'WARN';
-  const pdfSections = [
-    '도면 분석',
-    '챙겨야 할 요소',
-    ...(estimable ? ['예상 견적', '진행 일정'] : [])
-  ];
+    result?.verdict === 'HOLD' || typeof result?.permit_required !== 'boolean'
+      ? '미정 · 추가 확인 필요'
+      : result.permit_required
+        ? '필요'
+        : '불요(또는 신고 대상)';
+  const withPlan = sessionFailed || !!session?.selected_floorplan_asset_id;
 
   return (
-    // AGENTS §4.8.1 — 좁은 읽기 컬럼은 PageColumn(prose 720)으로.
-    <PageColumn width="prose">
+    <PageColumn width={withPlan ? 'full' : 'prose'} className="session-report">
+      <PageHeader
+        title="AI 사전검토 리포트"
+        subtitle={report !== null && evaluatedKr ? evaluatedKr : undefined}
+      />
       <Stack gap="lg">
-        {/* 헤더 — Blueprint Navy 전문 축(상단 보더 + 네이비 아이브로). 부제는 판정 일시만. */}
-        <div
-          style={{
-            borderTop: '3px solid var(--jippin-brand-professional)',
-            paddingTop: 'var(--mantine-spacing-md)'
-          }}
-        >
-          {/* 페이지 h1 은 공용 PageHeader(theme h1 크기) — 로딩·미준비·오류·판정 갱신 상태에서도
-              항상 렌더해 헤딩 내비게이션으로 이 화면을 식별한다. 판정 한 줄은 아래 카드의 h2. */}
-          <PageHeader
-            title={
-              <Text component="span" inherit c="var(--jippin-brand-professional)">
-                AI 사전검토 리포트
-              </Text>
-            }
-            subtitle={report !== null && evaluatedKr ? evaluatedKr : undefined}
-          />
-        </div>
 
         {error && (
           // 일시 오류(네트워크·5xx)에도 복구 경로를 준다 — 다시 시도(전체 재조회) + 대화 복귀.
@@ -377,7 +343,7 @@ export default function SessionReportPage() {
           <StatusCard
             role="status"
             title="판정이 방금 갱신됐어요"
-            description="다른 탭에서 벽·창호 선택이나 도면이 바뀌어 결과가 새로 계산됐어요. 최신 리포트를 다시 불러와 주세요."
+            description="도면이나 선택이 바뀌었어요. 최신 결과를 확인해 주세요."
             action={
               <Button
                 color="jippin"
@@ -396,7 +362,7 @@ export default function SessionReportPage() {
         {notReady && (
           <StatusCard
             title="리포트가 아직 준비되지 않았어요"
-            description="AI 도우미와의 대화를 마치면 판정 결과가 여기에 표시됩니다."
+            description="대화에서 검토를 마치면 결과가 표시돼요."
             action={
               <Button
                 component={Link}
@@ -426,125 +392,107 @@ export default function SessionReportPage() {
 
         {report !== null && result && (
           <>
-            {/* ── 1. 결론 한 장 — 상태색은 이 카드에만(틴트 배경 + 아이콘 색). ── */}
-            <Card withBorder component="section" aria-labelledby="report-verdict" bg={`${tone}.0`}>
-              <Stack gap="md">
-                <Group gap="sm" align="center" wrap="nowrap">
-                  {/* 아이콘은 배경 없이 상태색(토큰 shade 6)만 — ThemeIcon transparent 는 shade 9 로
-                      잡혀 검게 보이므로 Box c 로 명시. */}
-                  <Box component="span" display="inline-flex" c={`${tone}.6`} aria-hidden>
-                    {verdict?.icon ?? <IconHelpCircle size={24} />}
-                  </Box>
-                  <Title order={2} id="report-verdict" style={{ wordBreak: 'keep-all' }}>
-                    <VisuallyHidden>사전검토 결과: </VisuallyHidden>
-                    {verdict?.label ?? result.verdict ?? '판정'}
-                  </Title>
-                </Group>
-
-                {result.user_message && (
-                  <Text style={{ wordBreak: 'keep-all' }}>{result.user_message}</Text>
-                )}
-
-                <Divider />
-
-                <Stack gap="sm">
-                  <FactRow label="대상 벽체·창호">
-                    <Text fw={600}>
-                      {/* 세션 메타를 못 읽었으면 0 을 사실처럼 말하지 않는다. */}
-                      {sessionFailed
-                        ? '불러올 수 없음'
-                        : selectedCount > 0
-                          ? `${selectedCount}곳 선택`
-                          : '선택 정보 없음'}
-                    </Text>
-                  </FactRow>
-                  <FactRow label="행위허가">
-                    <Badge color={permit.tone} variant="dot" radius="sm" size="lg" tt="none" fw={600}>
-                      {permit.text}
-                    </Badge>
-                  </FactRow>
-                  <FactRow label="추가 확인">
-                    <Badge
-                      color={additionalChecks.length ? 'warning' : 'success'}
-                      variant="dot"
-                      radius="sm"
-                      size="lg"
-                      tt="none"
-                      fw={600}
-                    >
-                      {additionalChecks.length ? `${additionalChecks.length}건` : '없음'}
-                    </Badge>
-                  </FactRow>
+            <div className={withPlan ? 'report-overview report-overview--plan' : 'report-overview'}>
+              <section aria-labelledby="report-verdict">
+                <Stack gap="md">
+                  <Group gap="xs" align="center" wrap="nowrap">
+                    <Box component="span" display="inline-flex" c={`${tone}.7`} aria-hidden>
+                      {verdict?.icon ?? <IconHelpCircle size={24} />}
+                    </Box>
+                    <Title order={2} id="report-verdict">
+                      <VisuallyHidden>사전검토 결과: </VisuallyHidden>
+                      {verdict?.label ?? result.verdict ?? '판정'}
+                    </Title>
+                  </Group>
+                  {result.user_message && <Text>{result.user_message}</Text>}
+                  <Stack gap="xs" className="report-facts">
+                    <FactRow label="대상 벽체·창호">
+                      <Text fw={600}>
+                        {sessionFailed
+                          ? '불러올 수 없음'
+                          : selectedCount > 0
+                            ? `${selectedCount}곳 선택`
+                            : '선택 정보 없음'}
+                      </Text>
+                    </FactRow>
+                    <FactRow label="행위허가">
+                      <Text fw={600} ta="right">{permit}</Text>
+                    </FactRow>
+                    <FactRow label="추가 확인">
+                      <Text fw={600}>{additionalChecks.length ? `${additionalChecks.length}건` : '없음'}</Text>
+                    </FactRow>
+                    {additionalChecks.length > 0 && (
+                      <ul className="a2ui-risks">
+                        {additionalChecks.map((check) => (
+                          <li key={check} className="a2ui-risks__item">{check}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </Stack>
                 </Stack>
-              </Stack>
-            </Card>
+              </section>
 
-            {/* 도면: 세션 메타를 못 읽었으면(네트워크) 조용히 빼지 않고 '불러올 수 없음'을 보여준다.
-                세션은 읽었지만 선택 도면이 없는 리포트(도면 없이 진행)만 구역 자체를 생략. */}
-            {sessionFailed ? (
-              <FloorplanUnavailable onRetry={reload} />
-            ) : session?.selected_floorplan_asset_id ? (
-              <ReportFloorplan
-                sessionId={sessionId}
-                assetId={session.selected_floorplan_asset_id}
-                judgment={session.judgment_schema}
-              />
-            ) : null}
-
-            {/* ── 2. 다음 행동 — PDF(제품 기능) + 상담(전환, 코랄 1회) ── */}
-            <Stack gap="xs">
-              {/* 공용 브레이크포인트(DESIGN §4.8)만 — base 1열, sm(48em)부터 2열. */}
-              <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
-                {/* 모바일 터치 타깃 ≥44px(AGENTS §4.8.1) — md 버튼은 42px 이라 mih 로 보강. */}
-                <Button
-                  color="jippin"
-                  radius="md"
-                  size="md"
-                  mih={44}
-                  onClick={handleIssuePdf}
-                  loading={pdfLoading}
-                  leftSection={<IconFileDownload size={18} aria-hidden />}
-                >
-                  PDF 리포트 받기
-                </Button>
-                <LeadCtaButton
-                  cta="report_bottom"
-                  fromSession={sessionId}
-                  size="md"
-                  mih={44}
-                  color="coral"
-                  radius="md"
-                >
-                  전문가 상담 신청하기
-                </LeadCtaButton>
-              </SimpleGrid>
-              <Text size="xs" c="dimmed" ta="center" style={{ wordBreak: 'keep-all' }}>
-                PDF 에는 {pdfSections.join('·')}이 함께 담겨요.
-              </Text>
-              {pdfError && (
-                <Alert color="danger" variant="light" radius="md" py="xs">
-                  {pdfError}
-                </Alert>
+              {/* 세션 조회 실패와 실제로 도면이 없는 검토는 구분한다. */}
+              {withPlan && (
+                <div className="report-drawing">
+                  {sessionFailed ? (
+                    <FloorplanUnavailable onRetry={reload} />
+                  ) : session?.selected_floorplan_asset_id ? (
+                    <ReportFloorplan
+                      sessionId={sessionId}
+                      assetId={session.selected_floorplan_asset_id}
+                      judgment={session.judgment_schema}
+                    />
+                  ) : null}
+                </div>
               )}
-            </Stack>
 
-            {/* ── 3. 근거·상세(접이식) — 트리거·본문 좌우 패딩은 카드와 같은 lg(20px),
-                섹션 제목은 h3 토큰, 본문은 md · 보조 sm dimmed · 각주 xs dimmed. ── */}
+              <Stack gap="xs">
+                <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
+                  <Button
+                    color="jippin"
+                    radius="md"
+                    size="md"
+                    mih={44}
+                    onClick={handleIssuePdf}
+                    loading={pdfLoading}
+                    leftSection={<IconFileDownload size={18} aria-hidden />}
+                  >
+                    PDF 리포트 받기
+                  </Button>
+                  <LeadCtaButton
+                    cta="report_bottom"
+                    fromSession={sessionId}
+                    size="md"
+                    mih={44}
+                    color="coral"
+                    radius="md"
+                  >
+                    전문가 상담 신청하기
+                  </LeadCtaButton>
+                </SimpleGrid>
+                {pdfError && (
+                  <Alert color="danger" variant="light" radius="md" py="xs">
+                    {pdfError}
+                  </Alert>
+                )}
+              </Stack>
+            </div>
+
             <Accordion
               multiple
-              defaultValue={detailsDefault}
-              variant="separated"
-              radius="lg"
+              defaultValue={legalBasis.length ? ['legal'] : []}
+              variant="default"
               order={3}
               styles={{
                 item: { borderColor: 'var(--jippin-brand-border)' },
-                control: { paddingInline: 'var(--mantine-spacing-lg)' },
+                control: { paddingInline: 0, minHeight: 48 },
                 label: {
                   fontSize: 'var(--mantine-h3-font-size)',
                   fontWeight: 600,
                   color: 'var(--jippin-brand-ink)'
                 },
-                content: { padding: 'var(--mantine-spacing-lg)', paddingTop: 0 }
+                content: { paddingInline: 0 }
               }}
             >
               {legalBasis.length > 0 && (
@@ -585,26 +533,10 @@ export default function SessionReportPage() {
                       {result.ruleset_version && (
                         // RULE-003 — 판정 결정성 추적 키(적용 룰셋 버전) 노출.
                         <Text size="xs" c="dimmed">
-                          적용 룰셋 버전 {result.ruleset_version}
+                          검토 기준 {result.ruleset_version}
                         </Text>
                       )}
                     </Stack>
-                  </Accordion.Panel>
-                </Accordion.Item>
-              )}
-
-              {additionalChecks.length > 0 && (
-                // REPORT-001 '판단 상태' — 보류/보수 가정 시 현장에서 확인할 체크리스트.
-                <Accordion.Item value="checks">
-                  <Accordion.Control>추가로 확인하면 좋아요</Accordion.Control>
-                  <Accordion.Panel>
-                    <List listStyleType="none" spacing="sm">
-                      {additionalChecks.map((check, i) => (
-                        <List.Item key={i} style={{ wordBreak: 'keep-all' }}>
-                          {check}
-                        </List.Item>
-                      ))}
-                    </List>
                   </Accordion.Panel>
                 </Accordion.Item>
               )}
@@ -665,11 +597,11 @@ export default function SessionReportPage() {
               component={Link}
               href="/sessions"
               variant="subtle"
-              color="gray"
+              color="jippin"
               radius="md"
               mih={44}
             >
-              세션 목록
+              새 검토 시작
             </Button>
           </Group>
         ) : null}
@@ -716,8 +648,8 @@ function EstimateBody({ estimate }: { estimate: EstimateResult }) {
 
       <Stack gap="sm">
         {items.map((item) => (
-          <Group key={item.code} justify="space-between" align="flex-start" wrap="nowrap" gap="md">
-            <Stack gap={2} style={{ flex: 1, minWidth: 0 }}>
+          <Group key={item.code} justify="space-between" align="flex-start" gap="xs">
+            <Stack gap={2} style={{ flex: '1 1 16rem', minWidth: 0 }}>
               <Text fw={500}>{item.label}</Text>
               {item.note && (
                 <Text size="sm" c="dimmed" style={{ wordBreak: 'keep-all' }}>
@@ -725,7 +657,7 @@ function EstimateBody({ estimate }: { estimate: EstimateResult }) {
                 </Text>
               )}
             </Stack>
-            <Text fw={600} style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+            <Text fw={600} style={{ fontVariantNumeric: 'tabular-nums' }}>
               {amountText(item)}
             </Text>
           </Group>
@@ -735,7 +667,7 @@ function EstimateBody({ estimate }: { estimate: EstimateResult }) {
       {hasTotal && (
         <>
           <Divider />
-          <Group justify="space-between" align="center" wrap="nowrap" gap="md">
+          <Group justify="space-between" align="center" gap="sm">
             <Text fw={600}>합계 (예상 범위)</Text>
             {/* 금액 강조는 굵기만 — coral 은 전환 CTA 전용이라 금액에 쓰지 않는다. */}
             <Text fw={700} ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
@@ -772,7 +704,8 @@ function EstimateBody({ estimate }: { estimate: EstimateResult }) {
           href={estimate.source_url}
           variant="subtle"
           color="jippin"
-          size="compact-sm"
+          size="sm"
+          mih={44}
           w="fit-content"
         >
           비용 안내 자세히 보기 →

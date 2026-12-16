@@ -46,6 +46,19 @@ const input = () => screen.getByRole('textbox', { name: '메시지 입력' }) as
 const submit = () => fireEvent.click(screen.getByRole('button', { name: '메시지 보내기' }));
 
 describe('사전검토 대화', () => {
+  it('소개 화면에서 고른 질문은 직접 편집해 보낼 때까지 초안으로 남는다', async () => {
+    mocks.createSession.mockResolvedValue({ id: 's' });
+    mocks.getSession.mockResolvedValue({ address_id: null, has_report: false });
+    render(<SessionChat initialQuestion="베란다를 확장할 수 있나요?" />);
+    expect(input().value).toBe('베란다를 확장할 수 있나요?');
+    expect(mocks.createSession).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+    fireEvent.change(input(), { target: { value: '주방 베란다를 확장하고 싶어요' } });
+    submit();
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+    expect(mocks.send).toHaveBeenCalledWith('주방 베란다를 확장하고 싶어요');
+  });
+
   it('첫 화면 검색은 주소를 고른 뒤에만 대화를 한 번 만들고 선택한 도로명만 보낸다', async () => {
     mocks.searchAddress.mockResolvedValue({
       total_count: 2,
@@ -79,7 +92,7 @@ describe('사전검토 대화', () => {
     expect(window.location.pathname).toBe('/sessions/s1');
   });
 
-  it('검색 실패 시 돌아갈 수 있고 초안을 작성하면 주소 선택으로 가려지지 않는다', async () => {
+  it('입력 중 주소 검색에 실패해도 돌아오면 초안이 그대로 남는다', async () => {
     mocks.searchAddress.mockRejectedValue(new Error('내부 오류'));
     render(<SessionChat />);
     const entry = () => screen.queryByRole('button', { name: '주소로 평면도 찾기' });
@@ -90,10 +103,28 @@ describe('사전검토 대화', () => {
     fireEvent.click(screen.getByRole('button', { name: '질문으로 돌아가기' }));
     await waitFor(() => expect(document.activeElement).toBe(input()));
     fireEvent.change(input(), { target: { value: '제가 쓴 질문' } });
-    expect(entry()).toBeNull();
+    fireEvent.click(entry()!);
+    fireEvent.click(screen.getByRole('button', { name: '질문으로 돌아가기' }));
     expect(input().value).toBe('제가 쓴 질문');
     expect(mocks.createSession).not.toHaveBeenCalled();
     expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it('주소를 골라도 미전송 질문은 대화 입력창에만 남고 요청에 섞이지 않는다', async () => {
+    mocks.searchAddress.mockResolvedValue({
+      total_count: 1, items: [{ road_addr_part1: '가상로 12', bd_nm: '가상아파트' }]
+    });
+    mocks.createSession.mockResolvedValue({ id: 's1' });
+    mocks.getSession.mockResolvedValue({ address_id: 'a1', has_report: false });
+    render(<SessionChat />);
+    fireEvent.change(input(), { target: { value: '아직 보내지 않은 질문' } });
+    fireEvent.click(screen.getByRole('button', { name: '주소로 평면도 찾기' }));
+    fireEvent.change(screen.getByLabelText('지역과 아파트 이름'), { target: { value: '가상아파트' } });
+    fireEvent.click(screen.getByRole('button', { name: '주소 찾기' }));
+    fireEvent.click(await screen.findByRole('button', { name: /가상로 12/ }));
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+    expect(JSON.stringify(mocks.send.mock.calls)).not.toContain('아직 보내지 않은 질문');
+    expect(input().value).toBe('아직 보내지 않은 질문');
   });
 
   it('주소 선택 후 세션 생성에 실패해도 같은 후보에서 다시 시작할 수 있다', async () => {

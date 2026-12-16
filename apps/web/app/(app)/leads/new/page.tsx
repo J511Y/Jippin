@@ -15,7 +15,7 @@ export default function NewLeadPage() {
     <PageColumn width="form">
       <PageHeader
         title="전문가 상담 신청"
-        subtitle="담당 전문가가 영업일 기준 1일 이내에 연락드려요. 로그인 없이도 신청할 수 있어요."
+          subtitle="로그인 없이 신청하세요. 영업일 기준 1일 안에 연락드려요."
       />
 
       <Stack gap="xl">

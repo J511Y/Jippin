@@ -116,7 +116,7 @@ describe('JudgmentSummaryCard 도면 교체 감지 (#judgment-asset-stamp)', () 
       screen.queryByRole('button', { name: '전문가 상담 신청하기' })
     ).toBeNull();
     expect(
-      screen.getByText('새 도면 기준 검토를 마치면, 새 결과 카드에서 상담을 신청할 수 있어요.')
+      screen.getByText('새 도면 검토 후 상담을 신청해 주세요.')
     ).toBeTruthy();
   });
 
@@ -272,7 +272,7 @@ describe('JudgmentSummaryCard 재선택 감지 (#judgment-selection-stamp)', () 
     );
     expect(await screen.findByText(/이전에 고른 벽·창호 기준/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: '전문가 상담 신청하기' })).toBeNull();
-    expect(screen.getByText(/바뀐 선택 기준 검토를 마치면/)).toBeTruthy();
+    expect(screen.getByText(/바뀐 선택으로 다시 검토한 뒤 상담/)).toBeTruthy();
   });
 
   it('현재 선택이 스탬프와 같으면 종전대로 CTA 를 열고 폼을 띄운다', async () => {

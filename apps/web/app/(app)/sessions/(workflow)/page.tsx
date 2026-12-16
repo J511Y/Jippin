@@ -10,7 +10,14 @@
  */
 
 import { SessionChat } from '@/components/agent/SessionChat';
+import { START_QUESTIONS } from '@/lib/agent/start-questions';
 
-export default function NewSessionPage() {
-  return <SessionChat />;
+export default async function NewSessionPage({
+  searchParams
+}: {
+  searchParams: Promise<{ topic?: string | string[] }>;
+}) {
+  const { topic } = await searchParams;
+  const initialQuestion = START_QUESTIONS.find((item) => item.id === topic)?.question;
+  return <SessionChat initialQuestion={initialQuestion} />;
 }

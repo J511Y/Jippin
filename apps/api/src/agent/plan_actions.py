@@ -82,16 +82,13 @@ async def handle_plan_action(
             run_id=run_id,
             run_context=run_context,
             completion_decision="HOLD_OR_HANDOFF",
-            reason="도면을 준비하기 전에 상담할 수 있어요.",
+            reason="도면은 나중에 준비해도 돼요.",
         )
         if not result.get("handoff_emitted"):
             raise RuntimeError("handoff unavailable")
         if session.get("status") == "handoff":
-            return (
-                "이 대화에서 상담을 신청한 기록이 있어요. 같은 내용은 다시 신청하지 "
-                "않으셔도 돼요. 다른 내용이라면 상담 신청서에서 새로 신청할 수 있어요."
-            )
-        return "도면 없이도 상담할 수 있어요. 상담 신청서에서 직접 신청하시면 접수돼요."
+            return "이 대화에서 상담을 신청한 기록이 있어요. 다른 내용일 때만 새로 신청해 주세요."
+        return "아래에서 직접 신청해야 상담이 접수돼요."
 
     if action.kind == "address":
         previous = await main_flow.get_session_address(session_id) or {}
@@ -133,7 +130,7 @@ async def handle_plan_action(
         only_if_unattached=True,
     )
     if not result.get("floorplan_card"):
-        return "도면 상태가 바뀌었어요. 대화를 다시 열어 첨부한 도면을 확인해 주세요."
+        return "도면이 바뀌었어요. 대화를 다시 열어 확인해 주세요."
     if action.kind == "start":
-        return "도면이 없어도 시작할 수 있어요. 지역과 아파트 이름으로 주소를 찾아보세요. 도면 없이 상담하는 방법도 안내해 드릴게요."
-    return "선택한 주소로 평면도를 찾아볼게요. 후보가 보이면 방 배치와 좌우 방향, 발코니 모양이 우리 집과 같은지 확인해 주세요."
+        return "도면이 없어도 지역과 아파트 이름으로 평면도를 찾아볼 수 있어요."
+    return "평면도가 나오면 방 배치와 좌우 방향, 발코니 모양을 비교해 주세요."

@@ -111,7 +111,7 @@ def build_overlay(
 ) -> dict[str, Any]:
     """도면 이미지 + 벽체 오버레이 SVG 를 만든다.
 
-    반환: ``{available, svg, caption, unavailable_reason}``. 이미지나 좌표가 없으면
+    반환: 도면 SVG, 실제 표시된 대상의 범례, 번호 유무, 캡션. 이미지가 없으면
     ``available=False`` + 사유. ``entries`` 는 ``selected_wall_entries`` 결과(번호 정합).
     """
 
@@ -202,6 +202,16 @@ def build_overlay(
         # 비선택 벽은 옅게 깔아 맥락만 보여준다.
     ]
     line_w = max(width, height) / 220.0  # 이미지 크기에 비례한 선 두께.
+    # 번호가 있는 대상은 실선, 선택하지 않은 후보는 점선이다. 표시된 종류만 모은다.
+    labels = {
+        "NON_LOAD_BEARING": "비내력벽 후보",
+        "LOAD_BEARING": "내력벽 후보",
+        "WINDOW": "창호",
+        "UNKNOWN": "미확정 벽",
+    }
+    shown: set[str] = set()
+    dashed: set[str] = set()
+    numbered = False
 
     for w in drawables:
         pts = [(x * scale_x, y * scale_y) for x, y in _coords_of(w)]
@@ -210,6 +220,11 @@ def build_overlay(
         wid = w.get("id")
         wt = w.get("wall_type") if isinstance(w.get("wall_type"), str) else "UNKNOWN"
         is_selected = isinstance(wid, str) and wid in selected_ids
+        if wt not in labels:
+            wt = "UNKNOWN"
+        shown.add(wt)
+        if not is_selected and wt != "LOAD_BEARING":
+            dashed.add(wt)
         attr = _points_attr(pts)
         if is_selected:
             # 강조: 굵은 네이비(brand.professional) 헤일로 + 종류 톤 실선 — coral 은 전환 CTA 전용(AGENTS §4.8.1).
@@ -245,8 +260,9 @@ def build_overlay(
         if not (isinstance(wid, str) and wid in index_by_id):
             continue
         pts = [(x * scale_x, y * scale_y) for x, y in _coords_of(w)]
-        if not pts:
+        if len(pts) < 2:
             continue
+        numbered = True
         cx, cy = _centroid(pts)
         num = index_by_id[wid]
         parts.append(
@@ -265,5 +281,11 @@ def build_overlay(
         "available": True,
         "svg": "".join(parts),
         "caption": caption,
+        "numbered": numbered,
+        "legend": [
+            {"label": label, "color": _tone_stroke(wt), "dashed": wt in dashed}
+            for wt, label in labels.items()
+            if wt in shown
+        ],
         "unavailable_reason": None,
     }

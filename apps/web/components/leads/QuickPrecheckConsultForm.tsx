@@ -12,7 +12,7 @@
  * (ConsultationHandoff)에서 인라인으로 재사용한다.
  */
 
-import { Alert, Card, Stack, Text, TextInput, Textarea } from '@mantine/core';
+import { Group, SimpleGrid, Stack, Text, TextInput, Textarea } from '@mantine/core';
 import { useForm } from '@mantine/form';
 import { notifications } from '@mantine/notifications';
 import { IconMapPin } from '@tabler/icons-react';
@@ -128,9 +128,9 @@ export function QuickPrecheckConsultForm({
       const code = parseApiError(error).code;
       const message =
         code === 'LEAD_FLOORPLAN_STALE'
-          ? '도면이 새로 바뀌어 이 결과 기준으로는 신청할 수 없어요. 새 도면 검토를 마친 뒤 새 결과 카드에서 다시 신청해 주세요.'
+          ? '도면이 바뀌었어요. 새 도면의 검토 결과에서 신청해 주세요.'
           : code === 'LEAD_SELECTION_STALE'
-            ? '철거할 벽·창호 선택이 바뀌어 이 결과 기준으로는 신청할 수 없어요. 바뀐 선택으로 검토를 마친 뒤 새 결과 카드에서 다시 신청해 주세요.'
+            ? '선택한 벽·창호가 바뀌었어요. 새 검토 결과에서 신청해 주세요.'
             : parseApiError(error).message;
       notifications.show({
         color: 'danger',
@@ -143,47 +143,47 @@ export function QuickPrecheckConsultForm({
   });
 
   return (
-    <Card withBorder padding="md" radius="md" component="form" onSubmit={handleSubmit}>
+    <form className="chat-consult" onSubmit={handleSubmit}>
       <Stack gap="sm">
-        <TextInput
-          label="이름"
-          withAsterisk
-          placeholder="예: 홍길동"
-          disabled={nameLocked}
-          {...form.getInputProps('applicant_name')}
-        />
-        <PhoneInput
-          label="연락처"
-          withAsterisk
-          disabled={phoneLocked}
-          {...form.getInputProps('applicant_phone')}
-        />
-        {prefillAddress?.trim() ? (
-          <Stack gap={2}>
-            <Text size="xs" c="dimmed">
-              현장 주소
-            </Text>
-            <Text size="sm" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <IconMapPin size={14} aria-hidden />
-              {prefillAddress.trim()}
-            </Text>
-          </Stack>
-        ) : null}
+        {prefillAddress?.trim() && (
+          <Group gap="xs" wrap="nowrap">
+            <IconMapPin size={16} aria-hidden />
+            <Text size="sm" c="var(--jippin-brand-copy)">현장 주소</Text>
+            <Text size="sm" fw={600} style={{ flex: 1 }}>{prefillAddress.trim()}</Text>
+          </Group>
+        )}
+        <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md" verticalSpacing="sm">
+          <TextInput
+            label="이름"
+            size="md"
+            autoComplete="name"
+            withAsterisk
+            disabled={nameLocked}
+            {...form.getInputProps('applicant_name')}
+          />
+          <PhoneInput
+            label="연락처"
+            size="md"
+            withAsterisk
+            disabled={phoneLocked}
+            {...form.getInputProps('applicant_phone')}
+          />
+        </SimpleGrid>
         <Textarea
           label="상담 내용 (선택)"
-          placeholder="현장 상황이나 궁금한 점을 적어주세요."
+          size="md"
+          placeholder="궁금한 점을 적어 주세요"
           autosize
           minRows={2}
           {...form.getInputProps('message')}
         />
-        <Alert color="jippin" variant="light" radius="md" p="xs">
-          <Text size="xs">사전검토 내용과 함께 전달돼요. 정보는 상담 진행에만 사용돼요.</Text>
-        </Alert>
-        {/* 상담 신청 제출 = 전환 CTA — 공용 CtaButton(coral 정본)으로 통일한다. */}
-        <CtaButton type="submit" fullWidth loading={submitting}>
+        <Text size="sm" c="var(--jippin-brand-copy)">
+          사전검토 내용과 함께 전달되며 상담에만 쓰여요.
+        </Text>
+        <CtaButton type="submit" mih={44} loading={submitting}>
           상담 신청하기
         </CtaButton>
       </Stack>
-    </Card>
+    </form>
   );
 }

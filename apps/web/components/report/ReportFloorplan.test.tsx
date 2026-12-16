@@ -11,6 +11,7 @@ import { ReportFloorplan, scaleObjectsToImage, selectedIdsOf } from './ReportFlo
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('scaleObjectsToImage', () => {
@@ -36,6 +37,31 @@ describe('selectedIdsOf', () => {
     ]);
     expect(selectedIdsOf(null)).toEqual([]);
   });
+});
+
+it('번호를 붙인 벽의 종류도 범례에 남기고, 그리지 않은 종류는 빼 준다', async () => {
+  apiMocks.getFloorplanAssetSignedUrl.mockResolvedValueOnce('/test-floorplan.png');
+  vi.stubGlobal('Image', class {
+    naturalWidth = 400;
+    naturalHeight = 300;
+    onload?: () => void;
+    set src(_url: string) {
+      this.onload?.();
+    }
+  });
+  const judgment = {
+    selected_walls: ['w1', 'missing'],
+    wall_objects: [
+      { id: 'w1', wall_type: 'NON_LOAD_BEARING', coords: [{ x: 10, y: 10 }, { x: 200, y: 10 }] }
+    ]
+  };
+  render(<ReportFloorplan sessionId="s" assetId="a" judgment={judgment} />);
+  const legend = await screen.findByRole('group', { name: '도면 범례' });
+  expect(legend.textContent).toContain('비내력벽 후보');
+  expect(legend.textContent).not.toContain('미확정 벽');
+  expect(legend.textContent).not.toContain('창호');
+  expect(legend.closest('figcaption')?.parentElement?.tagName).toBe('FIGURE');
+  expect(screen.getByRole('img', { name: /대상 1곳/ })).toBeTruthy();
 });
 
 describe('ReportFloorplan 실패 상태', () => {

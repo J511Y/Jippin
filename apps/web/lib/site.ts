@@ -80,7 +80,7 @@ export const SITE_KEYWORDS = [
 
 /** 홈/기본 메타 설명. 핵심 키워드를 자연스러운 문장에 녹였다. */
 export const SITE_DESCRIPTION =
-  '베란다(발코니) 확장·아파트 확장, 화단철거·가벽철거가 우리 집에서 가능한지 도면과 주소만으로 1분 만에 AI 사전검토. 내력벽·비내력벽을 판별하고 행위허가 필요 여부까지 진단하며, 입주민 동의서·행위허가 대행과 인테리어 시공까지 연결합니다.';
+  '베란다(발코니) 확장·벽 철거 전에 구조와 행위허가 필요 여부를 검토하세요. 주소로 평면도를 찾거나 직접 올릴 수 있습니다.';
 
 /** OG/트위터 카드 기본 이미지(루트 public). */
 export const SITE_OG_IMAGE = '/logo.png';
@@ -113,27 +113,27 @@ export const SITE_FAQ: { question: string; answer: string }[] = [
   {
     question: '베란다(발코니) 확장은 합법인가요? 행위허가가 필요한가요?',
     answer:
-      '발코니 확장 자체는 건축법상 허용되지만, 대부분 관할 지자체의 행위허가(또는 신고)와 입주민 동의가 필요합니다. 집핀은 도면과 주소만으로 행위허가 필요 여부를 1분 만에 사전검토하고, 동의서·허가 신청 대행까지 진행합니다.'
+      '집마다 허가·신고 요건이 달라요. 공사 전에 관리사무소와 관할 지자체에 필요한 절차를 확인하세요.'
   },
   {
     question: '어떤 벽을 철거할 수 있나요? 내력벽도 철거가 되나요?',
     answer:
-      '하중을 받지 않는 비내력벽(가벽)은 일반적으로 철거·이동이 가능하지만, 건물 하중을 지지하는 내력벽은 원칙적으로 철거할 수 없습니다. 집핀 AI 는 평면도에서 벽체·개구부·치수를 인식해 내력벽과 비내력벽을 판별하고 위험 구간을 진단합니다.'
+      '내력벽은 건물을 지탱하므로 철거하지 마세요. 도면에서 비내력벽 후보로 보여도 실제 구조는 전문가와 확인해야 해요.'
   },
   {
     question: '사전검토는 시간이 얼마나 걸리나요?',
     answer:
-      '평면도 한 장과 주소만 입력하면 로그인 없이 약 1분 만에 철거·확장 가능성, 주의 구간, 행위허가 필요 여부를 신호등 리포트로 확인할 수 있습니다.'
+      '도면 상태와 추가 확인 사항에 따라 달라져요. 평면도가 있다면 바로 올려 주세요.'
   },
   {
     question: '화단철거·가벽철거나 거실 확장 같은 인테리어 공사도 가능한가요?',
     answer:
-      '네. 발코니 화단철거, 가벽(비내력벽) 철거, 거실·방 확장 등 인테리어 공사를 사전검토 → 행위허가 대행 → 방화판·방화유리 시공 → 사용검사·건축물대장 등재까지 전 과정으로 진행합니다.'
+      '네. 공사 전 검토부터 행위허가 대행, 시공, 사용검사까지 필요한 단계만 의뢰할 수 있어요.'
   },
   {
     question: '발코니 확장 시 방화판·방화유리가 꼭 필요한가요?',
     answer:
-      '발코니를 확장하면 인접 세대로의 화재 확산을 막기 위해 90cm 이상의 방화판 또는 방화유리 설치가 의무입니다. 집핀은 건축법 및 KS F 2845 기준에 맞춰 시공합니다.'
+      '방화시설 요건은 현장 조건에 따라 달라요. 관할 지자체에 우리 집에 필요한 시설을 확인하세요.'
   }
 ];
 
@@ -171,12 +171,12 @@ export function buildHomeJsonLd() {
         provider: { '@id': orgId },
         areaServed: { '@type': 'Country', name: '대한민국' },
         description:
-          '도면과 주소만으로 베란다(발코니) 확장·아파트 확장, 화단철거·가벽철거 가능 여부를 AI 로 사전검토하고, 입주민 동의서·행위허가 신청과 방화판 시공·사용검사까지 대행합니다.',
+          '평면도로 벽 철거·발코니 확장 가능성을 검토하고, 입주민 동의서와 행위허가 신청을 대행합니다.',
         offers: {
           '@type': 'Offer',
           price: '0',
           priceCurrency: 'KRW',
-          description: 'AI 사전검토 무료 — 로그인 없이 1분'
+          description: '로그인 없이 무료 AI 사전검토'
         }
       },
       {
@@ -265,7 +265,7 @@ export function buildPricesJsonLd() {
           name: 'AI 사전검토',
           price: '0',
           priceCurrency: 'KRW',
-          description: '도면과 주소만으로 받는 무료 AI 행위허가 가능성 사전검토. 로그인 없이 즉시 시작.'
+          description: '평면도로 철거·확장 가능성을 검토해요.'
         },
         {
           '@type': 'Offer',
@@ -284,34 +284,19 @@ export function buildPricesJsonLd() {
   };
 }
 
-/**
- * 사전검토 4단계(도면 업로드 → 인식 → 판별 → 리포트). 랜딩의 HowTo JSON-LD 와 화면
- * 카피를 한 소스로 유지하기 위한 SSOT(홈 `STEPS` 와 문구 일치).
- */
-export const PRECHECK_STEPS: { name: string; text: string }[] = [
-  {
-    name: '도면·주소 업로드',
-    text: '평면도 한 장과 주소만 입력하면 끝. 로그인 없이 약 1분이면 됩니다.'
-  },
-  {
-    name: '도면 자동 인식',
-    text: 'AI 가 평면도에서 벽체·개구부·치수를 인식해 구조를 읽어냅니다.'
-  },
-  {
-    name: '구조 판별 · 위험 진단',
-    text: '내력벽·비내력벽을 판별하고, 행위허가 필요 여부와 주의 구간을 진단합니다.'
-  },
-  {
-    name: '사전검토 리포트',
-    text: '철거·확장 가능성을 신호등 리포트로 즉시 확인하고, 바로 상담으로 이어갈 수 있습니다.'
-  }
+/** 홈의 진행 순서와 사전검토 안내의 HowTo에 같은 문구를 쓴다. */
+export const PRECHECK_STEPS = [
+  { name: '평면도 찾기', text: '주소로 찾거나 직접 올려 주세요.' },
+  { name: '우리 집과 비교', text: '방과 발코니의 위치, 좌우 방향을 확인해요.' },
+  { name: '검토할 곳 선택', text: '도면에서 철거하려는 벽이나 창호를 골라요.' },
+  { name: '사전검토 리포트', text: '검토 결과와 공사 전 확인할 점을 살펴보세요.' }
 ];
 
 /**
  * `/sessions/landing`(사전검토 안내) JSON-LD.
  *
  * 인터랙티브 세션(`/sessions/*`)은 noindex 라 GEO 가치가 없으므로, 색인 가능한 서버렌더
- * 랜딩이 사전검토의 사실(무료·1분·로그인 불필요·내력/비내력 판별·행위허가)을 LLM·검색에
+ * 랜딩이 사전검토의 사실(무료·로그인 불필요·도면 분석·행위허가)을 LLM·검색에
  * 노출하는 단일 인입면이 된다. WebPage + Service + HowTo + FAQPage + BreadcrumbList.
  */
 export function buildSessionsLandingJsonLd() {
@@ -324,7 +309,7 @@ export function buildSessionsLandingJsonLd() {
         '@type': 'WebPage',
         '@id': `${pageUrl}#webpage`,
         url: pageUrl,
-        name: 'AI 사전검토 — 벽 철거·베란다 확장 가능 여부 1분 진단',
+        name: 'AI 사전검토 — 베란다 확장·벽 철거 가능성',
         inLanguage: 'ko-KR',
         isPartOf: { '@id': `${SITE_URL}/#website` },
         about: { '@id': `${SITE_URL}/#service` }
@@ -337,19 +322,18 @@ export function buildSessionsLandingJsonLd() {
         provider: { '@id': orgId },
         areaServed: { '@type': 'Country', name: '대한민국' },
         description:
-          '평면도 한 장과 주소만으로 벽 철거·베란다(발코니) 확장 가능 여부, 내력벽·비내력벽 판별, 행위허가 필요 여부, 주의 구간을 약 1분 만에 진단합니다. 로그인 불필요, 무료.',
+          SITE_DESCRIPTION,
         offers: {
           '@type': 'Offer',
           price: '0',
           priceCurrency: 'KRW',
-          description: 'AI 사전검토 무료 — 로그인 없이 약 1분'
+          description: '로그인 없이 무료 AI 사전검토'
         }
       },
       {
         '@type': 'HowTo',
         '@id': `${pageUrl}#howto`,
-        name: '도면 한 장으로 1분 AI 사전검토 받는 법',
-        totalTime: 'PT1M',
+        name: '평면도로 AI 사전검토 받는 법',
         step: PRECHECK_STEPS.map((s, i) => ({
           '@type': 'HowToStep',
           position: i + 1,

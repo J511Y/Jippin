@@ -74,7 +74,7 @@ describe('addressLineOf', () => {
 });
 
 describe('SessionReportPage (2026-09 재설계)', () => {
-  it('결론 한 장: 판정 h1 · 주소 · 3행 요약 · 액션 2개 · 법적 근거 기본 펼침', async () => {
+  it('결론과 확인할 항목을 한 번씩 표시하고 법적 근거는 기본으로 펼친다', async () => {
     apiMocks.getSessionReport.mockResolvedValueOnce(REPORT);
     apiMocks.getSession.mockResolvedValueOnce({
       selected_floorplan_asset_id: null,
@@ -97,9 +97,29 @@ describe('SessionReportPage (2026-09 재설계)', () => {
     expect(screen.getByRole('button', { name: '전문가 상담 신청하기' })).toBeTruthy();
     // 근거는 결론과 같은 시야(기본 펼침).
     expect(screen.getByText('공동주택관리법 제35조')).toBeTruthy();
-    expect(screen.getByText('관리규약 확인')).toBeTruthy();
+    expect(screen.getAllByText('관리규약 확인')).toHaveLength(1);
+    expect(screen.queryByText(/PDF 에는/)).toBeNull();
+    expect(screen.getByRole('link', { name: '새 검토 시작' }).getAttribute('href')).toBe('/sessions');
     // 봉인 법적 고지.
     expect(screen.getByText(/AI 기반 사전 검토 시스템/)).toBeTruthy();
+  });
+
+  it('누락된 허가 여부를 불필요로 단정하지 않고 같은 확인 사항은 한 번만 보여 준다', async () => {
+    apiMocks.getSessionReport.mockResolvedValueOnce({
+      ...REPORT,
+      rule_eval_result: {
+        ...REPORT.rule_eval_result,
+        permit_required: undefined,
+        additional_checks: [' 관리규약 확인', '', '관리규약 확인 ', '배관 위치 확인']
+      }
+    });
+    apiMocks.getSession.mockResolvedValueOnce({ selected_floorplan_asset_id: null, judgment_schema: {} });
+    render(<SessionReportPage />);
+    expect(await screen.findByText('미정 · 추가 확인 필요')).toBeTruthy();
+    expect(screen.getByText('2건')).toBeTruthy();
+    expect(screen.getAllByText('관리규약 확인')).toHaveLength(1);
+    expect(screen.getByText('배관 위치 확인')).toBeTruthy();
+    expect(screen.queryByText('불요(또는 신고 대상)')).toBeNull();
   });
 
   it('HOLD 판정은 행위허가를 미정으로 표기한다', async () => {

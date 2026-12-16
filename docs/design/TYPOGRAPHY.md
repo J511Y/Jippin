@@ -69,7 +69,7 @@ font-family: ui-monospace, SFMono-Regular, 'Cascadia Code',
 
 ### 2.2 임베디드 마크다운 (채팅·FAQ 답변)
 
-에이전트 응답·FAQ 답변처럼 콘텐츠가 마크다운으로 흘러드는 표면은 본문 크기가 한 단계 작으므로(채팅 14px) 헤딩도 em 기반 축소 스케일을 쓴다: h1=1.25em / h2=1.15em / h3·h4=1.05em + weight 600 (`globals.css .chat-markdown`). 이 축소 스케일 밖의 값을 추가하지 않는다.
+사전검토 대화의 질문·답변은 모바일 `md`(15px), sm 이상 `lg`(17px)로 맞추고 줄높이는 1.6 이상으로 둔다. 직접 입력란은 터치 환경의 확대와 가독성을 고려해 `lg`를 쓴다. 도움말은 `xs`(13px) 이상, 색은 `brand.copy` 이상 대비를 확보한다. FAQ 답변은 기존 크기를 유지한다. 마크다운 헤딩은 본문과 비례하는 다음 단계를 쓴다. h1=1.25em / h2=1.15em / h3·h4=1.05em + weight 600 (`globals.css .chat-markdown`). 이 축소 스케일 밖의 값을 추가하지 않는다.
 
 ### 2.3 프레임워크 밖 표면 (fallback)
 
