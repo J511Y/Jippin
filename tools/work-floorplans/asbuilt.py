@@ -19,6 +19,10 @@ from work import digest, image, jpeg, read_file, source_image
 
 VERSION = "as-built-3"
 LIMIT = 1_400_000
+PREVIEW_LIMIT = 160 * 1024
+_EDGES = (4096, 3072, 2560, 2048, 1792, 1536)
+_QUALITIES = (94, 92, 90, 88, 86, 84)
+_PREVIEWS = (1080, 960, 840, 720)
 # Only ordinary room labels are useful to the user. Source labels, contact
 # details, dimension strings, sheet numbers and stamps are never allowlisted.
 _ROOMS = frozenset(
@@ -310,7 +314,7 @@ def protected_masks(img, regions, *, attached=()):
     ]
 
 
-def encode(cropped, masks):
+def _redacted(cropped, masks):
     if min(cropped.size) < 480 or len(masks) > 300000:
         raise ValueError("unusual bounds")
     stencil = Image.new("1", cropped.size)
@@ -323,11 +327,45 @@ def encode(cropped, masks):
         raise ValueError("oversized mask")
     img = cropped.copy()
     img.paste("white", (0, 0, *img.size), stencil)
-    return jpeg(img, 4096, 94, LIMIT)
+    return img
 
 
-def preview_bytes(data):
-    return jpeg(image(data), 1080, 86, 160 * 1024)
+def _fit(img, edges, qualities, limit):
+    """Spend the JPEG budget on spatial detail before discarding pixels."""
+    previous = None
+    for edge in edges:
+        # Rebuild from the same protected pixels, never a lossy intermediate.
+        extent = min(max(img.size), edge)
+        if extent == previous:
+            continue
+        previous = extent
+        thumb = img.copy()
+        thumb.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+        for quality in qualities:
+            buf = io.BytesIO()
+            thumb.save(buf, "JPEG", quality=quality)
+            if buf.tell() <= limit:
+                return buf.getvalue(), edge, quality
+    # Pathological noise can exceed even the last target. Retain the old
+    # bounded encoder in that case. Replay always checks both byte hashes.
+    return jpeg(img, edges[0], qualities[0], limit), edges[0], qualities[0]
+
+
+def encode(cropped, masks, *, edge=4096, quality=94):
+    if (
+        type(edge) is not int
+        or edge not in _EDGES
+        or type(quality) is not int
+        or quality not in _QUALITIES
+    ):
+        raise ValueError("invalid encoding")
+    return jpeg(_redacted(cropped, masks), edge, quality, LIMIT)
+
+
+def preview_bytes(data, *, edge=1080):
+    if type(edge) is not int or edge not in _PREVIEWS:
+        raise ValueError("invalid encoding")
+    return jpeg(image(data), edge, 86, PREVIEW_LIMIT)
 
 
 def map_box(box, original, frame):
@@ -350,12 +388,12 @@ def prepare_original(handler, raw, *, reader=local_reader):
     # from the original crop, and recheck both outputs after every edit.
     for attempt in range(3):
         masks = protected_masks(cropped, boxes, attached=sorted(attached))
-        data = encode(cropped, masks)
+        data, edge, quality = _fit(_redacted(cropped, masks), _EDGES, _QUALITIES, LIMIT)
         output = digest(data)
         if output == previous:
             break  # no pixel change, no reason to repeat the same OCR
         previous = output
-        small = preview_bytes(data)
+        small, preview_edge, _ = _fit(image(data), _PREVIEWS, (86,), PREVIEW_LIMIT)
         remaining = []
         for payload in (data, small):
             frame = image(payload)
@@ -377,6 +415,9 @@ def prepare_original(handler, raw, *, reader=local_reader):
                 "masks": masks,
                 "output": output,
                 "preview": digest(small),
+                "edge": edge,
+                "quality": quality,
+                "preview_edge": preview_edge,
             }
         boxes.extend(remaining)
     raise ValueError("residual text")
@@ -396,10 +437,17 @@ def read_delivery(folder, record, raw):
     left, top, right, bottom = recipe["crop"]
     if not (0 <= left < right <= img.width and 0 <= top < bottom <= img.height):
         raise ValueError("invalid crop")
-    data = encode(img.crop(recipe["crop"]), recipe["masks"])
+    # Recipes from before detail preservation used precisely these defaults.
+    # Never try a different rendition to recover a mismatched digest.
+    data = encode(
+        img.crop(recipe["crop"]),
+        recipe["masks"],
+        edge=recipe.get("edge", 4096),
+        quality=recipe.get("quality", 94),
+    )
     if not (digest(data) == recipe["output"] == record["output"] != key):
         raise ValueError("stale redaction")
-    preview = preview_bytes(data)
+    preview = preview_bytes(data, edge=recipe.get("preview_edge", 1080))
     if not (digest(preview) == recipe.get("preview") == record.get("preview")):
         raise ValueError("stale preview")
     return data, preview
