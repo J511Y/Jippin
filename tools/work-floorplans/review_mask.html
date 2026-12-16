@@ -37,6 +37,7 @@ section{margin-top:12px}
   <div><strong>집핀 · 사내 검수</strong><h1>도면 가리기</h1></div>
   <div class="group">
     <button id="open">JPEG 열기</button>
+    <button id="detect" hidden disabled>치수 자동 가리기</button>
     <button id="load" disabled>자동 가림 불러오기</button>
     <input id="sidecar" type="file" accept=".json,application/json" hidden>
   </div>
@@ -59,7 +60,7 @@ section{margin-top:12px}
 </nav>
 <p id="tip" hidden></p>
 <div id="view" tabindex="0" role="region" aria-label="검수 화면">
-  <div id="empty"><strong>초안 또는 원본 JPEG를 열어 주세요</strong><p>자동 가림을 수정하려면 원본을 열고 JSON 파일을 불러오세요.</p><small>JPEG 한 장 · 최대 32 MiB, 2,400만 화소</small></div>
+  <div id="empty"><strong>초안 또는 원본 JPEG를 열어 주세요</strong><p id="startTip">자동 가림을 수정하려면 원본을 열고 JSON 파일을 불러오세요.</p><small>JPEG 한 장 · 최대 32 MiB, 2,400만 화소</small></div>
   <div id="sheet" hidden><canvas aria-label="검수 중인 도면"></canvas><div id="marks" aria-hidden="true"></div><div id="rect" hidden></div></div>
 </div>
 <section>
@@ -71,6 +72,9 @@ section{margin-top:12px}
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
+const localKey = null;
+$('detect').hidden = !localKey;
+if (localKey) $('startTip').textContent = '원본을 열고 치수 자동 가리기를 누르면 이 PC에서 가림 초안을 만들어요.';
 const canvas = document.querySelector('canvas'), ctx = canvas.getContext('2d', {alpha:false});
 const view = $('view'), sheet = $('sheet'), rect = $('rect'), statusLine = $('status');
 const help = {
@@ -91,6 +95,10 @@ function canSave() {
 function controls() {
   $('open').disabled = busy;
   $('load').disabled = busy || !image;
+  $('detect').disabled = busy || !image;
+  $('open').classList.toggle('primary', !image);
+  $('detect').classList.toggle('primary', !!image && !count);
+  $('save').classList.toggle('primary', !!count);
   $('check').hidden = before || !pending.length;
   $('check').setAttribute('aria-pressed', String(highlight));
   $('check').textContent = '확인할 곳 표시 (' + pending.length + ')';
@@ -177,6 +185,7 @@ window.addEventListener('beforeunload', e => {
   if (dirty) { e.preventDefault(); e.returnValue = ''; }
 });
 $('open').onclick = () => $('pick').click();
+controls();
 $('pick').onchange = async () => {
   const file = $('pick').files[0];
   $('pick').value = '';
@@ -198,6 +207,19 @@ $('pick').onchange = async () => {
   } finally { busy = false; controls(); }
 };
 $('load').onclick = () => $('sidecar').click();
+$('detect').onclick = async () => {
+  if (!localKey || !image || busy || (dirty && !confirm('편집을 자동 가림으로 교체할까요?'))) return;
+  busy = true; cancel();
+  statusLine.textContent = '이 PC에서 가로와 세로 치수를 읽고 있어요. 잠시 기다려 주세요.';
+  try {
+    const res = await fetch('/detect',{method:'POST',headers:{'Content-Type':'image/jpeg','X-Local-Key':localKey},
+      body:sourceFile,cache:'no-store',redirect:'error'});
+    if (!res.ok) throw new Error();
+    await applyDraft(await res.json());
+  } catch {
+    statusLine.textContent = '자동 가림을 마치지 못했어요. 직접 가리거나 로컬 OCR 설정을 확인하세요.';
+  } finally { busy = false; controls(); }
+};
 $('sidecar').onchange = async () => {
   const file = $('sidecar').files[0];
   $('sidecar').value = '';
@@ -205,7 +227,12 @@ $('sidecar').onchange = async () => {
   busy = true; cancel();
   try {
     if (file.size > 2*1024**2) throw new Error();
-    const data = JSON.parse(await file.text());
+    await applyDraft(JSON.parse(await file.text()));
+  } catch {
+    statusLine.textContent = '가림 정보를 열지 못했어요. 같은 도면의 원본 JPEG와 JSON 파일인지 확인하세요.';
+  } finally { busy = false; controls(); }
+};
+async function applyDraft(data) {
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await sourceFile.arrayBuffer()));
     const hex = Array.from(hash,n=>n.toString(16).padStart(2,'0')).join('');
     if (hex !== data.source_sha256 || !Array.isArray(data.size) || data.size.length !== 2 ||
@@ -219,14 +246,12 @@ $('sidecar').onchange = async () => {
     if (!Array.isArray(data.masks) || !Array.isArray(data.pending) ||
         data.masks.length + data.pending.length > 10000) throw new Error();
     const next = data.masks.map(coords => ({tool:'mask',box:box(coords)}));
-    if (data.crop != null) next.push({tool:'crop',box:box(data.crop)});
+    if (data.crop != null && (data.crop[0] || data.crop[1] || data.crop[2] !== image.width || data.crop[3] !== image.height))
+      next.push({tool:'crop',box:box(data.crop)});
     pending = data.pending.map(box);
     edits = next; count = edits.length; before = dirty = false; mode = 'mask'; zoom = 1; highlight = true;
     redraw();
-  } catch {
-    statusLine.textContent = '가림 정보를 열지 못했어요. 같은 도면의 원본 JPEG와 JSON 파일인지 확인하세요.';
-  } finally { busy = false; controls(); }
-};
+}
 canvas.onpointerdown = e => {
   if (busy || gesture || !e.isPrimary || e.button !== 0) return;
   if (!before && mode === 'remove') {
