@@ -17,7 +17,7 @@ from mask_draft import detect, numeric, read_words
 from plan_bounds import _bounds
 from work import digest, image, jpeg, read_file, source_image
 
-VERSION = "as-built-2"
+VERSION = "as-built-3"
 LIMIT = 1_400_000
 # Only ordinary room labels are useful to the user. Source labels, contact
 # details, dimension strings, sheet numbers and stamps are never allowlisted.
@@ -158,7 +158,7 @@ def privacy_boxes(img, reader, *, residual=False, numbers=None):
             numeric_boxes.add(box)
 
     boxes = detect(
-        img, recognize, angles=(0, 90, 270), all_text=True, on_box=remember_number
+        img, recognize, angles=(0, 90, 270, 180), all_text=True, on_box=remember_number
     )
     result = []
     for left, t, r, b in boxes:
@@ -270,6 +270,20 @@ def protected_masks(img, regions, *, attached=()):
     for x, y, r, b in regions:
         target[y:b, x:r] = 1
     target[protected != 0] = 0
+    if attached:
+        # Refuse any refinement that overlaps a long straight stroke, even
+        # inside a repeatedly detected label on a thin dimension line.
+        length = (long_edge + 1) | 1
+        for shape in ((1, length), (length, 1)):
+            straight = cv2.morphologyEx(
+                ink,
+                cv2.MORPH_OPEN,
+                np.ones(shape, np.uint8),
+                borderType=cv2.BORDER_CONSTANT,
+                borderValue=0,
+            )
+            if np.any(straight & target):
+                raise ValueError("overlapping linework")
     # Represent the redactions as opaque, run-length-encoded spans. Replaying
     # the saved mask needs only Pillow, never a second classifier.
     if int(target.sum()) > img.width * img.height * 0.15:
@@ -303,41 +317,63 @@ def encode(cropped, masks):
     return jpeg(img, 4096, 94, LIMIT)
 
 
+def preview_bytes(data):
+    return jpeg(image(data), 1080, 86, 160 * 1024)
+
+
+def map_box(box, original, frame):
+    # Outward rounding in the original crop, including scaled thumbnails.
+    return tuple(
+        (math.floor if i < 2 else math.ceil)(v * original[i % 2] / frame[i % 2])
+        for i, v in enumerate(box)
+    )
+
+
 def prepare_original(handler, raw, *, reader=local_reader):
     img = source_image(raw)
     crop = locate(handler, img)
     cropped = img.crop(crop)
     numbers = set()
     boxes = privacy_boxes(cropped, reader, numbers=numbers)
-    masks = protected_masks(cropped, boxes)
-    data = encode(cropped, masks)
-    # Recheck the actual JPEG that the connector will serve. No plaintext or
-    # original, low-res sketch, inferred geometry or OCR strings in the cache.
-    preview = image(data)
-    residual_numbers = set()
-    remaining = privacy_boxes(preview, reader, residual=True, numbers=residual_numbers)
-    if remaining:
-        attached = []
-        for box in remaining:
-            mapped = [
-                (math.floor if i < 2 else math.ceil)(
-                    v * cropped.size[i % 2] / preview.size[i % 2]
-                )
-                for i, v in enumerate(box)
-            ]
-            boxes.append(mapped)
-            if tuple(box) in residual_numbers and repeated_number(mapped, numbers):
-                attached.append(mapped)
-        masks = protected_masks(cropped, boxes, attached=attached)
+    attached = set()
+    previous = None
+    # The two JPEG encodings can reveal different labels. Always regenerate
+    # from the original crop, and recheck both outputs after every edit.
+    for attempt in range(3):
+        masks = protected_masks(cropped, boxes, attached=sorted(attached))
         data = encode(cropped, masks)
-        if privacy_boxes(image(data), reader, residual=True):
-            raise ValueError("residual text")
-    if not masks or digest(data) == digest(raw):
-        raise ValueError("unverified sheet")
-    return {"crop": crop, "masks": masks, "output": digest(data)}
+        output = digest(data)
+        if output == previous:
+            break  # no pixel change, no reason to repeat the same OCR
+        previous = output
+        small = preview_bytes(data)
+        remaining = []
+        for payload in (data, small):
+            frame = image(payload)
+            numeric_boxes = set()
+            for box in privacy_boxes(
+                frame, reader, residual=True, numbers=numeric_boxes
+            ):
+                if attempt == 2:
+                    raise ValueError("residual text")
+                mapped = map_box(box, cropped.size, frame.size)
+                remaining.append(mapped)
+                if tuple(box) in numeric_boxes and repeated_number(mapped, numbers):
+                    attached.add(mapped)
+        if not remaining:
+            if not masks or output == digest(raw):
+                raise ValueError("unverified sheet")
+            return {
+                "crop": crop,
+                "masks": masks,
+                "output": output,
+                "preview": digest(small),
+            }
+        boxes.extend(remaining)
+    raise ValueError("residual text")
 
 
-def read_masked(folder, record, raw):
+def read_delivery(folder, record, raw):
     key = digest(raw)
     recipe = json.loads(read_file(folder, key + ".json"))
     if (
@@ -354,4 +390,11 @@ def read_masked(folder, record, raw):
     data = encode(img.crop(recipe["crop"]), recipe["masks"])
     if not (digest(data) == recipe["output"] == record["output"] != key):
         raise ValueError("stale redaction")
-    return data
+    preview = preview_bytes(data)
+    if not (digest(preview) == recipe.get("preview") == record.get("preview")):
+        raise ValueError("stale preview")
+    return data, preview
+
+
+def read_masked(folder, record, raw):
+    return read_delivery(folder, record, raw)[0]
