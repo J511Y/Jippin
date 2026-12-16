@@ -16,15 +16,27 @@ import json, os, stat, sys, unicodedata
 def nfc(s):
     return unicodedata.normalize("NFC",s)
 
+def equivalents(fd, segment):
+    key=nfc(segment)
+    return [s for s in os.listdir(fd) if nfc(s)==key]
+
 def exact(fd, segment, flags):
+    flags |= os.O_NOFOLLOW
     try:
-        return os.open(segment,flags|os.O_NOFOLLOW,dir_fd=fd)
+        return os.open(segment,flags,dir_fd=fd)
     except FileNotFoundError:
         # A Korean name can be decomposed on the host and composed in Work.
-        names=[s for s in os.listdir(fd) if nfc(s)==nfc(segment)]
+        names=equivalents(fd,segment)
         if len(names)!=1:
             raise
-        return os.open(names[0],flags|os.O_NOFOLLOW,dir_fd=fd)
+    try:
+        return os.open(names[0],flags,dir_fd=fd)
+    except FileNotFoundError:
+        # On a mounted Mac folder even the first open of the listed spelling
+        # may miss. Retry once only for the same, still unique NFC match.
+        if names[0]==segment or equivalents(fd,segment)!=names:
+            raise
+        return os.open(names[0],flags,dir_fd=fd)
 
 def read(parts):
     if not parts or any(s in ("",".","..") or "/" in s or chr(92) in s for s in parts):
