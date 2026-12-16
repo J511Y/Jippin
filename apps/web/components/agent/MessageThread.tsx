@@ -167,6 +167,7 @@ function UserBubble({ message }: { message: ChatMessage }) {
 
 type Props = {
   messages: ChatMessage[];
+  awaitingSession?: boolean;
   streamingText: string;
   /** 진행 중 턴의 임시 활동(아직 메시지에 귀속되기 전). */
   activity: ToolActivityStep[];
@@ -174,12 +175,13 @@ type Props = {
   error: string | null;
 };
 
-export function MessageThread({ messages, streamingText, activity, streaming, error }: Props) {
+export function MessageThread({ messages, awaitingSession, streamingText, activity, streaming, error }: Props) {
   // 스트리밍 프리뷰는 JSON 덤프(내부 LLM 누수/모델 오동작)를 가린 표시용 텍스트를 쓴다 —
   // 카드는 완료 message 의 ui_components 채널로만 렌더한다(#raw-json-mask).
   const displayText = maskStreamingJson(streamingText);
   const prefix = useId();
-  const cards = presentThreadCards(messages, prefix);
+  // 대화 본문은 바로 보여 주되, 이전 도면·결과 카드는 세션을 한 번 확인한 뒤에만 복원한다.
+  const cards = awaitingSession ? [] : presentThreadCards(messages, prefix);
   const actions = useChatActions();
   const [resumedId, setResumedId] = useState<string>();
   const planIndex = actions?.selectedFloorplanAssetId === null && !actions.simulateUploads
@@ -233,7 +235,7 @@ export function MessageThread({ messages, streamingText, activity, streaming, er
       {recovery && (
         <CurrentAssistantTurn.Provider value>
           <Stack gap="sm" className="chat-tools" data-current-tools>
-            <Text>이전 도면으로는 검토를 이어갈 수 없어요. 우리 집 준공도면을 다시 확인해 주세요.</Text>
+            <Text>이전 도면은 제외하고 준공도면을 다시 찾아요.</Text>
             <FloorplanRequestCard payload={{
               prior_asset_id: null,
               work_address_revision: revision ? 'unit:' + revision : 'needs_address'
