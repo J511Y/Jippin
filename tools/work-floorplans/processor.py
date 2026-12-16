@@ -129,6 +129,20 @@ def requested_files(folder):
     return names
 
 
+def can_prepare(failure, now, *, requested):
+    """Allow one customer retry of a background I/O failure, never a quality hold."""
+    if failure.get("reason") == "DrawingHeld":
+        return False
+    if failure.get("until", 0) <= now:
+        return True
+    return (
+        requested
+        and failure.get("group") == "retry"
+        and not failure.get("requested")
+        and failure.get("reason") not in (None, "ValueError")
+    )
+
+
 def cycle(
     rows,
     folder,
@@ -166,10 +180,8 @@ def cycle(
     jobs = []
     for key, row in active.items():
         failure = delayed.get(key, {})
-        if (
-            key in ready
-            or failure.get("reason") == "DrawingHeld"
-            or failure.get("until", 0) > now()
+        if key in ready or not can_prepare(
+            failure, now(), requested=key in priority_keys
         ):
             if key in priority_keys:
                 (priority_dir / key).unlink(missing_ok=True)
