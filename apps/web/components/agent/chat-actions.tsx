@@ -13,6 +13,14 @@ import { createContext, useContext } from 'react';
 import type { SessionResponse } from '@/lib/sessions/api';
 import type { WorkAddressChoice } from '@/lib/sessions/work-floorplans';
 
+/** 세션 ID와 도면 상태가 모두 일치해야 대화의 도구를 복원한다. */
+export function isSessionSnapshot(row: SessionResponse, sessionId: string) {
+  const asset = row.selected_floorplan_asset_id;
+  if (row.id !== sessionId) return false;
+  if (asset === null) return !row.work_attached;
+  return typeof asset === 'string' && asset.trim().length > 0 && !row.floorplan_needs_refresh;
+}
+
 export interface ChatActions {
   /** 현재 세션 ID. */
   sessionId: string;
