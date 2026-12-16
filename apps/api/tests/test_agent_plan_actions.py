@@ -211,3 +211,30 @@ async def test_disabled_feature_keeps_model_path(monkeypatch):
     _, answers = await submit(args, TEXT, META, agent=_FakeAgent(_chunks()))
     assert answers[0]["content"] == "분석을 마쳤습니다."
     assert not fake.session_addresses
+
+
+async def test_button_history_skips_only_inference_reads(monkeypatch):
+    fake, args = await setup_session(monkeypatch)
+    rid = uuid.uuid4()
+    instance = AgentRunner(**args, run_id=rid)
+    lookups = {}
+    for name in ("get_run_analysis_inputs", "get_owned_session", "get_session_address"):
+        lookups[name] = AsyncMock(wraps=getattr(main_flow, name))
+        monkeypatch.setattr(main_flow, name, lookups[name])
+    await instance._checkpoint_plan_turn(
+        user_message=START, reply={"content": "주소를 골라 주세요."}, agent=None
+    )
+    for lookup in lookups.values():
+        lookup.assert_not_awaited()
+    graph = await instance._build_agent()
+    for lookup in lookups.values():
+        lookup.assert_awaited_once()
+    state = await graph.aget_state(
+        {"configurable": {"thread_id": str(args["session_id"])}}
+    )
+    assert [item.content for item in state.values["messages"]] == [
+        START,
+        "주소를 골라 주세요.",
+    ]
+    assert not state.next
+    assert not fake.session_addresses

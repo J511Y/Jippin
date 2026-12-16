@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
@@ -45,15 +46,25 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     # fail-safe 로 비활성화한다(라우터 start/resume 가 503). test_mode 에서는 DB 에
     # 접속하지 않으므로 검증을 건너뛴다.
     app.state.agent_ready = True
+    preload = None
     if settings.agent_enabled and not settings.test_mode:
         from .agent.checkpointer import verify_schema
 
         app.state.agent_ready = await verify_schema()
         if not app.state.agent_ready:
             log.error("agent_disabled_checkpointer_schema_missing")
+        else:
+            from .agent.graph import warm_agent_libraries
+
+            # 첫 사용자가 라이브러리를 전부 로드할 때까지 기다리지 않도록 한다.
+            # 준비 중에도 헬스체크, 기존 요청, 사내 도면 연결을 바로 받는다.
+            preload = asyncio.create_task(warm_agent_libraries())
     try:
         yield
     finally:
+        if preload is not None:
+            preload.cancel()
+            await asyncio.gather(preload, return_exceptions=True)
         await close_oauth_state_store()
         await close_phone_verification_store()
         await dispose_engines()
