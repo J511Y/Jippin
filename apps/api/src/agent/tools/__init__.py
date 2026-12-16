@@ -92,7 +92,11 @@ def build_tools(
                 only_if_unattached=True,
             )
             if card.get("floorplan_card"):
-                result.update(floorplan_card=True, await_attachment=True)
+                result.update(
+                    floorplan_card=True,
+                    await_attachment=True,
+                    floorplan_guidance=card["floorplan_guidance"],
+                )
         return result
 
     @tool
@@ -131,7 +135,11 @@ def build_tools(
                 only_if_unattached=True,
             )
             if card.get("floorplan_card"):
-                result.update(floorplan_card=True, await_attachment=True)
+                result.update(
+                    floorplan_card=True,
+                    await_attachment=True,
+                    floorplan_guidance=card["floorplan_guidance"],
+                )
         return result
 
     @tool
@@ -233,8 +241,9 @@ def build_tools(
     @tool
     async def emit_floorplan_request(reason: str | None = None) -> dict[str, Any]:
         """평면도 첨부가 필요하거나 다른 도면이 필요할 때 카드를 한 번 띄운다.
-        floorplan_card=true면 다시 호출하지 않는다. 제공할 수 있는 도면과 업로드 방법은
-        카드에서 안내한다. 이 도구의 성공은 도면 확보나 검색 성공을 뜻하지 않는다.
+        floorplan_card=true면 다시 호출하지 않는다. 지금 실제로 열린 카드의 다음 행동은
+        floorplan_guidance에 있다. 그 안내를 답변에 반영한다. 성공해도 도면 확보나
+        검색 성공을 뜻하지 않는다.
         reason은 다시 올려야 하는 이유가 분명할 때만 짧은 생활어 한 문장으로 쓴다."""
         return await emit_floorplan_request_impl(
             run_context=run_context,

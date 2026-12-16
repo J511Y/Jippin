@@ -59,11 +59,20 @@ export function PlanAddressLookup({ disabled, onPick, firstScreen = false }: {
               setNotice('');
             }}
           />
-          <Button type="submit" variant="light" mih={44} loading={loading}
-            disabled={locked || keyword.trim().length < 2}>주소 찾기</Button>
+          <Button
+            type="submit"
+            variant="light"
+            mih={44}
+            aria-busy={loading}
+            disabled={locked || keyword.trim().length < 2}
+          >
+            주소 찾기
+          </Button>
         </Group>
       </form>
-      {notice && <Text size="sm" role="status">{notice}</Text>}
+      {(loading || notice) && (
+        <Text size="sm" role="status">{loading ? '주소를 찾고 있어요.' : notice}</Text>
+      )}
       {items.length > 0 && !firstScreen && (
         <Text size="sm" role="status">우리 집 주소를 선택하면 평면도를 찾아볼게요.</Text>
       )}
