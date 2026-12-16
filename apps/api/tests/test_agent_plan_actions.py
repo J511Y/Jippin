@@ -137,6 +137,15 @@ async def test_plan_buttons_are_durable_and_do_not_call_model_or_submit_a_lead(
     assert "ConsultationHandoff" not in str(history)
 
 
+async def test_consult_after_receipt_distinguishes_new_request(monkeypatch):
+    fake, args = await setup_session(monkeypatch)
+    fake.sessions[args["session_id"]]["status"] = "handoff"
+    _, answers = await submit(args, CONSULT)
+    assert "신청한 기록" in answers[0]["content"]
+    assert "다른 내용" in answers[0]["content"]
+    assert len(answers[0]["ui_components"]) == 1
+
+
 @pytest.mark.parametrize("switching", [True, False])
 async def test_unit_and_identity_do_not_travel_between_homes(monkeypatch, switching):
     fake, args = await setup_session(monkeypatch)

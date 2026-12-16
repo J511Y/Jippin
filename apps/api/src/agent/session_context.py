@@ -124,6 +124,15 @@ def build_session_state_context(
     judgment = judgment if isinstance(judgment, dict) else {}
     lines: list[str] = []
 
+    # 실제 리드가 저장된 후에만 handoff 로 전진한다. 반영 실패가 가능하므로
+    # 상태가 다르더라도 미접수로 간주하지 않는다.
+    if session.get("status") == "handoff":
+        lines.append("- 이 대화에서 이전에 상담 신청이 접수된 기록이 있음.")
+    elif session.get("completion_decision") == "HOLD_OR_HANDOFF":
+        lines.append(
+            "- 상담 전환을 안내한 단계. 신청서 안내만으로는 접수 여부를 알 수 없음."
+        )
+
     # 주소 — 받았으면 다시 묻지 말 것.
     if isinstance(address, dict):
         parts = [address.get("road_address") or address.get("jibun_address")]
