@@ -48,6 +48,38 @@ class Settings(BaseSettings):
     anon_session_ttl_days: int = Field(default=30)
     redis_url: str = Field(default="redis://redis:6379/0")
 
+    # 워크 전용 브리지. 파일 색인용 키와 분리하고 미설정 시 직접 업로드만 제공한다.
+    work_floorplan_url: str = ""
+    work_floorplan_token: str = Field(default="", repr=False)
+    work_floorplan_signing_key: str = Field(default="", repr=False)
+
+    @property
+    def work_floorplan_enabled(self) -> bool:
+        url = urlparse(self.work_floorplan_url)
+        return bool(
+            url.hostname
+            and not (url.username or url.password or url.query or url.fragment)
+            and (
+                url.scheme == "https"
+                or (
+                    self.app_env in {"development", "test"}
+                    and url.scheme == "http"
+                    and url.hostname in {"localhost", "127.0.0.1", "::1"}
+                )
+            )
+            and self.work_floorplan_token != self.work_floorplan_signing_key
+            and all(
+                len(value) >= 32
+                and value.isascii()
+                and value.isprintable()
+                and not any(c.isspace() for c in value)
+                for value in (
+                    self.work_floorplan_token,
+                    self.work_floorplan_signing_key,
+                )
+            )
+        )
+
     # 상담 리드(consultation leads) — CMP-DIRECT.
     # 도로명주소 API 승인키(business.juso.go.kr). 미설정 시 주소 검색 endpoint 가 503.
     juso_confm_key: str | None = Field(default=None)

@@ -450,7 +450,11 @@ class FakeMainFlowDb:
     # -- floorplan_assets --------------------------------------------------
 
     async def _db_insert_and_link_floorplan_asset(
-        self, session_id: uuid.UUID, asset_values: dict[str, Any]
+        self,
+        session_id: uuid.UUID,
+        asset_values: dict[str, Any],
+        *,
+        expected_work_address: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], bool]:
         """asset insert + 세션 링크(+교체 리셋·배지 재개) 원자 수행(real seam 미러,
         #atomic-asset-link) — 세션이 없으면 asset 을 남기지 않고 404(전체 롤백 미러).
@@ -460,6 +464,14 @@ class FakeMainFlowDb:
         session = self.sessions.get(session_id)
         if session is None:
             raise main_flow._not_found("Session not found.", code="SESSION_NOT_FOUND")
+        if expected_work_address is not None:
+            address = await self._db_select_session_address(session_id)
+            if (
+                not address
+                or session.get("selected_floorplan_asset_id")
+                or any(address.get(k) != v for k, v in expected_work_address.items())
+            ):
+                raise main_flow.stale_work_floorplan()
         now = _now()
         asset: dict[str, Any] = {
             "id": uuid.uuid4(),

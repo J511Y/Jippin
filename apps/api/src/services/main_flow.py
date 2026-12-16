@@ -755,7 +755,10 @@ _FLOORPLAN_ANALYSIS_KEYS: tuple[str, ...] = (
 
 
 async def _db_insert_and_link_floorplan_asset(
-    session_id: uuid.UUID, asset_values: dict[str, Any]
+    session_id: uuid.UUID,
+    asset_values: dict[str, Any],
+    *,
+    expected_work_address: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """asset INSERT 와 세션 링크(+교체 리셋·배지 재개)를 **한 행잠금 트랜잭션**으로
     수행한다(#atomic-asset-link, #atomic-replace-reopen).
@@ -781,12 +784,31 @@ async def _db_insert_and_link_floorplan_asset(
     """
 
     async with get_engine().begin() as conn:
+        if expected_work_address is not None:
+            # 주소 upsert와 같은 잠금 순서. address_id는 수정 시에도 그대로다.
+            address = (
+                (
+                    await conn.execute(
+                        sa.select(_SESSION_ADDRESSES)
+                        .where(_SESSION_ADDRESSES.c.session_id == session_id)
+                        .with_for_update()
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if address is None or any(
+                address[k] != v for k, v in expected_work_address.items()
+            ):
+                raise stale_work_floorplan()
         row0 = (
             await conn.execute(
                 sa.select(
                     _SESSIONS.c.selected_floorplan_asset_id,
                     _SESSIONS.c.judgment_schema,
                     _SESSIONS.c.status,
+                    _SESSIONS.c.user_id,
+                    _SESSIONS.c.expires_at,
                 )
                 .where(_SESSIONS.c.id == session_id)
                 .with_for_update()
@@ -794,6 +816,13 @@ async def _db_insert_and_link_floorplan_asset(
         ).one_or_none()
         if row0 is None:
             raise _not_found("Session not found.", code="SESSION_NOT_FOUND")
+        if expected_work_address is not None and (
+            row0.selected_floorplan_asset_id is not None
+            or row0.status in _TERMINAL_STATUSES
+            or row0.user_id != asset_values["owner_user_id"]
+            or (row0.expires_at and row0.expires_at <= datetime.now(UTC))
+        ):
+            raise stale_work_floorplan()
         asset_row = (
             await conn.execute(
                 sa.insert(_FLOORPLAN_ASSETS)
@@ -1714,12 +1743,21 @@ async def _db_select_selected_floorplan_asset(
     return dict(row._mapping) if row is not None else None
 
 
+def stale_work_floorplan() -> ZippinException:
+    return ZippinException(
+        "Floorplan selection has expired. Refresh the candidates.",
+        code="WORK_FLOORPLAN_STALE",
+        http_status=409,
+    )
+
+
 async def create_floorplan_asset(
     *,
     session_id: uuid.UUID,
     owner_user_id: uuid.UUID,
     payload: dict[str, Any],
     owner_is_anonymous: bool = False,
+    expected_work_address: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """업로드된 도면 파일의 storage 메타데이터를 ``floorplan_assets`` 에 기록하고,
     세션의 ``selected_floorplan_asset_id`` 로 연결한다.
@@ -1757,6 +1795,11 @@ async def create_floorplan_asset(
             # 설정상 허용)일 때만 분석한다(#scan-gate, schema plan §1534/§1588).
             "scan_status": "pending",
         },
+        **(
+            {"expected_work_address": expected_work_address}
+            if expected_work_address is not None
+            else {}
+        ),
     )
     # 도면 asset 이 세션에 연결됐으니 status 를 floorplan_selected 로 전진.
     await advance_session_status(
