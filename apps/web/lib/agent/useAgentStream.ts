@@ -393,7 +393,7 @@ export interface UseAgentStream {
   plan: PlanTodo[];
   status: AgentStreamStatus;
   error: string | null;
-  send: (content: string) => Promise<void>;
+  send: (content: string, onFailure?: () => void) => Promise<void>;
   stop: () => void;
 }
 
@@ -633,10 +633,13 @@ export function useAgentStream(
   ]);
 
   const send = useCallback(
-    async (content: string) => {
+    async (content: string, onFailure?: () => void) => {
       const text = content.trim();
       // 빈 sessionId(compose 단계)면 send 를 no-op 으로 둔다(SessionChat 이 세션 생성 후 재마운트).
-      if (!text || !sessionId || streamingRef.current) return;
+      if (!text || !sessionId || streamingRef.current) {
+        onFailure?.();
+        return;
+      }
 
       streamingRef.current = true;
       setError(null);
@@ -1039,6 +1042,7 @@ export function useAgentStream(
           errored = true;
           setStatus('error');
         }
+        if (errored) onFailure?.();
       } catch (err) {
         errored = true;
         if ((err as Error)?.name === 'AbortError') {
@@ -1047,6 +1051,7 @@ export function useAgentStream(
         }
         setStreamingText('');
         setError(err instanceof ChatNotice ? err.message : REQUEST_FAILED);
+        onFailure?.();
         setStatus('error');
       } finally {
         streamingRef.current = false;

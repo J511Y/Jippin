@@ -101,7 +101,9 @@ describe('대화 연결 실패', () => {
     clearAccessToken();
     auth.getSession.mockRejectedValueOnce(new Error('session failed'));
     vi.mocked(ensureAnonymousSession).mockRejectedValueOnce(new Error('token failed'));
-    await act(async () => result.current.send('거실 벽을 허물고 싶어요'));
+    const failed = vi.fn();
+    await act(async () => result.current.send('거실 벽을 허물고 싶어요', failed));
+    expect(failed).toHaveBeenCalledTimes(1);
     expect(result.current.status).toBe('error');
     expect(result.current.messages.at(-1)?.content).toBe('거실 벽을 허물고 싶어요');
     expect(result.current.error).not.toContain('token failed');

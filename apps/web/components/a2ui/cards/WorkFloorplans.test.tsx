@@ -88,7 +88,7 @@ describe('평면도 선택', () => {
       '/sessions/session/work-floorplans/select', { token: candidate.token }, { timeout: 55_000 }
     );
     expect(refreshSession).toHaveBeenCalledTimes(1);
-    expect(sendMessage).toHaveBeenCalledWith('도면을 첨부했어요. 분석해 주세요.');
+    expect(sendMessage).toHaveBeenCalledWith('도면을 첨부했어요. 분석해 주세요.', expect.any(Function));
     expect(screen.getByText('평면도를 받았어요')).toBeTruthy();
   });
 
@@ -104,7 +104,7 @@ describe('평면도 선택', () => {
 
   it('등록 이후 대화 요청이 실패하면 도면 선택 없이 분석만 다시 요청한다', async () => {
     post.mockResolvedValueOnce(found).mockResolvedValueOnce({ data: { id: 'asset' } });
-    sendMessage.mockRejectedValueOnce(new Error());
+    sendMessage.mockImplementationOnce((_text, onFailure) => onFailure());
     render(card());
     const { img, confirm } = await openPlan();
     fireEvent.load(img);

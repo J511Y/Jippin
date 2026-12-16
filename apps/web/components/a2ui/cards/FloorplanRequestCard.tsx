@@ -189,7 +189,7 @@ export function FloorplanRequestCard({
     setResumeFailed(false);
     try {
       await actions.refreshSession?.();
-      await actions.sendMessage('도면을 첨부했어요. 분석해 주세요.');
+      await actions.sendMessage('도면을 첨부했어요. 분석해 주세요.', () => setResumeFailed(true));
     } catch {
       // 도면 등록은 이미 끝났다. 분석 요청만 재개할 수 있도록 한다.
       setResumeFailed(true);
@@ -287,7 +287,7 @@ export function FloorplanRequestCard({
         <Stack gap="xs">
           {resumeFailed ? (
             <Stack gap="xs">
-              <Text size="sm" role="alert">평면도는 첨부됐지만 분석 요청을 보내지 못했어요.</Text>
+              <Text size="sm" role="alert">평면도는 첨부됐지만 분석을 마치지 못했어요.</Text>
               <Button size="md" mih={44} disabled={streaming || busy || selecting} onClick={requestAnalysis}>
                 분석 다시 요청하기
               </Button>
