@@ -86,7 +86,7 @@ def verified(row: dict, approval: Approval) -> Plan:
 
 def automatic(row, folder, record):
     """Only an original-pixel, redacted as-built JPEG can leave the Work host."""
-    from asbuilt import VERSION, read_masked
+    from asbuilt import VERSION, read_delivery
 
     kind, raw = source(row)
     key = digest(raw)
@@ -96,13 +96,13 @@ def automatic(row, folder, record):
         or record.get("policy") != VERSION
     ):
         raise ValueError("stale source")
-    data = read_masked(folder, record, raw)
+    data, preview = read_delivery(folder, record, raw)
     img = image(data)
     return Plan(
         kind,
         digest(data),
         data,
-        jpeg(img, 1080, 86, 160 * 1024),
+        preview,
         Fingerprint.of(img),
     )
 

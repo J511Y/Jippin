@@ -45,6 +45,7 @@ _HOLD_GROUPS = {
     "pixel budget": "bounds",
     "unsupported sheet": "quality",
     "invalid structure": "quality",
+    "overlapping linework": "quality",
     "unusual bounds": "bounds",
     "incomplete segmentation": "quality",
     "title block": "privacy",
@@ -110,6 +111,7 @@ def prepare_drawing(row, folder, handler):
         "version": version(row),
         "policy": VERSION,
         "output": cached["output"],
+        "preview": cached["preview"],
     }
 
 
