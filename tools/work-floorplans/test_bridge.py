@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
 import bridge
+import duplicate_audit
 import review
 import work
 
@@ -185,3 +186,36 @@ def test_review_output_and_limit(env, capsys):
     assert "SECRET" not in logs and "강서구" not in logs
     assert json.loads(logs.splitlines()[1])["exact_duplicate"]
     assert len(client.post(SEARCH, json=ADDRESS).json()["candidates"]) == 4
+
+
+def test_aggregate_duplicate_audit(env):
+    _, rows, root = env
+    for addr, quality in [
+        ("SECRET A", 94),
+        ("SECRET A", 94),
+        ("SECRET A", 90),
+        ("SECRET B", 94),
+        (None, 94),
+        (None, 94),
+    ]:
+        row = add(env, approve=False)
+        row["address"] = addr
+        raw = drawing(117, quality)
+        (root / row["local_path"]).write_bytes(raw)
+        row["size_bytes"] = len(raw)
+    (root / row["local_path"]).unlink()
+    report = duplicate_audit.audit(rows, delay=0)
+    assert all(isinstance(n, int) for n in report.values())
+    assert report == {
+        "indexed": 6,
+        "readable": 5,
+        "unreadable": 1,
+        "exact_unique": 2,
+        "exact_duplicate_files": 3,
+        "exact_duplicate_groups": 1,
+        "no_address": 1,
+        "visual_groups": 2,
+        "visual_duplicate_files": 2,
+        "visual_duplicate_groups": 1,
+        "visual_unclassified": 0,
+    }
