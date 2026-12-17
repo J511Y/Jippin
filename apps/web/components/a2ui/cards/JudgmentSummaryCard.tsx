@@ -4,7 +4,7 @@
  * A2UI `judgment-summary` 카드 — 최종 판단 결과 (CMP-DIRECT).
  *
  * 에이전트가 최종 판단을 정리해 보여 줄 때 방출한다. decision 별 상태색/아이콘으로
- * 결론 배지를 두고 title·summary·risks 를 신뢰감 있게 렌더한다.
+ * 판정 띠를 두고 현재 선택과 일치하는 근거·추가 확인 항목을 표시한다.
  *
  * payload: { decision: 'possible'|'conditional'|'not_possible'|'needs_expert';
  *            title: string; summary: string; risks?: string[] }
@@ -16,15 +16,13 @@
  * risks 는 string 배열일 때만 채택. 형태가 어긋나면 null 반환 → JSON fallback.
  */
 
-import { Button, Stack, Text } from '@mantine/core';
+import { Button, Stack, Text, Title } from '@mantine/core';
 import {
   IconArrowRight,
   IconCircleCheck,
   IconCircleX,
   IconHeadset,
   IconInfoCircle,
-  IconReportAnalytics,
-  IconScale,
   IconUserSearch
 } from '@tabler/icons-react';
 import Link from 'next/link';
@@ -40,10 +38,10 @@ import {
 import { LEGAL_NOTICE_TEXT } from '@/components/LegalNotice';
 import { useChatActions } from '@/components/agent/chat-actions';
 import { QuickPrecheckConsultForm } from '@/components/leads/QuickPrecheckConsultForm';
-import { CtaButton } from '@/components/ui';
-import { getSession } from '@/lib/sessions/api';
+import { getSession, getSessionReport, type SessionReportResponse } from '@/lib/sessions/api';
+import { selectedTargetsOf, type PlanTarget } from '@/lib/sessions/plan-selection';
 
-import { type CardAccent, CardHeader, CardRule, CardShell } from './CardShell';
+import { type CardAccent, CardShell } from './CardShell';
 
 export type JudgmentDecision =
   | 'possible'
@@ -119,7 +117,7 @@ type VerdictVars = CSSProperties & {
 /** 상태별 결론 라벨과 아이콘의 글자색. */
 function verdictVars(tone: 'success' | 'warning' | 'danger' | 'blueprint'): VerdictVars {
   return {
-    '--a2ui-verdict-fg': `var(--mantine-color-${tone}-${tone === 'blueprint' ? 6 : 7})`
+    '--a2ui-verdict-fg': `var(--mantine-color-${tone}-7)`
   };
 }
 
@@ -127,25 +125,25 @@ const DECISION_STYLES: Record<JudgmentDecision, DecisionStyle> = {
   possible: {
     accent: 'success',
     label: '가능성 있음',
-    icon: <IconCircleCheck size={18} aria-hidden />,
+    icon: <IconCircleCheck size={24} aria-hidden />,
     verdictVars: verdictVars('success')
   },
   conditional: {
     accent: 'warning',
     label: '조건부 가능',
-    icon: <IconInfoCircle size={18} aria-hidden />,
+    icon: <IconInfoCircle size={24} aria-hidden />,
     verdictVars: verdictVars('warning')
   },
   not_possible: {
     accent: 'danger',
     label: '어려움',
-    icon: <IconCircleX size={18} aria-hidden />,
+    icon: <IconCircleX size={24} aria-hidden />,
     verdictVars: verdictVars('danger')
   },
   needs_expert: {
     accent: 'blueprint',
     label: '전문가 확인 권장',
-    icon: <IconUserSearch size={18} aria-hidden />,
+    icon: <IconUserSearch size={24} aria-hidden />,
     verdictVars: verdictVars('blueprint')
   }
 };
@@ -188,15 +186,80 @@ function normalizeDecision(value: string): JudgmentDecision {
     : 'needs_expert';
 }
 
+type VerdictInfo = {
+  criteria: string[];
+  reason: string | null;
+  checks: string[];
+};
+
+const RULE: Record<JudgmentDecision, string> = {
+  possible: 'ALLOW', conditional: 'WARN', not_possible: 'DENY', needs_expert: 'HOLD'
+};
+
+function readable(lines: unknown): string[] {
+  return Array.isArray(lines)
+    ? lines.flatMap((line) => typeof line === 'string' && line.trim() ? [line.trim()] : [])
+    : [];
+}
+
+/** 선택 지문이 같아도 다른 시점·다른 판정의 근거를 붙이지 않는다. */
+function verdictInfo(
+  report: SessionReportResponse, sessionId: string, revision: number, decision: JudgmentDecision
+): VerdictInfo | null {
+  const result = report.rule_eval_result;
+  const time = report.evaluated_at && Date.parse(report.evaluated_at);
+  // 리포트 화면 sameVerdictSnapshot과 같은 ms 오차. 두 값이 없으면 보강하지 않는다.
+  if (report.session_id !== sessionId || typeof time !== 'number' || !Number.isFinite(time) ||
+      Math.abs(time - revision) > 2 || !isPlainObject(result) || result.verdict !== RULE[decision]) return null;
+
+  // 카탈로그 순서이지 판정에 영향을 준 정도가 아니다. 첫 조항을 단일 사유로 추정하지 않는다.
+  const criteria = Array.isArray(result.legal_basis)
+    ? readable(result.legal_basis.map((entry) => isPlainObject(entry) ? entry.summary : null))
+    : [];
+  const facilities = Array.isArray(result.required_facilities)
+    ? readable(result.required_facilities.map((entry) => isPlainObject(entry) ? entry.label : null))
+    : [];
+  return {
+    criteria: [...new Set(criteria)],
+    reason: typeof result.user_message === 'string' && result.user_message.includes('확인되지 않아')
+      ? result.user_message : null,
+    checks: [...readable(result.additional_checks), ...facilities.map((name) => `필요 시설 · ${name}`)]
+  };
+}
+
+function BeforeWork({ checks }: { checks: string[] }) {
+  if (!checks.length) return null;
+  return (
+    <div className="verdict-checks">
+      <Text fw={600} size="md">시공 전에 확인할 일</Text>
+      <ol>
+        {checks.slice(0, 3).map((check) => <li key={check}>{check}</li>)}
+      </ol>
+      {checks.length > 3 && (
+        <details>
+          <summary>확인할 일 {checks.length - 3}개 더 보기</summary>
+          <ol start={4}>
+            {checks.slice(3).map((check) => <li key={check}>{check}</li>)}
+          </ol>
+        </details>
+      )}
+    </div>
+  );
+}
+
 export function JudgmentSummaryCard({
   payload
 }: {
   payload: JudgmentSummaryPayload;
 }) {
+  const key = JSON.stringify([payload.session_id, payload.asset_id, payload.selection_key, payload.decision]);
+  return <Judgment key={key} payload={payload} />;
+}
+
+function Judgment({ payload }: { payload: JudgmentSummaryPayload }) {
   const decision = normalizeDecision(payload.decision);
   const style = DECISION_STYLES[decision];
   const router = useRouter();
-  const risks = [...new Set((payload.risks ?? []).map((r) => r.trim()).filter(Boolean))];
   const titleId = useId();
   const [showConsult, setShowConsult] = useState(false);
   const [consultSubmitted, setConsultSubmitted] = useState(false);
@@ -219,8 +282,9 @@ export function JudgmentSummaryCard({
   >(undefined);
   const staleFloorplan =
     staleOverride ||
+    Boolean(payload.session_id && actions?.sessionId && payload.session_id !== actions.sessionId) ||
     (typeof payload.asset_id === 'string' &&
-      typeof currentAssetId === 'string' &&
+      currentAssetId !== undefined &&
       currentAssetId !== payload.asset_id);
 
   // 재선택 감지(#judgment-selection-stamp) — 같은 도면에서 벽/창호를 다시 골라 제출하면
@@ -234,25 +298,60 @@ export function JudgmentSummaryCard({
   const stampedSelectionKey =
     typeof payload.selection_key === 'string' ? payload.selection_key : undefined;
   const [staleSelection, setStaleSelection] = useState(false);
+  const [verified, setVerified] = useState<{
+    targets: PlanTarget[];
+    info: VerdictInfo | null;
+  } | null>(null);
+  const snapshot = actions?.session;
+  const snapshotKey = snapshot && selectionKeyOf(snapshot.judgment_schema, snapshot.verdict_revision);
+  const selectionChanged = stampedSelectionKey !== undefined && snapshotKey !== undefined &&
+    snapshotKey !== stampedSelectionKey;
+  const preview = actions?.simulateUploads;
   useEffect(() => {
-    if (!sessionIdForKey || stampedSelectionKey === undefined) return;
+    if (preview || staleFloorplan || !sessionIdForKey || stampedSelectionKey === undefined) return;
     let ignore = false;
     void (async () => {
       try {
         const row = await getSession(sessionIdForKey);
-        // await 이후의 setState — 동기 cascading render 아님(#set-state-in-effect 규약).
-        if (!ignore && selectionKeyOf(row.judgment_schema, row.verdict_revision) !== stampedSelectionKey) {
-          setStaleSelection(true);
+        if (ignore) return;
+        if ((row.id && row.id !== sessionIdForKey) ||
+            (payload.asset_id && row.selected_floorplan_asset_id !== undefined &&
+              row.selected_floorplan_asset_id !== payload.asset_id) ||
+            row.floorplan_needs_refresh) {
+          setStaleOverride(true);
+          return;
         }
+        if (selectionKeyOf(row.judgment_schema, row.verdict_revision) !== stampedSelectionKey) {
+          setStaleSelection(true);
+          return;
+        }
+        const revision = row.verdict_revision;
+        if (!payload.rule_backed || !payload.asset_id || !row.has_report || row.id !== sessionIdForKey ||
+            row.selected_floorplan_asset_id !== payload.asset_id || selectionChanged ||
+            typeof revision !== 'number' || !Number.isFinite(revision)) return;
+        const targets = selectedTargetsOf(row.judgment_schema);
+        if (!targets.length) return;
+        setVerified({ targets, info: null });
+        const report = await getSessionReport(sessionIdForKey);
+        if (ignore) return;
+        const info = verdictInfo(report, sessionIdForKey, revision, decision);
+        if (info) setVerified({ targets, info });
       } catch {
-        /* 조회 실패 — 종전 동작(클릭 시점 재검증이 2차 방어) */
+        /* 부가 정보 조회 실패 시 카드 원문을 유지한다. 클릭 시 최신 선택을 다시 확인한다. */
       }
     })();
     return () => {
       ignore = true;
     };
-  }, [sessionIdForKey, stampedSelectionKey]);
-  const stale = staleFloorplan || staleSelection;
+  }, [decision, payload.asset_id, payload.rule_backed, preview, selectionChanged,
+    sessionIdForKey, staleFloorplan, stampedSelectionKey]);
+  const stale = staleFloorplan || staleSelection || selectionChanged;
+  const current = stale ? null : verified;
+  const criteria = current?.info?.criteria ?? [];
+  const checks = [...new Set([...readable(payload.risks), ...(current?.info?.checks ?? [])])];
+  const reason = decision === 'conditional' &&
+    payload.summary === '공사 전 필요한 조치와 예상 견적을 리포트에서 확인해 주세요.'
+    ? current?.info?.reason ?? payload.summary : payload.summary;
 
   // 리포트 진입(2026-09 감사, 1차 액션) — 판정이 영속돼 리포트가 준비됐을 때만 띄운다.
   // 호스트 브로드캐스트(has_report)가 정본, 없으면 payload.rule_backed 로 폴백. 도면·선택이
@@ -290,7 +389,7 @@ export function JudgmentSummaryCard({
       }
       if (typeof payload.asset_id === 'string') {
         const live = row.selected_floorplan_asset_id;
-        if (live != null && live !== payload.asset_id) {
+        if (row.floorplan_needs_refresh || (live !== undefined && live !== payload.asset_id)) {
           setStaleOverride(true);
           return;
         }
@@ -328,7 +427,7 @@ export function JudgmentSummaryCard({
         if (typeof payload.asset_id === 'string') {
           // 스탬프 카드 — 현재 선택 도면과 대조(#judgment-cta-revalidate).
           const live = row.selected_floorplan_asset_id;
-          if (live != null && live !== payload.asset_id) {
+          if (row.floorplan_needs_refresh || (live !== undefined && live !== payload.asset_id)) {
             setStaleOverride(true);
             return;
           }
@@ -361,131 +460,107 @@ export function JudgmentSummaryCard({
   }
 
   return (
-    <CardShell accent={style.accent} labelledBy={titleId}>
-      <CardHeader
-        icon={<IconScale size={17} aria-hidden />}
-        title={payload.title}
-        titleId={titleId}
-      />
-
-      <div className="a2ui-verdict" role="status" style={style.verdictVars}>
+    <CardShell accent={stale ? 'neutral' : style.accent} labelledBy={titleId}>
+      <div className="a2ui-verdict" role="status" style={stale ? undefined : style.verdictVars}>
         <span className="a2ui-verdict__icon">{style.icon}</span>
-        <span className="a2ui-verdict__label">{style.label}</span>
-        <Text size="sm" c="var(--jippin-brand-copy)">
-          {staleFloorplan
-            ? '이전에 올렸던 도면 기준'
-            : staleSelection
-              ? '이전에 고른 벽·창호 기준'
-              : payload.rule_backed
-                ? '법령 기준 사전검토'
-                : '자동 분석만 거친 예비 결과예요.'}
-        </Text>
+        <div>
+          <Text size="sm" fw={600}>
+            {staleFloorplan
+              ? '이전에 올렸던 도면 기준'
+              : stale
+                ? '이전에 고른 벽·창호 기준'
+                : payload.rule_backed
+                  ? '사전검토 결과 · 법령 기준'
+                  : '자동 분석만 거친 예비 결과예요.'}
+          </Text>
+          <Title order={2} id={titleId}>{style.label}</Title>
+        </div>
       </div>
-
-      <Text size="md" mt="xs" c="var(--jippin-brand-ink)">
-        {payload.summary}
-      </Text>
-
-      {risks.length > 0 ? (
-        <Stack gap={6} mt="sm">
-          <Text size="sm" fw={600}>확인할 점</Text>
-          <ul className="a2ui-risks">
-            {risks.map((risk, index) => (
-              <li key={index} className="a2ui-risks__item">
-                {risk}
+      <div className="verdict-content">
+        {current && (
+          <ol className="verdict-targets" aria-label="검토한 곳">
+            {current.targets.map(({ label, number }) => (
+              <li key={number} className="plan-target">
+                <span className="plan-number">{number}</span>
+                {label}
               </li>
             ))}
-          </ul>
-        </Stack>
-      ) : null}
+          </ol>
+        )}
 
-      <CardRule />
+        <div>
+          <Text>{reason}</Text>
+          {criteria.length > 0 && (
+            <details>
+              <summary>검토 기준 {criteria.length}개 보기</summary>
+              <ul>
+                {criteria.map((criterion) => <li key={criterion}>{criterion}</li>)}
+              </ul>
+            </details>
+          )}
+        </div>
+        {!stale && <BeforeWork checks={checks} />}
 
-      {/* 1차 액션 = 리포트 보기(jippin filled). 결과 카드의 다음 행동은 '리포트' 다 —
-          판정·근거·도면·견적을 한 화면에서 보고 PDF 로 받는 곳. 상담은 리포트 화면이
-          코랄 CTA 로 이어받으므로(한 화면 코랄 1회) 여기서는 2차(light)로 둔다. */}
-      <div className="a2ui-actions">
-        {reportHref ? (
-          <Button
-            component={Link}
-            href={reportHref}
-            data-inline-report
-            onClick={(e: React.MouseEvent<HTMLAnchorElement>) => void handleReportClick(e)}
-            loading={checkingReport}
-            mih={44}
-            color="jippin"
-            radius="md"
-            leftSection={<IconReportAnalytics size={18} aria-hidden />}
-            rightSection={<IconArrowRight size={16} aria-hidden />}
-          >
-            사전검토 리포트 보기
-          </Button>
-        ) : null}
-
-        {/* 상담 인입 — 결과를 본 직후 전문가 상담으로 자연스럽게 잇는다. 클릭하면 같은
-            대화 화면에서 빠른 상담폼이 펼쳐지고, 주소 등은 이미 세션이 알고 있어 바로 제출.
-            도면이 교체된 옛 결과 카드에서는 CTA 를 막는다 — 상담 lead 에는 세션의 **현재**
-            도면이 자동 첨부되므로, 옛 결론 + 새 도면이 섞여 나가는 인입을 차단한다
-            (#judgment-asset-stamp). 새 검토를 마친 최신 결과 카드가 CTA 를 잇는다. */}
         {stale ? (
-          <Text size="sm" c="dimmed" mb="sm" style={{ lineHeight: 1.55 }}>
+          <Text size="sm" c="var(--jippin-brand-copy)">
             {staleFloorplan
               ? '새 도면 검토 후 상담을 신청해 주세요.'
               : '바뀐 선택으로 다시 검토한 뒤 상담을 신청해 주세요.'}
           </Text>
-        ) : consultSubmitted ? (
-          <Text size="sm" c="var(--jippin-brand-copy)" mb="sm" style={{ lineHeight: 1.55 }}>
-            상담이 접수됐어요. 영업일 기준 1일 안에 연락드릴게요.
-          </Text>
-        ) : showConsult ? (
-          <Stack gap="xs" mb="sm">
-            <Text size="sm" fw={600} c="var(--jippin-brand-ink)">
-              전문가 상담 신청
-            </Text>
-            <QuickPrecheckConsultForm
-              prefillAddress={prefillAddress}
-              fromSession={
-                typeof payload.session_id === 'string' ? payload.session_id : undefined
-              }
-              expectedFloorplanAssetId={
-                typeof payload.asset_id === 'string'
-                  ? payload.asset_id
-                  : legacyExpectedAssetId
-              }
-              expectedSelectionKey={stampedSelectionKey}
-              ctaId="precheck_report"
-              onSubmitted={() => setConsultSubmitted(true)}
-            />
-          </Stack>
-        ) : reportHref ? (
-          // 리포트가 있으면 상담은 2차(light) — 코랄 전환 CTA 는 리포트 화면 하단 1회로 모은다.
-          <Button
-            mih={44}
-            variant="light"
-            color="jippin"
-            radius="md"
-            leftSection={<IconHeadset size={18} aria-hidden />}
-            onClick={() => void handleConsultClick()}
-            disabled={checkingConsult}
-          >
-            전문가 상담 신청하기
-          </Button>
         ) : (
-          // 리포트가 아직 없는 예비 결과에서는 상담이 이 화면의 유일한 전환 액션 —
-          // 공용 CtaButton(coral, 화면당 1회) 위계를 그대로 쓴다(AGENTS §4.8.1).
-          <CtaButton
-            mih={44}
-            leftSection={<IconHeadset size={18} aria-hidden />}
-            onClick={() => void handleConsultClick()}
-            disabled={checkingConsult}
-          >
-            전문가 상담 신청하기
-          </CtaButton>
+          <div className="verdict-actions">
+            {reportHref && (
+              <Button
+                component={Link}
+                href={reportHref}
+                data-inline-report
+                onClick={(e: React.MouseEvent<HTMLAnchorElement>) => void handleReportClick(e)}
+                loading={checkingReport}
+                h={48}
+                size="md"
+                color="jippin"
+                rightSection={<IconArrowRight size={16} aria-hidden />}
+              >
+                자세한 리포트 보기
+              </Button>
+            )}
+            {consultSubmitted ? (
+              <Text size="sm" role="status">
+                상담이 접수됐어요. 영업일 기준 1일 안에 연락드릴게요.
+              </Text>
+            ) : showConsult ? (
+              <Stack gap="xs">
+                <Text fw={600}>어디로 연락드릴까요?</Text>
+                <QuickPrecheckConsultForm
+                  prefillAddress={prefillAddress}
+                  fromSession={sessionIdForKey}
+                  expectedFloorplanAssetId={
+                    typeof payload.asset_id === 'string'
+                      ? payload.asset_id
+                      : legacyExpectedAssetId
+                  }
+                  expectedSelectionKey={stampedSelectionKey}
+                  ctaId="precheck_report"
+                  onSubmitted={() => setConsultSubmitted(true)}
+                />
+              </Stack>
+            ) : (
+              <Button
+                h={48}
+                size="md"
+                variant="outline"
+                color="jippin"
+                leftSection={<IconHeadset size={18} aria-hidden />}
+                onClick={() => void handleConsultClick()}
+                loading={checkingConsult}
+              >
+                전문가에게 물어보기
+              </Button>
+            )}
+          </div>
         )}
+        <Text className="a2ui-legal">{LEGAL_NOTICE_TEXT}</Text>
       </div>
-
-      {/* 결과 화면 법적 고지 — 봉인된 SSOT 문구 그대로(TYPOGRAPHY §4.5/BRAND §6, 단축 금지). */}
-      <Text className="a2ui-legal">{LEGAL_NOTICE_TEXT}</Text>
     </CardShell>
   );
 }

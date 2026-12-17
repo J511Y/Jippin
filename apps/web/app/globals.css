@@ -2700,25 +2700,138 @@ a[data-faq-row]:focus-visible {
   }
 }
 
-/* 판정은 한 줄로, 확인할 내용은 별도의 짧은 목록으로 이어진다. */
+/* 판정 결과에만 상태색 면을 쓴다. 오래된 결과는 중립색과 기준 문구로 구분한다. */
+.a2ui-card__body:has(> .a2ui-verdict) {
+  padding: 0;
+}
+
 .a2ui-verdict {
   display: flex;
-  flex-wrap: wrap;
+  gap: var(--mantine-spacing-sm);
   align-items: center;
-  gap: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-md) var(--mantine-spacing-lg);
+  background: var(--a2ui-accent-soft);
+  color: var(--a2ui-verdict-fg, var(--jippin-brand-ink));
+}
+
+.a2ui-verdict :is(h2, p) {
+  color: inherit;
+}
+
+.a2ui-verdict h2 {
+  font-size: var(--jippin-fz-display);
+  font-weight: 700;
 }
 
 .a2ui-verdict__icon {
   display: inline-flex;
-  flex-shrink: 0;
-  color: var(--a2ui-verdict-fg, var(--jippin-brand-ink));
+  flex: none;
 }
 
-.a2ui-verdict__label {
-  font-size: var(--mantine-font-size-lg);
-  font-weight: 700;
-  line-height: 1.2;
-  color: var(--a2ui-verdict-fg, var(--jippin-brand-ink));
+.verdict-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mantine-spacing-md);
+  padding: var(--mantine-spacing-lg);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  color: var(--jippin-brand-ink);
+}
+
+.verdict-content > .a2ui-legal {
+  padding-top: var(--mantine-spacing-sm);
+  border-top: 1px solid var(--jippin-brand-border);
+}
+
+.verdict-targets,
+.verdict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.verdict-targets li {
+  padding: calc(var(--mantine-spacing-xs) / 2) var(--mantine-spacing-sm) calc(var(--mantine-spacing-xs) / 2) calc(var(--mantine-spacing-xs) / 2);
+  border: 1px solid var(--jippin-brand-border);
+  border-radius: 999px;
+  background: var(--jippin-brand-surface);
+}
+
+.verdict-content details {
+  font-size: var(--mantine-font-size-sm);
+  color: var(--jippin-brand-copy);
+}
+
+.verdict-content summary {
+  cursor: pointer;
+  font-weight: 600;
+  min-height: 44px;
+  padding-block: var(--mantine-spacing-sm);
+  color: var(--jippin-brand-ink);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.verdict-checks ol,
+.verdict-content details ul {
+  display: grid;
+  gap: var(--mantine-spacing-xs);
+  margin: 0;
+  padding-left: var(--mantine-spacing-lg);
+  color: var(--jippin-brand-ink);
+  font-size: var(--mantine-font-size-sm);
+}
+
+.verdict-checks ol {
+  list-style: decimal outside;
+}
+
+.verdict-content details ul {
+  list-style: disc outside;
+}
+
+.verdict-checks > p {
+  margin-bottom: var(--mantine-spacing-xs);
+}
+
+.verdict-checks li {
+  padding-left: calc(var(--mantine-spacing-xs) / 2);
+}
+
+.verdict-checks li::marker {
+  color: var(--jippin-brand-copy);
+  font-weight: 600;
+}
+
+.verdict-actions > div {
+  flex-basis: 100%;
+}
+
+@media (max-width: 36em) {
+  .a2ui-verdict,
+  .verdict-content {
+    padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  }
+
+  .verdict-content {
+    gap: var(--mantine-spacing-xs);
+  }
+
+  .verdict-checks ol {
+    gap: calc(var(--mantine-spacing-xs) / 2);
+  }
+
+  .verdict-checks > p {
+    margin-bottom: calc(var(--mantine-spacing-xs) / 2);
+  }
+
+  .verdict-actions > * {
+    width: 100%;
+  }
 }
 
 .a2ui-risks {
