@@ -6,7 +6,7 @@
  * 운영 세션에서 부동산 앱(네이버 등)의 작은 평면도·단지 배치도처럼 벽이 선 하나로만
  * 그려진 그림이나 흐릿한 사진을 올리는 사용자가 반복됐다 — 세그멘테이션이 벽 두께를
  * 읽지 못해 후보 0 / 평면도 아님으로 끝난다. 글로만 "단위세대 평면도"를 설명하면
- * 와닿지 않아, 실제 예시 사진 2장을 썸네일로 보여 주고(클릭 → 확대·핀치줌 라이트박스)
+ * 와닿지 않아, 같은 도면의 전체와 잘린 예시를 나란히 보여 주고(전체 사진은 확대·핀치줌)
  * 촬영 조건(전체가 보이게·선명하게)을 함께 안내한다.
  *
  * 라이트박스는 yet-another-react-lightbox(+zoom/captions 플러그인) — 핀치·휠·더블탭 줌,
@@ -15,8 +15,8 @@
  * 카드마다 같은 예시를 보여 준다.
  */
 
-import { List, Stack, Text } from '@mantine/core';
-import { IconZoomIn } from '@tabler/icons-react';
+import { useReducedMotion } from '@mantine/hooks';
+import { IconCheck, IconX, IconZoomIn } from '@tabler/icons-react';
 import { useState } from 'react';
 import Lightbox from 'yet-another-react-lightbox';
 import Captions from 'yet-another-react-lightbox/plugins/captions';
@@ -81,58 +81,31 @@ export function FloorplanSampleGuide() {
   // 열려 있는 예시의 index. -1 = 닫힘.
   const [index, setIndex] = useState(-1);
 
+  const motion = useReducedMotion();
+  const sample = FLOORPLAN_SAMPLES[0]!;
+  const photo = (cropped = false) => (
+    <span className="a2ui-sample__frame" data-crop={cropped || undefined}>
+      {/* eslint-disable-next-line @next/next/no-img-element -- 공개된 촬영 예시 한 장을 동일 조건으로 비교한다. */}
+      <img src={sample.thumb} alt="" width={640} height={Math.round(640 * sample.height / sample.width)}
+        decoding="async" className="a2ui-sample__img" />
+      {!cropped && <span className="a2ui-sample__zoom" aria-hidden><IconZoomIn size={16} /></span>}
+    </span>
+  );
   return (
-    <Stack gap="xs" data-testid="floorplan-sample-guide">
-      <Text size="sm" fw={600} c="var(--jippin-brand-ink)" style={{ wordBreak: 'keep-all' }}>
-        단위세대 평면도 예시
-      </Text>
-      <div className="a2ui-samples__grid">
-        {FLOORPLAN_SAMPLES.map((sample, i) => (
-          // 썸네일 전체가 버튼(터치 타깃 ≥44px). 이름은 라벨 + '크게 보기' — 그림 설명(alt)은
-          // 라이트박스 이미지에 싣는다(버튼 이름이 길어지지 않게).
-          <button
-            key={sample.src}
-            type="button"
-            className="a2ui-sample"
-            onClick={() => setIndex(i)}
-            aria-label={`${sample.label} 크게 보기`}
-          >
-            <span className="a2ui-sample__frame">
-              {/* 즉시 로드(lazy 아님) — 카드는 보통 스레드 맨 아래 화면 안에 뜨는데, lazy 면
-                  첫 페인트에서 1~2초 빈 프레임이 보였다. 썸네일 2장 ≈95KB 이고 같은 URL 이라
-                  이후 카드는 캐시로 무료. */}
-              {/* eslint-disable-next-line @next/next/no-img-element -- public 정적 썸네일 2장(고정 크기, next/image 최적화 불필요) */}
-              <img
-                src={sample.thumb}
-                alt=""
-                width={640}
-                height={Math.round((640 * sample.height) / sample.width)}
-                decoding="async"
-                className="a2ui-sample__img"
-              />
-              <span className="a2ui-sample__zoom" aria-hidden>
-                <IconZoomIn size={14} />
-              </span>
-            </span>
-            <Text
-              component="span"
-              size="xs"
-              c="var(--jippin-brand-copy)"
-              style={{ wordBreak: 'keep-all' }}
-            >
-              {sample.label}
-            </Text>
-          </button>
-        ))}
+    <div className="chat-photo__samples" data-testid="floorplan-sample-guide">
+      <div role="group" aria-label="단위세대 평면도 촬영 예시" className="a2ui-samples__grid">
+        <button className="a2ui-sample" type="button" onClick={() => setIndex(0)}
+          aria-label="집 전체가 선명한 촬영 예시 크게 보기">
+          {photo()}
+          <span className="chat-photo__caption">
+            <IconCheck size={18} aria-hidden />집 전체가 선명해요
+          </span>
+        </button>
+        <div className="a2ui-sample">
+          {photo(true)}
+          <span className="chat-photo__caption"><IconX size={18} aria-hidden />일부가 잘렸어요</span>
+        </div>
       </div>
-      <List size="sm" spacing={4} c="var(--jippin-brand-copy)" style={{ wordBreak: 'keep-all' }}>
-        <List.Item>
-          관리사무소에서 <strong>벽 두께</strong>가 표시된 우리 집 평면도를 받으세요.
-        </List.Item>
-        <List.Item>
-          사진은 <strong>전체가 잘리지 않게</strong>, 글자가 <strong>선명하게</strong> 나오도록 찍어 주세요.
-        </List.Item>
-      </List>
       <Lightbox
         open={index >= 0}
         index={index < 0 ? 0 : index}
@@ -146,6 +119,7 @@ export function FloorplanSampleGuide() {
           description: s.description
         }))}
         plugins={[Zoom, Captions]}
+        animation={motion ? { fade: 0, swipe: 0, zoom: 0 } : undefined}
         // 핀치·휠·더블탭 줌. 확대 원본이 1600px 이라 픽셀비 4 까지 허용한다.
         zoom={{ maxZoomPixelRatio: 4, scrollToZoom: true }}
         carousel={{ finite: true }}
@@ -153,6 +127,6 @@ export function FloorplanSampleGuide() {
         captions={{ descriptionTextAlign: 'start' }}
         labels={LIGHTBOX_LABELS}
       />
-    </Stack>
+    </div>
   );
 }

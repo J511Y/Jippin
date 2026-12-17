@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@/test-utils';
+import { cleanup, fireEvent, render, screen, waitFor } from '@/test-utils';
 import type { ReviewForm, SessionResponse } from '@/lib/sessions/api';
 import { ChatActionsProvider } from './chat-actions';
 import { ReviewPanel } from './ReviewPanel';
@@ -39,16 +39,44 @@ function panel(review: ReviewForm | null, changes: Record<string, unknown> = {})
 }
 
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
-const choose = (name: string) => fireEvent.click(screen.getByRole('button', {name}));
+function choose(name: string) {
+  const option = screen.queryByRole('radio', { name });
+  if (option) fireEvent.click(option);
+  fireEvent.click(screen.getByRole('button', { name: option ? '다음' : name }));
+}
 const noReport = () => expect(screen.queryByText('리포트 만들기')).toBeNull();
 
 describe('대장 확인과 선택 부위 검토', () => {
+  it.each([true, false])('첨부와 세대가 확인되면 도면을 다시 받지 않고 대장만 다시 요청한다 (동 구분 없음 %s)', (single) => {
+    const address = single
+      ? { road_address: '가상로 10', unit_ho: '1203호', building_identity: { dong_absent: true } }
+      : session.address;
+    const info = { id: 'session', work_enabled: true, register_state: {status:'failed'}, address };
+    const view = render(panel(null, info));
+    expect(screen.queryByLabelText('동')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '대장만 다시 확인' }));
+    expect(send).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledWith(
+      (single ? '동 구분이 없어요.' : '101동') + ' 1203호예요. 건축물대장도 확인해 주세요.',
+      undefined, { address_revision: 'place', unit_ho: '1203',
+        ...(single ? { dong_absent: true } : { building_dong: '101' }) }
+    );
+    view.rerender(panel(null, { ...info, address: { ...address, unit_ho: null } }));
+    expect(screen.queryByText('대장만 다시 확인')).toBeNull();
+    expect(screen.getByLabelText('호수')).toBeTruthy();
+    noReport();
+  });
+
   it('조회 중에는 기다리고 전유부 층과 해당 동 세대수를 확인하면 필요한 질문만 한다', () => {
     const view = render(panel({status:'pending', message:'대기'}, {register_state:{status:'querying'}}));
     expect(screen.getByText(/건축물대장 확인 중/)).toBeTruthy();
     noReport();
     view.rerender(panel(form));
-    expect(screen.getByText(/전유부 확인 · 12층 · 표제부 기준 이 동 135세대/)).toBeTruthy();
+    const toggle = screen.getByRole('button', {name:/건축물대장을 확인했어요/});
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(toggle);
+    expect(screen.getByText('12층')).toBeTruthy();
+    expect(screen.getByText('이 동 세대수').nextElementSibling?.textContent).toBe('135세대 (표제부 기준)');
     expect(screen.queryByText(/계단실은/)).toBeNull();
     choose('실내와 발코니 사이');
     noReport();
@@ -80,7 +108,7 @@ describe('대장 확인과 선택 부위 검토', () => {
     choose('다시 답하기'); choose('잘 모르겠어요');
     noReport();
     expect(send).not.toHaveBeenCalled();
-    choose('전문가 상담');
+    choose('전문가에게 물어보기');
     expect(send).toHaveBeenCalledWith('전문가 확인을 받고 싶어요.');
     view.rerender(panel({status:'hold',message:'전유부 확인 필요'}));
     expect(screen.getByText('전유부 확인 필요')).toBeTruthy();
@@ -133,10 +161,104 @@ describe('대장 확인과 선택 부위 검토', () => {
     choose('실내와 발코니 사이');
     const floor = screen.getByLabelText('세대 층');
     fireEvent.change(floor,{target:{value:'0'}});
-    expect((screen.getByRole('button',{name:'다음'}) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button',{name:'다음'}) as HTMLButtonElement).disabled).toBe(false);
+    choose('다음');
+    expect(screen.getByRole('alert').textContent).toContain('1부터 200');
+    expect(document.activeElement).toBe(floor);
+    expect(floor.getAttribute('aria-describedby')).toContain(screen.getByRole('alert').id);
     fireEvent.change(floor,{target:{value:'2'}});
     choose('다음'); choose('아니요'); choose('리포트 만들기');
     expect(send).toHaveBeenCalledWith(expect.stringContaining('세대 층 2층'),expect.any(Function),
       {review:{revision:'where',answers:{boundary:'inner',floor:'2',sprinkler:'no'}}});
+  });
+});
+
+describe('지금 필요한 질문', () => {
+  it('보기만 바꿀 때는 보내지 않고, 빈 답에는 포커스와 안내를 놓는다', () => {
+    render(panel(form));
+    expect(screen.getByRole('progressbar').getAttribute('max')).toBe('5');
+    choose('다음');
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: '실내와 발코니 사이' }));
+    expect(screen.getByRole('alert').textContent).toContain('골라');
+    fireEvent.click(screen.getByRole('radio', { name: '바깥 창' }));
+    fireEvent.click(screen.getByRole('radio', { name: '실내와 발코니 사이' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('어느 창인가요?')).toBeTruthy();
+    expect(send).not.toHaveBeenCalled();
+    choose('다음');
+    expect(screen.getByText('물이 닿나요?')).toBeTruthy();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('건너뛴 필수 항목은 독립적인 질문 뒤에 다시 확인하고 한꺼번에 제출한다', () => {
+    render(panel({ ...form, questions: [...form.questions, {
+      key:'history', label:'허가 이력', title:'같은 부위인가요?', when:{},
+      options:[{value:'different', label:'다른 부위예요'}]
+    }] }));
+    choose('건너뛰기');
+    expect(screen.getByText('같은 부위인가요?')).toBeTruthy();
+    choose('다른 부위예요');
+    noReport();
+    expect(send).not.toHaveBeenCalled();
+    choose('남은 질문 보기');
+    choose('바깥 창');
+    expect(screen.getByText('다른 부위예요')).toBeTruthy();
+    choose('창호 수정');
+    choose('바깥 창');
+    expect(screen.getByText('다른 부위예요')).toBeTruthy();
+    choose('리포트 만들기');
+    expect(send).toHaveBeenCalledWith('창호 바깥 창 · 허가 이력 다른 부위예요\n이 내용으로 리포트를 만들어 주세요.',
+      expect.any(Function), {review:{revision:'where', answers:{history:'different',boundary:'outer'}}});
+  });
+
+  it('직접 적은 내용은 사용자 요청으로만 보내고 실패해도 초안을 유지한다', async () => {
+    render(panel(form));
+    fireEvent.click(screen.getByRole('radio', { name: '직접 적을게요' }));
+    choose('대화로 보내기');
+    const field = screen.getByRole('textbox', { name: '궁금한 점' }) as HTMLTextAreaElement;
+    expect(document.activeElement).toBe(field);
+    expect(field.getAttribute('aria-describedby')).toContain(screen.getByRole('alert').id);
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.change(field, {target:{value:'바로 밖에 실외기실이 있어요.'}});
+    send.mockImplementationOnce((_, fail: () => void) => fail());
+    choose('대화로 보내기');
+    expect(send).toHaveBeenCalledWith('창호 질문이에요. 바로 밖에 실외기실이 있어요.', expect.any(Function));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('그대로'));
+    expect(field.value).toContain('실외기실');
+    noReport();
+  });
+
+  it('선택에 대응하는 창호 번호만 질문에 붙이고 주소가 달라지면 초기화한다', () => {
+    const js = {
+      wall_objects:[{id:'w',wall_type:'NON_LOAD_BEARING'}], window_objects:[{id:'a'}],
+      selected_walls:['w'], selected_windows:['a']
+    };
+    const view = render(panel(form, {judgment_schema:js}));
+    expect(view.container.querySelector('.plan-number')?.textContent).toBe('2');
+    choose('실내와 발코니 사이');
+    view.rerender(panel(form, {work_detail_revision:'next',judgment_schema:{...js,window_objects:[]}}));
+    expect(screen.getByText('어느 창인가요?')).toBeTruthy();
+    expect(view.container.querySelector('.plan-number')).toBeNull();
+  });
+
+  it('조회가 끝나지 않았거나 전유부 검증이 안 된 세대에 과거 질문을 끌어오지 않는다', () => {
+    const view = render(panel(form,{register_state:{status:'querying'}}));
+    expect(screen.queryByRole('radio')).toBeNull();
+    view.rerender(panel(form,{register_state:{status:'completed',verified:false,dong_households:123}}));
+    expect(screen.queryByText(/123세대/)).toBeNull();
+    expect(screen.queryByRole('radio')).toBeNull();
+    noReport();
+  });
+
+  it('검증한 값 중 0·없음과 미확인을 구분하고 동 없는 건물에는 세대수로 표시한다', () => {
+    render(panel(null,{
+      register_state:{status:'completed',verified:true,is_violation:false,permit_count:0,dong_households:null},
+      address:{unit_ho:'1203',building_identity:{dong_absent:true}}
+    }));
+    fireEvent.click(screen.getByRole('button',{name:/건축물대장을 확인했어요/}));
+    expect(screen.getByText('0건')).toBeTruthy();
+    expect(screen.getByText('없음')).toBeTruthy();
+    expect(screen.getByText('세대수').nextElementSibling?.textContent).toBe('미확인');
+    expect(screen.queryByText('이 동 세대수')).toBeNull();
   });
 });
