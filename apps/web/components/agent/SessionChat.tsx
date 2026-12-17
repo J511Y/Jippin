@@ -112,12 +112,24 @@ function Conversation({
   });
   const hasAddress = sessionRow ? Boolean(sessionRow.address_id) && sessionRow.work_can_search !== false : undefined;
   const hasConsultation = sessionRow?.status === 'handoff';
-  const hasReport = sessionRow?.has_report;
+  const [reviewSync, setReviewSync] = useState<'current' | 'waiting' | 'failed'>('current');
   const floorplanReplaced = sessionRow ? sessionRow.floorplan_replaced === true : undefined;
   const selectedFloorplanAssetId = sessionRow?.selected_floorplan_asset_id;
   const choosingAddress = useMemo(() => awaitingAddressPick(messages), [messages]);
 
   const busy = status === 'streaming';
+  const picking = Boolean(selection && selection.asset === selectedFloorplanAssetId);
+  const lastRequest = messages.findLast(message => message.role === 'user')?.content ?? '';
+  const reviewRun = Boolean(selectedFloorplanAssetId && busy && (
+    !sessionRow?.has_report || picking || lastRequest.endsWith('의 철거 가능성을 검토해 주세요.') ||
+    lastRequest.endsWith('리포트를 만들어 주세요.')
+  ));
+  // Keep the guard across the render in which the stream settles. Only a read
+  // started after that run may unlock the new questions and report together.
+  if (reviewRun && reviewSync !== 'waiting') setReviewSync('waiting');
+  const blockReview = picking || reviewRun || reviewSync !== 'current' ||
+    Boolean(selectedFloorplanAssetId && historyState === 'loading');
+  const hasReport = blockReview ? false : sessionRow?.has_report;
   useLayoutEffect(restoreChatViewport, [sessionId]);
 
   // 리포트는 대화 스크롤과 독립적으로 유지한다. 맨 아래로 이동하는 버튼만 스크롤을 따른다.
@@ -225,13 +237,18 @@ function Conversation({
   // (#session-refresh-sequencing). 카드 두 장이 연달아 업로드하면 refreshSession 이
   // 겹칠 수 있다.
   const sessionFetchSeq = useRef(0);
+  const runActive = useRef(busy);
   const refreshSession = useCallback((signal?: AbortSignal) => {
     const seq = ++sessionFetchSeq.current;
+    const afterRun = !runActive.current;
     return getSession(sessionId).catch(() => null).then((row) => {
       if (signal?.aborted || seq !== sessionFetchSeq.current) return;
       // 일시적인 갱신 실패로 이미 확인한 도면·리포트 버튼이 사라지지 않게 한다.
       const valid = row && isSessionSnapshot(row, sessionId);
       setSessionRow((known) => valid ? row : known ?? null);
+      if (afterRun && !runActive.current) {
+        setReviewSync(state => valid || state === 'current' ? 'current' : 'failed');
+      }
     });
   }, [sessionId]);
 
@@ -239,10 +256,12 @@ function Conversation({
   // 도면 브로드캐스트가, 이 탭이 재부착으로 기다린 런(useAgentStream #reattach-active-run)
   // 의 결과까지 반영하도록. 카드가 부르는 refreshSession 과 겹쳐도 시퀀스 가드가 정리한다.
   const wasBusy = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    runActive.current = busy;
+    if (reviewRun) ++sessionFetchSeq.current;
     if (wasBusy.current && !busy) void refreshSession();
     wasBusy.current = busy;
-  }, [busy, refreshSession]);
+  }, [busy, refreshSession, reviewRun]);
 
   // 대장 발급은 별도 워커에서 끝난다. 발급을 다시 요청하지 않고 결과만 갱신한다.
   const pendingRegister = sessionRow?.register_state?.status === 'querying';
@@ -340,6 +359,7 @@ function Conversation({
                 </Group>
               ) : null}
               <MessageThread
+                blockReview={blockReview}
                 messages={messages}
                 awaitingSession={!sessionRow || (historyState === 'loading' && messages.length === 0)}
                 restoredWorkId={historyState === 'ready' && initial?.work_attached
@@ -363,10 +383,20 @@ function Conversation({
               ) : sessionRow === undefined && !busy && historyState === 'ready' && messages.length > 0 ? (
                 <Text role="status">검토 상태를 확인하고 있어요.</Text>
               ) : null}
-              <div hidden={handoffOpen}>
-                <ReviewPanel previousMemo={previousMemo} picking={Boolean(selection && selection.asset === selectedFloorplanAssetId)} />
+              {reviewSync === 'failed' && !busy && (
+                <Group gap="xs">
+                  <Text role="alert">최신 검토 상태를 불러오지 못했어요.</Text>
+                  <Button variant="light" mih={44} onClick={() => {
+                    setReviewSync('waiting');
+                    void refreshSession();
+                  }}>검토 상태 다시 확인</Button>
+                </Group>
+              )}
+              {reviewSync === 'waiting' && !busy && <Text role="status">최신 검토 상태를 확인하고 있어요.</Text>}
+              <div hidden={handoffOpen || blockReview}>
+                <ReviewPanel previousMemo={previousMemo} />
               </div>
-              {handoffOpen && sessionRow?.review_form?.status === 'questions' && !hasReport && (
+              {!blockReview && handoffOpen && sessionRow?.review_form?.status === 'questions' && !hasReport && (
                 <button type="button" className="chat-inline-link" onClick={() => setReopenedReview(last.id)}>검토 질문으로 돌아가기</button>
               )}
               {stopping || stopNotice ? (
@@ -374,7 +404,7 @@ function Conversation({
                   {stopping ? '답변을 멈추고 있어요.' : stopNotice}
                 </Text>
               ) : null}
-              {!busy && !error && !stopNotice && !choosingAddress && sessionRow && historyState === 'ready' && (
+              {!blockReview && !busy && !error && !stopNotice && !choosingAddress && sessionRow && historyState === 'ready' && (
                 <FollowUpQuestions last={last} session={sessionRow} send={send} />
               )}
             </Box>
@@ -383,7 +413,7 @@ function Conversation({
           <Box className="chat-dock">
             <Box className="chat-column">
               {!choosingAddress && sessionRow && (
-                <ConversationContext session={sessionRow} draft={selection} answer={selection ? null : answer} />
+                <ConversationContext session={sessionRow} draft={selection} answer={blockReview ? null : answer} />
               )}
               <MessageComposer
                 onStop={stop}
