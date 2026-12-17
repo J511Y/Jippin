@@ -57,6 +57,7 @@ export interface RegisterState {
   unit_floor: string | null;
   dong_households: number | null;
   is_violation: boolean | null;
+  inspection_record?: 'completed_entry' | 'mentioned' | 'no_entry' | null;
   permit_count: number | null;
 }
 
@@ -77,6 +78,9 @@ export type ReviewForm =
       floor: number | null;
       questions: ReviewQuestion[];
       extrinsic_window: boolean;
+      unread_window_ids?: string[];
+      uncertain_window_ids?: string[];
+      drawing_boundary?: 'BALCONY_BOUNDARY' | 'EXTERIOR' | null;
       history: string[];
     };
 
@@ -297,4 +301,9 @@ export async function warmupSegmentation(): Promise<void> {
   } catch {
     // 워밍업은 부가 기능 — 실패를 사용자에게 전파하지 않는다.
   }
+}
+
+export async function resolveReviewAnswer(id: string, revision: string, key: string, note: string) {
+  const response = await apiClient.post<{value: string | null}>(`/sessions/${id}/review/answer`, {revision, key, note});
+  return response.data.value;
 }

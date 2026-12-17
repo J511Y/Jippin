@@ -136,7 +136,11 @@ async def confirm_address_impl(
 
 
 def build_consultation_handoff_spec(
-    *, reason: str | None, prefill_address: str | None, session_id: uuid.UUID
+    *,
+    reason: str | None,
+    prefill_address: str | None,
+    session_id: uuid.UUID,
+    prefill_message: str | None = None,
 ) -> dict[str, Any]:
     """상담 인입 카드(ConsultationHandoff) json-render spec — 서버 구성(LLM 미관여).
 
@@ -147,6 +151,8 @@ def build_consultation_handoff_spec(
     props: dict[str, Any] = {"from_session": str(session_id)}
     if isinstance(reason, str) and reason.strip():
         props["reason"] = reason.strip()
+    if prefill_message:
+        props["prefill_message"] = prefill_message
     if isinstance(prefill_address, str) and prefill_address.strip():
         props["prefill_address"] = prefill_address.strip()
     return {
@@ -160,6 +166,7 @@ async def set_completion_decision_impl(
     session_id: uuid.UUID,
     completion_decision: str,
     reason: str | None = None,
+    prefill_message: str | None = None,
     run_context: "RunContext | None" = None,
     run_id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
@@ -232,7 +239,10 @@ async def set_completion_decision_impl(
         except Exception:  # noqa: BLE001 - 주소 조회 실패는 prefill 없이 진행
             prefill_address = None
         spec = build_consultation_handoff_spec(
-            reason=reason, prefill_address=prefill_address, session_id=session_id
+            reason=reason,
+            prefill_address=prefill_address,
+            session_id=session_id,
+            prefill_message=prefill_message,
         )
         try:
             await emit_ui_component_impl(

@@ -24,6 +24,7 @@ from ..schemas.sessions import (
     SessionReportPdfResponse,
     SessionReportResponse,
     SessionResponse,
+    WrittenReviewAnswer,
 )
 from ..services import estimate, main_flow, report_content, report_pdf
 from ..services.floorplan_regions import distinct_regions
@@ -84,7 +85,7 @@ async def get_session(
     if js.get("register_request"):
         js = await RegisterSession(
             session_id, requester.user_id, requester.is_anonymous
-        ).refresh(js, address)
+        ).refresh(js, address, persist_completed=row.get("rule_eval_result") is None)
         row["judgment_schema"] = js
     if row.get("selected_floorplan_asset_id"):
         row["selected_region_evidence"] = review.selected_evidence(js)
@@ -98,6 +99,7 @@ async def get_session(
             "dong_households": report_content.heading_households(js, address),
             "is_violation": detail.get("is_violation") if detail else None,
             "permit_count": detail.get("permit_count") if detail else None,
+            "inspection_record": detail.get("inspection_record") if detail else None,
             "verified": bool(detail and detail.get("exclusive_verified")),
         }
     if row.get("rule_eval_result") is None:
@@ -210,3 +212,26 @@ async def issue_session_report_pdf(
         owner_is_anonymous=requester.is_anonymous,
     )
     return SessionReportPdfResponse(**result)
+
+
+@router.post("/{session_id}/review/answer")
+async def resolve_written_review(
+    session_id: uuid.UUID,
+    payload: WrittenReviewAnswer,
+    requester: RequestUser = Depends(require_supabase_request_user),
+) -> dict[str, str | None]:
+    from ..agent.written_answers import resolve
+    from ..errors import ZippinException
+
+    session = await get_session(session_id, requester)
+    form = session.review_form or {}
+    question = next(
+        (q for q in form.get("questions", []) if q["key"] == payload.key), None
+    )
+    if not question or payload.revision != form.get("revision"):
+        raise ZippinException(
+            "검토 항목이 바뀌었어요. 현재 질문을 확인해 주세요.",
+            code="REVIEW_STALE",
+            http_status=409,
+        )
+    return {"value": await resolve(question, payload.note)}

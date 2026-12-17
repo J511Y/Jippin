@@ -23,7 +23,7 @@ import {
 import Link from 'next/link';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import { awaitingAddressPick } from '@/components/a2ui/presentation';
+import { a2uiRootType, awaitingAddressPick } from '@/components/a2ui/presentation';
 import { ChatActionsProvider, isSessionSnapshot, type AnswerDraft, type SelectionDraft } from '@/components/agent/chat-actions';
 import { trackPrecheckSessionStart } from '@/lib/analytics/sessions-funnel';
 import { ensureAnonymousSession } from '@/lib/leads/ensure-anonymous-session';
@@ -160,6 +160,16 @@ function Conversation({
   // 이전 답변이나 도면을 읽는 동안 새 토큰이 와도 스크롤을 빼앗지 않는다.
   // 직접 질문을 보내거나 하단에 있을 때만 대화 영역 내부를 따라간다.
   const last = messages.at(-1);
+  // Earlier releases stored the resident's note as a chat message only. Carry it
+  // into an editable consultation memo, never back into the rule engine as facts.
+  const [reopenedReview, setReopenedReview] = useState<string | null>(null);
+  const handoffOpen = last?.role === 'assistant' && reopenedReview !== last.id &&
+    (last.dynamics ?? (last.dynamic ? [last.dynamic] : [])).some(card => a2uiRootType(card) === 'ConsultationHandoff');
+  const prior = messages.at(-2);
+  const legacySuffix = '\n미확인 답변을 남겨 주세요.';
+  const previousMemo = last?.role === 'assistant' && last.content.includes('답변을 남겼어요.') &&
+    prior?.role === 'user' && !prior.replyRetired && prior.content.endsWith(legacySuffix)
+    ? prior.content.slice(0, -legacySuffix.length) : undefined;
   const followThread = useCallback(() => {
     if (expandedPlan) return;
     const el = scrollRef.current;
@@ -353,7 +363,12 @@ function Conversation({
               ) : sessionRow === undefined && !busy && historyState === 'ready' && messages.length > 0 ? (
                 <Text role="status">검토 상태를 확인하고 있어요.</Text>
               ) : null}
-              <ReviewPanel picking={Boolean(selection && selection.asset === selectedFloorplanAssetId)} />
+              <div hidden={handoffOpen}>
+                <ReviewPanel previousMemo={previousMemo} picking={Boolean(selection && selection.asset === selectedFloorplanAssetId)} />
+              </div>
+              {handoffOpen && sessionRow?.review_form?.status === 'questions' && !hasReport && (
+                <button type="button" className="chat-inline-link" onClick={() => setReopenedReview(last.id)}>검토 질문으로 돌아가기</button>
+              )}
               {stopping || stopNotice ? (
                 <Text size="sm" role="status" className="chat-stop-notice">
                   {stopping ? '답변을 멈추고 있어요.' : stopNotice}

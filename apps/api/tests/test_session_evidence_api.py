@@ -154,3 +154,65 @@ def test_identical_detections_are_one_position_but_conflicts_still_block():
     assert not review._valid_ids(
         {"selected_walls": ["w"], "wall_objects": conflict}, "wall"
     )
+
+
+@pytest.mark.parametrize("boundary", ["EXTERIOR", "BALCONY_BOUNDARY", "UNCERTAIN"])
+def test_form_uses_selected_window_evidence_and_only_asks_for_missing_facts(
+    monkeypatch, boundary
+):
+    detail = {"exclusive_verified": True, "unit_floor": "2층"}
+    monkeypatch.setattr(review.report_content, "current_register", lambda *args: detail)
+    js = {
+        "selected_windows": ["w"],
+        "window_objects": [{"id": "w"}],
+        "vlm_supplement": {
+            "confidence": 0.8,
+            "region_assessments": [
+                {"region_id": "w", "assessment": boundary, "location": "창"}
+            ],
+        },
+    }
+    data = review.form(
+        "session",
+        "asset",
+        js,
+        {"road_address": "서울 가상로 12", "building_dong": "101", "unit_ho": "203"},
+    )
+    keys = [q["key"] for q in data["questions"]]
+    assert ("boundary" in keys) == (boundary == "UNCERTAIN")
+    if boundary == "UNCERTAIN":
+        assert data["uncertain_window_ids"] == ["w"]
+        return
+    inner = boundary == "BALCONY_BOUNDARY"
+    text = (
+        "스프링클러 건너뜀\n" if inner else ""
+    ) + "이 내용으로 리포트를 만들어 주세요."
+    submission = {
+        "revision": data["revision"],
+        "answers": {"sprinkler": "_skip"} if inner else {},
+        "message": text,
+    }
+    facts = review.checked_answers(data, submission)
+    assert facts["window_demolition_boundary"] == boundary
+    assert facts["balcony_attached"] == inner
+    assert (
+        review.checked_answers(data, {**submission, "answers": {"boundary": "inner"}})
+        is None
+    )
+
+
+def test_focus_only_unassessed_selected_geometry():
+    from src.agent.selected_regions import missing_regions
+
+    item = {"coords": [{"x": 1, "y": 2}, {"x": 3, "y": 4}, {"x": 3, "y": 2}]}
+    js = {
+        "selected_windows": ["a", "b"],
+        "window_objects": [{**item, "id": rid} for rid in ("a", "b", "c")],
+        "vlm_supplement": {
+            "confidence": 0.78,
+            "region_assessments": [{"region_id": "a", "assessment": "UNCERTAIN"}],
+        },
+    }
+    assert [r["region_id"] for r in missing_regions(js)] == ["b"]
+    js["vlm_supplement"]["confidence"] = 0.2
+    assert not missing_regions(js)

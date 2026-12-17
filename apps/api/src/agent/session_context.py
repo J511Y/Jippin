@@ -323,9 +323,11 @@ def build_session_state_context(
     if detail:
         floor_value = _data(str(detail.get("unit_floor") or "미확인"))
         if detail.get("exclusive_verified"):
+            history_count = detail.get("permit_count")
+            history = f"{history_count}건" if type(history_count) is int else "미확인"
             lines.append(
                 f"- 전유부 확인. 층 {floor_value}, 위반 표시 {bool(detail.get('is_violation'))}, "
-                f"행위허가 이력 {detail.get('permit_count',0)}건. 재발급하지 말 것."
+                f"이 세대 행위허가·사용검사 이력 {history}. 재발급하지 말 것."
             )
         else:
             lines.append(

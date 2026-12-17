@@ -196,3 +196,9 @@ class SessionResponse(BaseModel):
                 out["verdict_revision"] = verdict_revision(out.get("rule_evaluated_at"))
             return out
         return data
+
+
+class WrittenReviewAnswer(BaseModel):
+    revision: str = Field(min_length=1, max_length=64)
+    key: str = Field(min_length=1, max_length=32)
+    note: str = Field(min_length=1, max_length=160)
