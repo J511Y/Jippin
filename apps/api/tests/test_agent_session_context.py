@@ -42,6 +42,100 @@ def test_includes_address_and_floor() -> None:
     assert "다시 묻지" in ctx
 
 
+@pytest.mark.parametrize(
+    "extra,known,needed",
+    [
+        ({}, "", "동, 호수 또는 라인"),
+        ({"building_dong": "106동"}, "106동", "호수 또는 라인"),
+        ({"building_identity": {"unit_line": "4"}}, "04라인", "동"),
+        ({"unit_ho": "1504호"}, "1504호 04라인", "동"),
+        (
+            {
+                "building_dong": "106",
+                "unit_ho": "104호",
+                "building_identity": {"unit_line": "01"},
+            },
+            "106동 104호 04라인",
+            "",
+        ),
+        (
+            {"building_dong": "제0106동", "building_identity": {"unit_line": "4라인"}},
+            "106동 04라인",
+            "정확한 호수",
+        ),
+        (
+            {"building_dong": "A", "building_identity": {"unit_line": "12"}},
+            "A동 12라인",
+            "정확한 호수",
+        ),
+        (
+            {
+                "building_dong": "A동",
+                "unit_ho": "04",
+                "building_identity": {"unit_line": "04"},
+            },
+            "A동",
+            "호수 또는 라인",
+        ),
+    ],
+)
+def test_session_names_confirmed_units_and_asks_only_for_missing_fields(
+    extra, known, needed
+):
+    ctx = build_session_state_context({}, {"road_address": "예시로 106", **extra})
+    assert ctx and "확정 주소: «예시로 106»" in ctx
+    if known:
+        assert f"확인한 세대 정보 «{known}»" in ctx
+    else:
+        assert "확인한 세대 정보" not in ctx
+    assert "라인만 확인됨" not in ctx and "01라인" not in ctx
+    if needed == "정확한 호수":
+        assert "도면 조회 가능" in ctx and "정확한 호수 필요" in ctx
+        assert "호수를 추측하지 말 것" in ctx and "도면 조회 전" not in ctx
+    elif needed:
+        assert f"더 필요한 정보는 {needed}." in ctx and "도면 조회 가능" not in ctx
+    else:
+        assert "도면 조회 전" not in ctx and "정확한 호수 필요" not in ctx
+
+
+def test_jibun_line_allows_search_but_needs_both_road_and_unit_for_register():
+    addr = {
+        "jibun_address": "예시동 106",
+        "building_dong": "101동",
+        "building_identity": {"unit_line": "03"},
+    }
+    ctx = build_session_state_context({}, addr)
+    assert ctx and "101동 03라인" in ctx and "도로명주소와 정확한 호수 필요" in ctx
+    ctx = build_session_state_context({}, {**addr, "unit_ho": "502"})
+    assert (
+        ctx
+        and "101동 502호 02라인" in ctx
+        and "도로명주소 필요" in ctx
+        and "03라인" not in ctx
+    )
+
+
+@pytest.mark.parametrize("status", ["starting", "querying", "needs_input", "failed"])
+def test_bound_job_gives_action_without_revealing_id_or_reusing_an_old_address(status):
+    from src.services.report_content import address_fingerprint
+
+    addr = {"road_address": "테스트로 1", "building_dong": "106", "unit_ho": "1504"}
+    job = "00000000-0000-0000-0000-000000000001"
+    req = {"status": status, "address_fingerprint": address_fingerprint(addr)}
+    if status != "starting":
+        req["home_check_id"] = job
+    session = {"judgment_schema": {"register_request": req}}
+    ctx = build_session_state_context(session, addr)
+    assert ctx and job not in ctx and "리포트 보류" in ctx
+    if status in ("starting", "querying"):
+        assert "대장 조회 진행 중" in ctx and "대장 도구를 호출하지 말 것" in ctx
+        assert "다시 조회" not in ctx
+    else:
+        assert "대장 확인 미완료" in ctx and "다시 조회" in ctx
+    ctx = build_session_state_context(session, {**addr, "unit_ho": "1505"})
+    assert ctx and "대장 조회 진행 중" not in ctx and "대장 확인 미완료" not in ctx
+
+
 def test_fee_uses_issued_building_only_and_marks_unknowns_separately():
     from src.services.report_content import address_fingerprint
 

@@ -120,6 +120,14 @@ def test_prompt_requires_explicit_review_before_report() -> None:
     assert "대장 없이" not in SYSTEM_PROMPT
 
 
+def test_prompt_distinguishes_confirmed_line_and_card_issued_register():
+    prompt = system_prompt(work_enabled=True)
+    assert "동과 라인을 받았다면 동은 이미 확인" in prompt
+    assert "자동 반영되므로 대장 도구를 호출하지" in prompt
+    assert "ID를 추측하거나 고객에게 묻지" in prompt
+    assert "단지 전체 세대수나 고객이 말한 숫자로 계산하지" in prompt
+
+
 def test_prompt_requires_overlay_tool_for_reselection() -> None:
     assert "도면에서 다시/추가로 고르게 하기" in SYSTEM_PROMPT
     assert "show_floorplan_overlay(reason=...)" in SYSTEM_PROMPT
