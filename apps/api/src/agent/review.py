@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from ..services import report_content, rule_engine, unit_address
+from ..services.floorplan_regions import distinct_regions
 from ..services.session_register import current_request
 
 
@@ -145,7 +146,11 @@ def _valid_ids(js: dict[str, Any], kind: str) -> bool:
     objects = js.get(f"{kind}_objects") or []
     if not isinstance(selected, list) or not isinstance(objects, list):
         return False
-    ids = [obj.get("id") for obj in objects if isinstance(obj, dict)]
+    ids = [
+        obj.get("id")
+        for obj in distinct_regions(objects, "id")
+        if isinstance(obj, dict)
+    ]
     return all(isinstance(k, str) and k and ids.count(k) == 1 for k in selected)
 
 

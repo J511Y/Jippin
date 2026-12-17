@@ -26,6 +26,7 @@ from ..schemas.sessions import (
     SessionResponse,
 )
 from ..services import estimate, main_flow, report_content, report_pdf
+from ..services.floorplan_regions import distinct_regions
 from ..services.session_register import RegisterSession, current_request
 
 logger = get_logger("zippin.sessions")
@@ -101,6 +102,16 @@ async def get_session(
         row["review_form"] = review.form(
             session_id, row.get("selected_floorplan_asset_id"), js, address
         )
+    # Keep the revision tied to the persisted evidence, but display identical
+    # legacy detections once. The selection ID and original pixels are preserved.
+    row["judgment_schema"] = {
+        **js,
+        **{
+            key: distinct_regions(js[key], "id")
+            for key in ("wall_objects", "window_objects")
+            if isinstance(js.get(key), list)
+        },
+    }
     return SessionResponse.model_validate(row)
 
 
