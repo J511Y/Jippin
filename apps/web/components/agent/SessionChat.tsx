@@ -124,6 +124,9 @@ function Conversation({
     !sessionRow?.has_report || picking || lastRequest.endsWith('의 철거 가능성을 검토해 주세요.') ||
     lastRequest.endsWith('리포트를 만들어 주세요.')
   ));
+  // Keep the guard across the render in which the stream settles. Only a read
+  // started after that run may unlock the new questions and report together.
+  if (reviewRun && reviewSync !== 'waiting') setReviewSync('waiting');
   const blockReview = picking || reviewRun || reviewSync !== 'current' ||
     Boolean(selectedFloorplanAssetId && historyState === 'loading');
   const hasReport = blockReview ? false : sessionRow?.has_report;
@@ -255,10 +258,7 @@ function Conversation({
   const wasBusy = useRef(false);
   useLayoutEffect(() => {
     runActive.current = busy;
-    if (reviewRun) {
-      ++sessionFetchSeq.current;
-      setReviewSync('waiting');
-    }
+    if (reviewRun) ++sessionFetchSeq.current;
     if (wasBusy.current && !busy) void refreshSession();
     wasBusy.current = busy;
   }, [busy, refreshSession, reviewRun]);
