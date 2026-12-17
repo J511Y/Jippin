@@ -1287,11 +1287,14 @@ a[data-faq-row]:focus-visible {
   }
 }
 
+.chat-tools .a2ui-card:has(.plan-selection) {
+  overflow: clip;
+}
+
 .plan-selection {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: var(--mantine-spacing-sm);
-  grid-template-areas: 'guide' 'drawing' 'submit';
-  grid-template-columns: minmax(0, 1fr);
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
@@ -1300,55 +1303,240 @@ a[data-faq-row]:focus-visible {
   grid-area: guide;
 }
 
+.plan-selection__key {
+  display: grid;
+  gap: var(--mantine-spacing-xs);
+}
+
 .plan-selection__legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px var(--mantine-spacing-md);
+  gap: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: var(--mantine-font-size-sm);
+  font-size: var(--mantine-font-size-xs);
   color: var(--jippin-brand-ink);
 }
 
 .plan-selection__legend li {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--mantine-spacing-xs);
+}
+
+.plan-selection__legend b {
+  margin-left: auto;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .plan-selection__legend i {
-  width: 22px;
-  border: 0 dashed;
-  border-top-width: 3px;
+  flex: none;
+  width: 26px;
+  border-top: 3px dashed var(--floorplan-wall-nonload);
+}
+
+.plan-selection__legend [data-kind='uncertain'] {
+  border-top: 3px dotted var(--floorplan-wall-uncertain);
+}
+
+.plan-selection__legend [data-kind='window'] {
+  border-top: 5px double var(--floorplan-window);
+}
+
+.plan-selection__legend [data-kind='bearing'] {
+  border-top: 3px solid var(--floorplan-wall-load);
 }
 
 .plan-selection__drawing {
   grid-area: drawing;
   width: 100%;
-  justify-self: center;
+  margin-inline: auto;
+  align-self: start;
+  order: -1;
 }
 
-.plan-selection__submit {
-  grid-area: submit;
+.plan-selection__drawing .fp-overlay {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 
-.plan-selection__toolbar {
+.fp-overlay > svg,
+.plan-selection__markers {
+  grid-area: 1 / 1;
+}
+
+.plan-selection[data-empty-error] .fp-overlay {
+  outline: 2px solid var(--mantine-color-danger-8);
+}
+
+.plan-selection__markers {
+  position: relative;
+  overflow: clip;
+  pointer-events: none;
+}
+
+.plan-number {
+  flex: none;
+  min-width: 1.7em;
+  height: 1.7em;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 999px;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 700;
+  line-height: 1;
+  background: var(--jippin-brand-professional);
+  color: var(--mantine-color-white);
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-selection__markers i {
+  position: absolute;
+  height: 2px;
+  background: var(--jippin-brand-professional);
+  transform-origin: left center;
+}
+
+.plan-selection__markers .plan-number {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  outline: 2px solid var(--mantine-color-white);
+}
+
+.plan-selection__toolbar,
+.plan-selection__selection {
   border-top: 1px solid var(--jippin-brand-border);
+}
+
+.plan-selection__selection {
+  grid-area: selection;
+  display: grid;
+  gap: var(--mantine-spacing-xs);
+  padding-top: var(--mantine-spacing-sm);
+}
+
+.plan-selection__selection:not(:has(ol)) {
+  border: 0;
+  padding: 0;
+  margin-bottom: calc(-1 * var(--mantine-spacing-sm));
+}
+
+.plan-selection__list {
+  display: flex;
+  gap: var(--mantine-spacing-xs);
+  overflow-x: auto;
+  padding: calc(var(--mantine-spacing-xs) / 2);
+  margin: calc(var(--mantine-spacing-xs) / -2);
+  list-style: none;
+}
+
+.plan-selection__list li {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  border: 1px solid var(--jippin-brand-border);
+  border-radius: var(--mantine-radius-md);
+  padding-left: var(--mantine-spacing-xs);
+  color: var(--jippin-brand-ink);
+  font-size: var(--mantine-font-size-sm);
+}
+
+.plan-selection__list button {
+  margin-inline-start: auto;
+}
+
+.plan-selection__submit:not(:empty) {
+  grid-area: submit;
+  position: sticky;
+  /* 채팅 스크롤의 아래 여백까지 가려 고른 곳 목록이 버튼 밑으로 비치지 않게 한다. */
+  bottom: calc(-1 * var(--mantine-spacing-sm));
+  border-top: 1px solid var(--jippin-brand-border);
+  z-index: 1;
+  background: var(--jippin-brand-surface-alt);
+  padding-block: var(--mantine-spacing-xs) max(var(--mantine-spacing-xs), env(safe-area-inset-bottom));
+  color: var(--jippin-brand-copy);
+}
+
+.plan-selection__window {
+  color: var(--jippin-brand-copy);
+}
+
+.plan-selection__done {
+  display: flex;
+  gap: var(--mantine-spacing-sm);
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  border-block: 1px solid var(--jippin-brand-border);
+  color: var(--jippin-brand-ink);
+}
+
+@media (width < 62em) {
+  .plan-selection__key:has([data-kind='bearing']) {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+
+  .plan-selection__legend li {
+    gap: calc(var(--mantine-spacing-xs) / 2);
+  }
+
+  .plan-selection__legend i {
+    width: 1.4em;
+  }
+
+  .plan-selection__key > p {
+    font-size: var(--mantine-font-size-xs);
+  }
+
+  .plan-selection__legend:has(li:nth-child(3)) .wide-detail,
+  .plan-selection__selection > p {
+    display: none;
+  }
+
+  .plan-selection__selection {
+    padding-top: 0;
+    border: 0;
+  }
+
+  .plan-selection__list li {
+    gap: calc(var(--mantine-spacing-xs) / 2);
+  }
 }
 
 @media (min-width: 62em) {
   .plan-selection {
-    grid-template-areas: 'drawing guide' 'drawing submit';
+    display: grid;
+    grid-template-areas: 'drawing guide' 'drawing selection' 'drawing submit';
     grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr);
-    grid-template-rows: auto 1fr;
-    gap: var(--mantine-spacing-lg) var(--mantine-spacing-xl);
+    grid-template-rows: auto auto 1fr;
+    gap: var(--mantine-spacing-md) var(--mantine-spacing-xl);
   }
 
-  .plan-selection__legend {
+  .plan-selection__legend,
+  .plan-selection__list {
     flex-direction: column;
-    gap: var(--mantine-spacing-xs);
-    padding-block: var(--mantine-spacing-xs);
+    font-size: var(--mantine-font-size-sm);
+  }
+
+  .plan-selection__list {
+    max-height: 28dvh;
+    overflow-y: auto;
+  }
+
+  .plan-selection__list li {
+    border: 0;
+    padding: 0;
+  }
+
+  .plan-selection__submit:not(:empty) {
+    position: static;
+    border: 0;
+    padding: 0;
   }
 }
 

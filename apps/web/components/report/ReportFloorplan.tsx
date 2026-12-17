@@ -21,6 +21,9 @@ import { IconRefresh } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { getFloorplanAssetSignedUrl } from '@/lib/sessions/api';
+import { selectedIdsOf } from '@/lib/sessions/plan-selection';
+
+export { selectedIdsOf };
 
 type Pt = { x: number; y: number };
 type WallLike = { id: string; kind: 'wall' | 'window'; wallType: string; pts: Pt[] };
@@ -73,18 +76,6 @@ export function overlayObjectsOf(judgment: unknown): WallLike[] {
     out.push({ id: w.id, kind: 'window', wallType: 'WINDOW', pts });
   }
   return out;
-}
-
-/** 선택 순서를 보존한 선택 id 목록(벽체 → 창호) — PDF `selected_wall_entries` 와 동일 규칙. */
-export function selectedIdsOf(judgment: unknown): string[] {
-  if (!isRecord(judgment)) return [];
-  const ids: string[] = [];
-  for (const key of ['selected_walls', 'selected_windows'] as const) {
-    const arr = judgment[key];
-    if (!Array.isArray(arr)) continue;
-    for (const v of arr) if (typeof v === 'string' && !ids.includes(v)) ids.push(v);
-  }
-  return ids;
 }
 
 /**
