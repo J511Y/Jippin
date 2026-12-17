@@ -10,7 +10,7 @@ import type { RegisterState, ReviewForm, ReviewQuestion, SessionResponse } from 
 import { useChatActions } from './chat-actions';
 import { AGENT_MESSAGE_MAX_CHARS } from './MessageComposer';
 import { PlanAddressLookup } from './PlanAddressLookup';
-import { UnitDetails } from './UnitDetails';
+import { registerRetry, UnitDetails } from './UnitDetails';
 
 type Questions = Extract<ReviewForm, { status: 'questions' }>;
 type Answers = Record<string, string>;
@@ -142,6 +142,13 @@ function ReviewQuestions({ form }: { form: Questions }) {
     value: q.key === 'floor' ? answers.floor + '층'
       : q.options.find((o) => o.value === answers[q.key])?.label
   }));
+  const setDraft = actions?.setAnswerDraft;
+  const latest = summary.at(-1)?.value;
+  useLayoutEffect(() => {
+    if (!latest || !setDraft) return;
+    setDraft({ revision: form.revision, last: latest, count: answered.length });
+    return () => setDraft(null);
+  }, [form.revision, latest, answered.length, setDraft]);
   const conflict = answers.history === 'same' || (form.extrinsic_window && answers.boundary === 'inner');
   const plan = selectedTargetsOf(actions?.session?.judgment_schema);
   const targetsOf = (key?: string) => plan.filter((target) =>
@@ -321,7 +328,8 @@ function ReviewQuestions({ form }: { form: Questions }) {
             {current.key === 'floor' && (
               <TextInput size="md" aria-label="세대 층" placeholder="예) 12" rightSection="층"
                 value={floorInput} inputMode="numeric" w={124} maxLength={3} disabled={locked}
-                aria-invalid={Boolean(error && !choice)} aria-describedby={error && !choice ? errorId : undefined}
+                error={Boolean(error && !choice)}
+                attributes={{ input: { 'aria-describedby': error && !choice ? errorId : undefined } }}
                 onFocus={() => { if (choice) { setChoice(''); setSent(false); setError(''); } }}
                 onChange={(e) => { setFloorInput(e.currentTarget.value.trim()); setChoice(''); setError(''); }} />
             )}
@@ -332,7 +340,8 @@ function ReviewQuestions({ form }: { form: Questions }) {
               <Textarea value={note} rows={2} resize="vertical" label="궁금한 점"
                 maxLength={AGENT_MESSAGE_MAX_CHARS - (current.label + ' 질문이에요. ').length}
                 description="대화로 보내고, 확인한 답은 위에서 골라 주세요."
-                disabled={locked} aria-invalid={!!error} aria-describedby={error ? errorId : undefined}
+                disabled={locked} error={!!error}
+                attributes={error ? { input: { 'aria-describedby': errorId } } : undefined}
                 onChange={(e) => { setNote(e.currentTarget.value); setError(''); setSent(false); }} />
             )}
             {feedback}
@@ -382,7 +391,7 @@ function ReviewQuestions({ form }: { form: Questions }) {
   );
 }
 
-function RegisterReview({ session }: { session: SessionResponse }) {
+function RegisterReview({ session, picking }: { session: SessionResponse; picking: boolean }) {
   const actions = useChatActions();
   const [edit, setEdit] = useState(false);
   const title = useId();
@@ -393,7 +402,8 @@ function RegisterReview({ session }: { session: SessionResponse }) {
   const attached = Boolean(session.selected_floorplan_asset_id);
   const pending = state?.status === 'querying';
   const complete = state?.status === 'completed' && state.verified;
-  const mandatory = form?.status === 'unit' || state?.status === 'failed' || state?.status === 'needs_input';
+  const retry = !actions?.simulateUploads && actions?.sessionId === session.id ? registerRetry(session) : null;
+  const mandatory = !retry && (form?.status === 'unit' || state?.status === 'failed' || state?.status === 'needs_input');
   const revision = session.work_detail_revision;
   const locked = !actions || actions.busy;
   const address = session.address;
@@ -418,7 +428,8 @@ function RegisterReview({ session }: { session: SessionResponse }) {
           ) : (
             <div role="status" className="chat-review__status" id={title}>
               {pending ? <IconClock size={18} aria-hidden /> : <IconFileDescription size={18} aria-hidden />}
-              <span>{registerLabel(state)}{identity && <small>{identity}</small>}</span>
+              <span>{retry ? '대장을 조회하지 못했어요. 도면은 그대로이니 대장만 다시 확인해 주세요.' : registerLabel(state)}
+                {identity && <small>{identity}</small>}</span>
             </div>
           )}
           {attached && !mandatory && (
@@ -445,8 +456,18 @@ function RegisterReview({ session }: { session: SessionResponse }) {
           )}
           {(state?.status === 'failed' || state?.status === 'needs_input') && <Group><ExpertHelp /></Group>}
         </Stack>
+      ) : retry ? (
+        <Group className="chat-review__body" gap="xs">
+          <Button size="md" h={48} disabled={locked}
+            onClick={() => void actions?.sendMessage(retry.text, undefined, retry.choice)}>
+            대장만 다시 확인
+          </Button>
+          <ExpertHelp />
+        </Group>
       ) : complete && form?.status === 'questions' && form.questions.length > 0 ? (
-        <ReviewQuestions key={form.revision} form={form} />
+        <div hidden={picking}>
+          <ReviewQuestions key={form.revision} form={form} />
+        </div>
       ) : !pending && form?.status === 'questions' ? (
         <Group gap="xs" className="chat-review__body">
           <Text>확인 항목을 불러오지 못했어요. 입력한 내용은 남아 있으니 전문가에게 물어보세요.</Text>
@@ -460,9 +481,9 @@ function RegisterReview({ session }: { session: SessionResponse }) {
 }
 
 /** Session data, never an assistant's proposed result, determines which action is available. */
-export function ReviewPanel() {
+export function ReviewPanel({ picking = false }: { picking?: boolean }) {
   const session = useChatActions()?.session;
   if (!session || session.has_report) return null;
   return <RegisterReview key={session.work_detail_revision + '-' + session.register_state?.status}
-    session={session} />;
+    session={session} picking={picking} />;
 }

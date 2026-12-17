@@ -43,7 +43,7 @@ import {
   uploadSessionFloorplan
 } from '@/lib/sessions/upload';
 import { AttachedWorkPlan } from './AttachedWorkPlan';
-import { accentStyle, CardHeader, CardRule, CardShell } from './CardShell';
+import { CardHeader, CardRule, CardShell } from './CardShell';
 import { FloorplanSampleGuide } from './FloorplanSampleGuide';
 import { WorkFloorplans } from './WorkFloorplans';
 
@@ -113,7 +113,7 @@ function SessionPlanRequest({ payload }: { payload: FloorplanRequestPayload }) {
   const [error, setError] = useState<string | null>(null);
   // 이 카드에서 방금 업로드에 성공했는지(세션 재조회가 돌아오기 전의 낙관 상태).
   const [locallyAttached, setLocallyAttached] = useState(false);
-  // '다른 사진으로'를 누른 시점의 선택 asset — 그 값이 그대로인 동안은
+  // '다른 사진으로 바꾸기'를 누른 시점의 선택 asset — 그 값이 그대로인 동안은
   // 폼을 유지하고, **새로운** asset 변화(형제 카드의 업로드 포함)가 오면 다시 잠근다.
   // undefined = 되연 적 없음.
   const [reopenedAtAssetId, setReopenedAtAssetId] = useState<
@@ -390,13 +390,33 @@ function SessionPlanRequest({ payload }: { payload: FloorplanRequestPayload }) {
     />
   );
 
-  if (viewer && !resumeFailed && !(recoveredAssetId && currentTurn)) {
+  // 한 번 연결한 사진은 그 자리에서 바꿀 수 있다. 사내 도면에는 교체 경로를 열지 않는다.
+  const replacePhoto = interactive && !recoveredAssetId && !session?.work_attached && mayReplace && (
+    <button
+      type="button" className="chat-inline-link"
+      disabled={busy || selecting || streaming}
+      onClick={() => {
+        setReopenedAtAssetId(currentAssetId ?? null);
+        setLocallyAttached(false);
+        setFile(null);
+        setUncertain(false);
+        setResumeFailed(false);
+        setError(null);
+      }}
+    >
+      다른 사진으로 바꾸기
+    </button>
+  );
+
+  if (attached && !resumeFailed && !(recoveredAssetId && currentTurn)) {
     return (
-      <Group className="chat-plan-attached" gap="md" wrap="nowrap" role="group"
-        aria-labelledby={titleId} style={accentStyle('success')}>
-        {heading}
-        {viewer}
-      </Group>
+      <div className="chat-complete" role="group" aria-labelledby={titleId}>
+        <span id={titleId}>
+          <IconCircleCheck size={17} aria-hidden />
+          <span>도면 첨부 완료</span>{viewer && ' · 준공도면 1장'}
+        </span>
+        {viewer || replacePhoto}
+      </div>
     );
   }
 
@@ -423,31 +443,7 @@ function SessionPlanRequest({ payload }: { payload: FloorplanRequestPayload }) {
               </Button>
             </Stack>
           ) : null}
-          {/* 재제출 — 첨부 완료로 잠긴 카드에서도 폼을 되열어 다른 도면을 올릴 수 있다.
-              기존 도면은 삭제되지 않고 새 도면이 대체한다(분석도 새 도면 기준으로 재실행).
-              사진 교체는 보조 동작으로 표시한다. */}
-          {interactive && !recoveredAssetId && !session?.work_attached && mayReplace ? (
-            <Button
-              variant="outline"
-              color="jippin"
-              size="sm"
-              leftSection={<IconPhotoUp size={14} />}
-              onClick={() => {
-                // 이 시점의 asset 을 기억해 폼을 되연다 — 이후 **새** asset 변화가
-                // 오면(형제 카드 업로드 등) 다시 '첨부 완료'로 잠긴다.
-                setReopenedAtAssetId(currentAssetId ?? null);
-                setLocallyAttached(false);
-                setFile(null);
-                setUncertain(false);
-                setResumeFailed(false);
-                setError(null);
-              }}
-              disabled={busy || selecting || streaming}
-              styles={{ root: { alignSelf: 'flex-start', minHeight: 44 } }}
-            >
-              다른 사진으로
-            </Button>
-          ) : null}
+          {replacePhoto}
         </Stack>
       ) : (
         <div className="chat-plan">

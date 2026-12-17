@@ -56,7 +56,7 @@ describe('FloorplanRequestCard 재업로드 판정 (#floorplan-request-prior-ass
     );
     // 잠겨도 재제출 탈출구는 항상 있다.
     expect(
-      screen.getByRole('button', { name: '다른 사진으로' })
+      screen.getByRole('button', { name: '다른 사진으로 바꾸기' })
     ).toBeTruthy();
   });
 
@@ -99,14 +99,14 @@ describe('FloorplanRequestCard 재업로드 판정 (#floorplan-request-prior-ass
     );
   });
 
-  it("'다른 사진으로'를 누르면 업로드 폼이 다시 열린다(재제출)", async () => {
+  it("'다른 사진으로 바꾸기'를 누르면 업로드 폼이 다시 열린다(재제출)", async () => {
     apiMocks.getSession.mockResolvedValueOnce({
       id: 'session-1', selected_floorplan_asset_id: 'asset-1'
     });
     render(<Card payload={{}} />);
 
     const reopen = await screen.findByRole('button', {
-      name: '다른 사진으로'
+      name: '다른 사진으로 바꾸기'
     });
     fireEvent.click(reopen);
 

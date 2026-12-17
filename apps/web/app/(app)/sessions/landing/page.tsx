@@ -157,7 +157,7 @@ export default function SessionsLandingPage() {
 
             <Stack gap="md" justify="center">
               <Text size="sm" fw={600} c="var(--jippin-brand-copy)">대화 예시</Text>
-              <div className="chat-user-text">거실과 주방 사이 벽을 허물어도 될까요?</div>
+              <div className="chat-user-text">거실과 주방 사이 벽을 철거해도 될까요?</div>
               <Stack gap="xs" align="flex-start" style={{ wordBreak: 'keep-all' }}>
                 <Text fw={700} c="var(--jippin-brand-primary)">집핀</Text>
                 <Text>

@@ -623,8 +623,8 @@ a[data-faq-row]:focus-visible {
 .chat-composer {
   display: flex;
   align-items: flex-end;
-  gap: 8px;
-  padding: 8px 8px 8px var(--mantine-spacing-md);
+  gap: var(--mantine-spacing-xs);
+  padding: calc(var(--mantine-spacing-xs) / 2) calc(var(--mantine-spacing-xs) / 2) calc(var(--mantine-spacing-xs) / 2) var(--mantine-spacing-md);
   background: var(--jippin-brand-surface-alt);
   border: 1px solid var(--jippin-brand-copy);
   border-radius: var(--mantine-radius-lg);
@@ -649,8 +649,8 @@ a[data-faq-row]:focus-visible {
 .chat-composer .chat-composer__input {
   padding: var(--mantine-spacing-xs) 0;
   resize: none;
-  min-height: 44px;
-  max-height: min(200px, max(44px, 25dvh));
+  min-height: 48px;
+  max-height: min(200px, max(48px, 25dvh));
   font-size: var(--mantine-font-size-lg);
   line-height: 1.5rem;
   color: var(--jippin-brand-ink);
@@ -1452,6 +1452,102 @@ a[data-faq-row]:focus-visible {
   }
 }
 
+.plan-selection__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-xs);
+  margin-bottom: var(--mantine-spacing-sm);
+}
+
+.chat-tools .plan-selection__head .a2ui-card__head {
+  margin-bottom: 0;
+}
+
+.plan-selection__head > .chat-inline-link {
+  flex: none;
+  padding-inline: calc(var(--mantine-spacing-xs) / 2);
+  gap: calc(var(--mantine-spacing-xs) / 2);
+}
+
+/* 같은 도면·입력창을 그대로 확대한다. 대화 안에서만 스크롤하고 다시 열어도 확대 비율을 유지한다. */
+body:has(.chat-shell[data-full-plan]) {
+  overflow: hidden;
+}
+
+.chat-shell[data-full-plan] {
+  position: fixed;
+  inset: 0;
+  z-index: var(--mantine-z-index-modal);
+  background: var(--jippin-brand-surface-alt);
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.chat-shell[data-full-plan] .chat-main > .chat-progress,
+.chat-shell[data-full-plan] .chat-scroll :is(.chat-column, .chat-thread, .chat-assistant, .chat-assistant > .mantine-Stack-root, .chat-tools, .chat-plan-actions) > :not(:has([data-close-plan])) {
+  display: none;
+}
+
+.chat-shell[data-full-plan] .chat-scroll {
+  container-type: size;
+  padding-block: 0;
+  scroll-padding-top: calc(48px + var(--mantine-spacing-md));
+}
+
+.chat-shell[data-full-plan] .chat-column {
+  padding-inline: max(env(safe-area-inset-left, 0px), var(--mantine-spacing-sm))
+    max(env(safe-area-inset-right, 0px), var(--mantine-spacing-sm));
+}
+
+.chat-shell[data-full-plan] .a2ui-card {
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+}
+
+.chat-shell[data-full-plan] .a2ui-card__body {
+  padding: 0;
+}
+
+.chat-shell[data-full-plan] .plan-selection__head {
+  position: sticky;
+  z-index: 3;
+  top: 0;
+  background: var(--jippin-brand-surface-alt);
+  min-height: 48px;
+  border-bottom: 1px solid var(--jippin-brand-border);
+}
+
+.chat-shell[data-full-plan] .plan-selection__submit:not(:empty) {
+  bottom: 0;
+}
+
+@media (min-width: 62em) {
+  .chat-shell[data-full-plan] .plan-selection {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
+    gap: var(--mantine-spacing-md);
+  }
+
+  .chat-shell[data-full-plan] .plan-selection__drawing {
+    position: sticky;
+    top: calc(48px + var(--mantine-spacing-md));
+  }
+}
+
+@media (width < 48em) {
+  .chat-tools .plan-selection__head .a2ui-card__icon {
+    display: none;
+  }
+
+  .plan-selection__head .chat-inline-link svg {
+    display: none;
+  }
+
+  .chat-tools .plan-selection__head .a2ui-card__title {
+    font-size: var(--mantine-font-size-md);
+  }
+}
+
 .chat-tools .a2ui-card:has(.plan-selection) {
   overflow: clip;
 }
@@ -1582,7 +1678,7 @@ a[data-faq-row]:focus-visible {
   padding-top: var(--mantine-spacing-sm);
 }
 
-.plan-selection__selection:not(:has(ol)) {
+.plan-selection__selection:not(:has(ol, button)) {
   border: 0;
   padding: 0;
   margin-bottom: calc(-1 * var(--mantine-spacing-sm));
@@ -1590,8 +1686,8 @@ a[data-faq-row]:focus-visible {
 
 .plan-selection__list {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--mantine-spacing-xs);
-  overflow-x: auto;
   padding: calc(var(--mantine-spacing-xs) / 2);
   margin: calc(var(--mantine-spacing-xs) / -2);
   list-style: none;
@@ -1688,11 +1784,6 @@ a[data-faq-row]:focus-visible {
     font-size: var(--mantine-font-size-sm);
   }
 
-  .plan-selection__list {
-    max-height: 28dvh;
-    overflow-y: auto;
-  }
-
   .plan-selection__list li {
     border: 0;
     padding: 0;
@@ -1719,7 +1810,7 @@ a[data-faq-row]:focus-visible {
 .chat-dock {
   position: sticky;
   bottom: 0;
-  padding: 8px 0 env(safe-area-inset-bottom, 0px);
+  padding: calc(var(--mantine-spacing-xs) / 2) 0 env(safe-area-inset-bottom, 0px);
   background: color-mix(in srgb, var(--mantine-color-body) 86%, transparent);
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
@@ -1747,11 +1838,6 @@ a[data-faq-row]:focus-visible {
   }
 }
 
-/* ---------------------------------------------------------------------------
-   진행 계획(PlanPanel) 레이아웃 — 모바일 thread 상단 접이식 바만 노출한다.
-   PC에서는 진행 계획을 숨기고 채팅 컬럼이 전체 폭을 사용한다.
-   --------------------------------------------------------------------------- */
-
 /* .chat-main 은 기존 단일 컬럼 채팅 구조(scroll + dock)를 감싼다 — plan 유무와
    무관하게 풀높이 플렉스를 유지해 dock sticky/스크롤 동작을 깨지 않는다. */
 .chat-main {
@@ -1759,29 +1845,6 @@ a[data-faq-row]:focus-visible {
   flex-direction: column;
   flex: 1;
   min-height: 0;
-}
-
-/* 모바일 thread 상단 접이식 바 — 기본 표시. 데스크톱에서는 완전히 숨긴다.
-   스크롤 영역 최상단에 sticky 로 고정해 메시지를 스크롤해도 현재 단계가 항상 보이게 한다. */
-.plan-mobile-bar {
-  position: sticky;
-  max-height: 35dvh;
-  overflow-y: auto;
-  top: 0;
-  z-index: 3;
-  margin-bottom: 12px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--jippin-brand-surface-alt, #ffffff);
-  border: 1px solid var(--jippin-brand-border);
-  box-shadow: 0 4px 10px rgba(13, 27, 42, 0.06);
-}
-
-/* Mantine sm 브레이크포인트(48em)와 정합. */
-@media (min-width: 48em) {
-  .plan-mobile-bar {
-    display: none;
-  }
 }
 
 /* 모션 비선호 사용자: chevron 회전 트랜지션 제거(인라인 transition 무력화). */
@@ -1936,43 +1999,188 @@ a[data-faq-row]:focus-visible {
   color: var(--jippin-brand-copy);
 }
 
-/* 타이핑 인디케이터(응답 생성 중) — 세 점 바운스. 메시지 박스(버블) 없이 점만 노출한다
-   (마크다운 본문과 마찬가지로 카드 크롬 제거). */
-.chat-typing {
-  padding: 6px 2px;
+.chat-activity,
+.chat-preparing,
+.chat-stop-notice {
+  min-width: 0;
+  font-size: var(--mantine-font-size-sm);
+  color: var(--jippin-brand-copy);
+  overflow-wrap: anywhere;
+  word-break: keep-all;
 }
 
-.chat-typing-dot {
-  width: 6px;
-  height: 6px;
+.chat-activity summary,
+.chat-preparing,
+.chat-activity__list li {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+}
+
+.chat-activity summary {
+  min-height: 44px;
+  cursor: pointer;
+  width: fit-content;
+  list-style: none;
+}
+
+.chat-activity summary::-webkit-details-marker {
+  display: none;
+}
+
+.chat-activity svg,
+.chat-preparing svg,
+.chat-follow svg {
+  flex: none;
+}
+
+.chat-activity summary > svg:first-child,
+.chat-activity__list svg {
+  color: var(--mantine-color-jippin-7);
+}
+
+.chat-activity[open] summary > svg:last-child {
+  transform: rotate(180deg);
+}
+
+.chat-activity__list {
+  display: grid;
+  gap: var(--mantine-spacing-xs);
+  list-style: none;
+  margin: 0;
+  padding-block: calc(var(--mantine-spacing-xs) / 2);
+}
+
+details .chat-activity__list {
+  margin-left: var(--mantine-spacing-xs);
+  padding-left: var(--mantine-spacing-md);
+  border-left: 1px solid var(--jippin-brand-border);
+}
+
+.chat-activity__list :is([data-state='started'], [data-state='failed']) {
+  color: var(--jippin-brand-ink);
+  font-weight: 600;
+}
+
+.chat-activity__list [data-state='failed'] svg {
+  color: var(--mantine-color-danger-8);
+}
+
+.chat-activity__list [data-state='pending'] svg {
+  color: var(--jippin-brand-copy);
+}
+
+.chat-activity .mantine-Button-root,
+.chat-stop-notice {
+  margin-top: var(--mantine-spacing-sm);
+}
+
+.chat-follow {
+  width: fit-content;
+  max-width: 100%;
+  display: grid;
+  margin-top: var(--mantine-spacing-sm);
+  color: var(--mantine-color-jippin-7);
+}
+
+.chat-follow button {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-sm);
+  justify-content: space-between;
+  min-height: 44px;
+  padding-block: var(--mantine-spacing-xs);
+  border-top: 1px solid var(--jippin-brand-border);
+  font-size: var(--mantine-font-size-sm);
+  text-align: left;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+.chat-follow button:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+@media (min-width: 48em) {
+  .chat-follow {
+    margin-left: calc(24px + var(--mantine-spacing-sm));
+  }
+}
+
+.chat-context {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--mantine-spacing-xs) / 2);
+  list-style: none;
+  margin: 0;
+  padding: 0 0 calc(var(--mantine-spacing-xs) / 2);
+}
+
+.chat-context li {
   border-radius: 999px;
-  background: var(--jippin-brand-copy);
-  opacity: 0.5;
+  background: var(--jippin-brand-surface);
+  border: 1px solid var(--jippin-brand-border);
+  color: var(--jippin-brand-ink);
+  padding: 0 var(--mantine-spacing-xs);
+  font-size: var(--mantine-font-size-xs);
+  line-height: 1.7;
+  white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .chat-typing-dot {
-    animation: chat-typing-bounce 1.2s ease-in-out infinite;
-  }
-  .chat-typing-dot:nth-child(2) {
-    animation-delay: 0.15s;
-  }
-  .chat-typing-dot:nth-child(3) {
-    animation-delay: 0.3s;
-  }
+.chat-context__home {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--mantine-spacing-xs) / 2);
 }
 
-@keyframes chat-typing-bounce {
-  0%,
-  60%,
-  100% {
-    transform: translateY(0);
-    opacity: 0.45;
-  }
-  30% {
-    transform: translateY(-4px);
-    opacity: 0.9;
-  }
+.chat-context__home span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-context .chat-context__answer {
+  color: var(--jippin-brand-copy);
+}
+
+.plan-selection__selection .chat-inline-link {
+  justify-self: start;
+}
+
+.chat-complete {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  gap: var(--mantine-spacing-xs);
+  border-block: 1px solid var(--jippin-brand-border);
+  font-size: var(--mantine-font-size-sm);
+  color: var(--jippin-brand-ink);
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+.chat-complete .chat-inline-link {
+  flex: none;
+}
+
+.chat-complete > span {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--mantine-spacing-xs);
+}
+
+.chat-complete svg {
+  color: var(--mantine-color-jippin-7);
+}
+
+.chat-complete + .chat-complete {
+  border-top: 0;
 }
 
 /* ──────────────────────────────────────────────────────────────────────────

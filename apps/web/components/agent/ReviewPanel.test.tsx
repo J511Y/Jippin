@@ -47,6 +47,26 @@ function choose(name: string) {
 const noReport = () => expect(screen.queryByText('리포트 만들기')).toBeNull();
 
 describe('대장 확인과 선택 부위 검토', () => {
+  it.each([true, false])('첨부와 세대가 확인되면 도면을 다시 받지 않고 대장만 다시 요청한다 (동 구분 없음 %s)', (single) => {
+    const address = single
+      ? { road_address: '가상로 10', unit_ho: '1203호', building_identity: { dong_absent: true } }
+      : session.address;
+    const info = { id: 'session', work_enabled: true, register_state: {status:'failed'}, address };
+    const view = render(panel(null, info));
+    expect(screen.queryByLabelText('동')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '대장만 다시 확인' }));
+    expect(send).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledWith(
+      (single ? '동 구분이 없어요.' : '101동') + ' 1203호예요. 건축물대장도 확인해 주세요.',
+      undefined, { address_revision: 'place', unit_ho: '1203',
+        ...(single ? { dong_absent: true } : { building_dong: '101' }) }
+    );
+    view.rerender(panel(null, { ...info, address: { ...address, unit_ho: null } }));
+    expect(screen.queryByText('대장만 다시 확인')).toBeNull();
+    expect(screen.getByLabelText('호수')).toBeTruthy();
+    noReport();
+  });
+
   it('조회 중에는 기다리고 전유부 층과 해당 동 세대수를 확인하면 필요한 질문만 한다', () => {
     const view = render(panel({status:'pending', message:'대기'}, {register_state:{status:'querying'}}));
     expect(screen.getByText(/건축물대장 확인 중/)).toBeTruthy();
@@ -145,6 +165,7 @@ describe('대장 확인과 선택 부위 검토', () => {
     choose('다음');
     expect(screen.getByRole('alert').textContent).toContain('1부터 200');
     expect(document.activeElement).toBe(floor);
+    expect(floor.getAttribute('aria-describedby')).toContain(screen.getByRole('alert').id);
     fireEvent.change(floor,{target:{value:'2'}});
     choose('다음'); choose('아니요'); choose('리포트 만들기');
     expect(send).toHaveBeenCalledWith(expect.stringContaining('세대 층 2층'),expect.any(Function),
@@ -196,6 +217,7 @@ describe('지금 필요한 질문', () => {
     choose('대화로 보내기');
     const field = screen.getByRole('textbox', { name: '궁금한 점' }) as HTMLTextAreaElement;
     expect(document.activeElement).toBe(field);
+    expect(field.getAttribute('aria-describedby')).toContain(screen.getByRole('alert').id);
     expect(send).not.toHaveBeenCalled();
     fireEvent.change(field, {target:{value:'바로 밖에 실외기실이 있어요.'}});
     send.mockImplementationOnce((_, fail: () => void) => fail());

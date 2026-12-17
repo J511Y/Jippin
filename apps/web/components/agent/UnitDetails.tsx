@@ -3,6 +3,8 @@
 import { Button, Checkbox, Stack, Text, TextInput } from '@mantine/core';
 import { IconMapPin } from '@tabler/icons-react';
 import { useContext, useId, useRef, useState } from 'react';
+import type { SessionResponse } from '@/lib/sessions/api';
+
 import { PlanUnitDraft, useChatActions } from './chat-actions';
 import { PlanAddressLookup } from './PlanAddressLookup';
 
@@ -11,6 +13,35 @@ function building(value: string) {
   if (!/^(?:[0-9]{1,5}|[A-Z가-힣]{1,2}|[A-Z][0-9]{1,4}|[0-9]{1,4}[A-Z])$/.test(v) ||
     ['미정', '모름', '없음', '단지', '건물'].includes(v)) return '';
   return v.replace(/^0+/, '');
+}
+
+function fullUnit(value: string) {
+  return /^[0-9]{3,5}$/.test(value) && Number(value) >= 101 && Number(value) % 100 !== 0;
+}
+
+function registerRequest(revision: string, block: string, absent: boolean, ho: string) {
+  const label = absent ? '동 구분이 없어요.' : block + '동';
+  return {
+    text: label + ' ' + ho + '호예요. 건축물대장도 확인해 주세요.',
+    choice: {
+      ...(absent ? { dong_absent: true as const } : { building_dong: block }),
+      address_revision: revision, unit_ho: ho
+    }
+  };
+}
+
+/** 이미 연결한 도면과 정확한 세대가 있어야 대장만 재조회할 수 있다. */
+export function registerRetry(session: SessionResponse) {
+  const home = session.address;
+  const revision = session.work_detail_revision;
+  if (session.register_state?.status !== 'failed' || !session.work_enabled || session.has_report ||
+      !session.selected_floorplan_asset_id || session.floorplan_needs_refresh || !revision ||
+      !home?.road_address?.trim()) return null;
+  const single = home.building_identity?.dong_absent === true;
+  const block = building(home.building_dong ?? '');
+  const unit = home.unit_ho?.replace(/호$/, '').trim() ?? '';
+  if ((single ? !!home.building_dong : !block) || !fullUnit(unit)) return null;
+  return registerRequest(revision, block, single, String(Number(unit)));
 }
 
 /** Use an explicit line only to find a plan. A register always requires the complete unit number. */
@@ -69,13 +100,13 @@ export function UnitDetails({ revision, disabled, register = false, onUnchanged 
       void actions.sendMessage(label + ' ' + which + '라인의 준공도면을 찾아 주세요.', retry,
         { ...base, unit_line: which });
     } else {
-      if (!/^[0-9]{3,5}$/.test(n) || Number(n) < 101 || Number(n) % 100 === 0)
+      if (!fullUnit(n))
         return guide('unit', '층을 포함해 호수를 적어 주세요. 12층 3호라면 1203이에요.');
       const ho = String(Number(n));
       if (onUnchanged && sameBuilding &&
           ho === address?.unit_ho?.replace(/호$/, '')) return onUnchanged();
-      void actions.sendMessage(label + ' ' + ho + '호예요. 건축물대장도 확인해 주세요.', retry,
-        { ...base, unit_ho: ho });
+      const request = registerRequest(revision, block, absent, ho);
+      void actions.sendMessage(request.text, retry, request.choice);
     }
   }
 

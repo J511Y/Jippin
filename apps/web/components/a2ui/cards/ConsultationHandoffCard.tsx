@@ -17,6 +17,7 @@ import { Stack, Text } from '@mantine/core';
 import { IconHeadset } from '@tabler/icons-react';
 import { useId, useState } from 'react';
 
+import { leadAddressOf } from '@/components/agent/ConversationContext';
 import { useChatActions } from '@/components/agent/chat-actions';
 import { ConsultationReceipt, type Receipt } from '@/components/leads/ConsultationReceipt';
 import { QuickPrecheckConsultForm } from '@/components/leads/QuickPrecheckConsultForm';
@@ -63,12 +64,7 @@ export function ConsultationHandoffCard({
   const linked = typeof payload.from_session === 'string' ? payload.from_session : undefined;
   const row = linked && actions?.session?.id === linked ? actions.session : undefined;
   // 세션을 열어 둔 채 주소를 바꾼 경우에는 이전 주소를 새 도면과 함께 접수하지 않는다.
-  // 현재 주소 표기는 leads.session_address_display와 같은 우선순위다.
-  const home = row?.address;
-  const currentAddress = home
-    ? home.road_address?.trim() || home.jibun_address?.trim() ||
-      [home.apartment_name, home.building_dong, home.unit_ho].map((part) => part?.trim()).filter(Boolean).join(' ')
-    : undefined;
+  const currentAddress = leadAddressOf(row?.address);
   const asset = row?.selected_floorplan_asset_id ?? undefined;
   const targets = asset ? selectedTargetsOf(row?.judgment_schema) : [];
   const again = (
