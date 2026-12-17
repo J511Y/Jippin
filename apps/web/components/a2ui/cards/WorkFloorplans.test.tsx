@@ -269,6 +269,45 @@ describe('평면도 선택', () => {
     );
   });
 
+  it('빈칸으로도 누를 수 있고, 빠진 항목으로 이동해 안내한다', () => {
+    render(card({ revision: 'unit:place' }));
+    const submit = screen.getByRole('button', { name: '준공도면 찾기' });
+    const dong = screen.getByLabelText('동');
+    const unit = screen.getByLabelText('호수');
+    fireEvent.click(submit);
+    expect(document.activeElement).toBe(dong);
+    expect(dong.getAttribute('aria-invalid')).toBe('true');
+    expect(dong.getAttribute('aria-describedby')).toBe(screen.getByRole('alert').id);
+    fireEvent.change(dong, { target: { value: '101' } });
+    fireEvent.click(submit);
+    expect(document.activeElement).toBe(unit);
+    expect(screen.getByRole('alert').textContent).toContain('1203');
+    fireEvent.change(unit, { target: { value: '1203' } });
+    fireEvent.click(screen.getByRole('button', { name: '라인만 알아요' }));
+    expect(screen.getByRole('button', { name: '라인만 알아요' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(submit);
+    expect(document.activeElement).toBe(screen.getByLabelText('라인'));
+    fireEvent.change(screen.getByLabelText('라인'), { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: '호수를 알아요' }));
+    expect((screen.getByLabelText('호수') as HTMLInputElement).value).toBe('1203');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('수정 모드에서 검색어가 부족하면 검색창으로 이동하고 원래 동·호수는 유지한다', () => {
+    render(card({ revision: 'unit:place' }));
+    fireEvent.change(screen.getByLabelText('동'), { target: { value: '101' } });
+    fireEvent.click(screen.getByRole('button', { name: '수정' }));
+    fireEvent.click(screen.getByRole('button', { name: '주소 찾기' }));
+    expect(document.activeElement).toBe(screen.getByLabelText('지역과 아파트 이름'));
+    expect(screen.getByRole('alert').textContent).toContain('두 글자');
+    expect(document.activeElement?.getAttribute('aria-describedby')).toBe(screen.getByRole('alert').id);
+    expect(searchAddress).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '취소' }));
+    expect((screen.getByLabelText('동') as HTMLInputElement).value).toBe('101');
+  });
+
   it('동과 호수를 확인하기 전에는 도면 요청을 보내지 않는다', () => {
     render(card({ revision: 'unit:place' }));
     fireEvent.change(screen.getByLabelText('동'), {target:{value:'제101동'}});
@@ -325,12 +364,18 @@ describe('평면도 선택', () => {
     if (line) fireEvent.click(screen.getByText('라인만 알아요'));
     const field = screen.getByLabelText(line ? '라인' : '호수') as HTMLInputElement;
     fireEvent.change(field, { target: { value: line ? '2' : '1202' } });
-    expect(find.disabled).toBe(true);
+    expect(find.disabled).toBe(false);
+    fireEvent.click(find);
+    expect(document.activeElement).toBe(screen.getByLabelText('동'));
+    expect(screen.getByRole('alert').textContent).toContain('동이 없으면');
+    expect(sendMessage).not.toHaveBeenCalled();
     fireEvent.click(toggle);
     expect(screen.queryByLabelText('동')).toBeNull();
     expect(find.disabled).toBe(false);
     fireEvent.click(toggle);
-    expect(find.disabled).toBe(true);
+    expect(find.disabled).toBe(false);
+    fireEvent.click(find);
+    expect(document.activeElement).toBe(screen.getByLabelText('동'));
     expect(field.value).toBe(line ? '2' : '1202');
     fireEvent.change(screen.getByLabelText('동'), { target: { value: '101' } });
     fireEvent.click(toggle);
@@ -469,7 +514,7 @@ describe('평면도 선택', () => {
     render(card());
     fireEvent.click(await screen.findByRole('button', { name: '둘 다 우리 집과 달라요' }));
     fireEvent.click(screen.getByRole('button', { name: '동·호수 수정' }));
-    fireEvent.click(screen.getByRole('button', { name: '주소 변경' }));
+    fireEvent.click(screen.getByRole('button', { name: '수정' }));
     expect(screen.getByLabelText('지역과 아파트 이름')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '취소' }));
     expect(screen.queryByLabelText('지역과 아파트 이름')).toBeNull();
