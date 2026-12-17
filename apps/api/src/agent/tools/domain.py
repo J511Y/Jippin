@@ -622,7 +622,13 @@ async def emit_floorplan_request_impl(
     # 도면 유무는 도구 결과나 체크포인트에 복사하지 않는다.
     unit_required = bool(revision and revision.startswith("unit:"))
     if revision == "needs_address":
-        guidance = "먼저 지역과 아파트 이름으로 주소를 선택하도록 안내하세요. 도면 조회나 업로드 단계가 아닙니다."
+        if run_context.address_options is not None:
+            props["address_options"] = run_context.address_options
+        guidance = (
+            "우리 집 주소를 선택하도록 안내하세요."
+            if run_context.address_options
+            else "지역과 아파트 이름으로 우리 집 주소를 찾도록 안내하세요."
+        ) + " 아직 주소 선택 전이니 동·호수를 다시 묻거나 도면 조회를 시작하지 마세요."
     elif unit_required:
         guidance = "동과 호수 또는 라인을 카드에 입력하도록 요청하세요. 아직 도면을 조회하지 않았어요."
     elif revision:
@@ -1025,6 +1031,8 @@ class RunContext:
         self.pending_judgment_snapshot: dict[str, Any] | None = None
         self.user_message: str = ""
         self.address_unresolved = False
+        # None reopens the existing picker. An actual empty search clears old results.
+        self.address_options: list[dict[str, str]] | None = None
         self.handoff_requested = False
         self.floorplan_requests: set[tuple[bool, str | None, str | None]] = set()
         # 분석을 시작한 시점의 세션 입력 지문 (selected_floorplan_asset_id, address_id).

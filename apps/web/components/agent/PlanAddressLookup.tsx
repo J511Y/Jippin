@@ -8,14 +8,22 @@ import type { WorkAddressChoice } from '@/lib/sessions/work-floorplans';
 
 type PlanAddressPick = (text: string, choice: WorkAddressChoice) => void;
 
-export function PlanAddressLookup({ disabled, onPick, firstScreen = false, register = false }: {
+export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScreen = false, register = false }: {
   disabled: boolean;
   onPick: PlanAddressPick;
+  initialOptions?: { road_address: string; apartment_name?: string }[];
   firstScreen?: boolean;
   register?: boolean;
 }) {
   const [keyword, setKeyword] = useState('');
-  const [items, setItems] = useState<AddressItem[]>([]);
+  const [items, setItems] = useState<Pick<AddressItem, 'road_addr_part1' | 'bd_nm'>[]>(() =>
+    (Array.isArray(initialOptions) ? initialOptions : []).flatMap((item) =>
+      typeof item?.road_address === 'string' && item.road_address.trim()
+        ? [{ road_addr_part1: item.road_address, bd_nm: typeof item.apartment_name === 'string' ? item.apartment_name : null }]
+        : []
+    ).slice(0, 10));
+  const [editing, setEditing] = useState(() => !items.length);
+  const [expanded, setExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState('');
   const locked = disabled || loading;
@@ -35,9 +43,10 @@ export function PlanAddressLookup({ disabled, onPick, firstScreen = false, regis
         seen.add(key);
         return true;
       });
-      setItems(valid.slice(0, 5));
+      setItems(valid.slice(0, 10));
+      setExpanded(false);
       if (!valid.length) setNotice('검색 결과가 없어요. 지역과 아파트 이름을 함께 적어 주세요.');
-      else if (valid.length > 5 || (valid.length === 5 && result.total_count > 5)) setNotice('처음 5곳을 보여 드려요. 동네 이름을 더하면 결과를 좁힐 수 있어요.');
+      else if (result.total_count > valid.length || valid.length > 10) setNotice('동네 이름을 더하면 결과를 좁힐 수 있어요.');
     } catch {
       setNotice(firstScreen
         ? '지금은 주소 검색이 어려워요. 다시 시도하거나 질문으로 돌아가 주소를 적어 주세요.'
@@ -48,11 +57,11 @@ export function PlanAddressLookup({ disabled, onPick, firstScreen = false, regis
   }
   return (
     <Stack gap="xs" className="chat-address">
-      <form onSubmit={(event) => { event.preventDefault(); void lookup(); }}>
+      {editing && <form onSubmit={(event) => { event.preventDefault(); void lookup(); }}>
         <Group wrap="nowrap" align="flex-end" gap="xs">
           <TextInput
             label="지역과 아파트 이름"
-            autoFocus={firstScreen}
+            autoFocus={firstScreen || Boolean(initialOptions?.length)}
             enterKeyHint="search"
             maxLength={100}
             placeholder="예) 송파구 파크리오"
@@ -79,16 +88,16 @@ export function PlanAddressLookup({ disabled, onPick, firstScreen = false, regis
             주소 찾기
           </Button>
         </Group>
-      </form>
+      </form>}
       {(loading || notice) && (
         <Text size="sm" role="status">{loading ? '주소를 찾고 있어요.' : notice}</Text>
       )}
-      {items.length > 0 && !firstScreen && (
+      {editing && items.length > 0 && !firstScreen && (
         <Text size="sm" role="status">우리 집 주소를 선택해 주세요.</Text>
       )}
       {items.length > 0 && (
         <ul className="chat-address__results" aria-label="주소 검색 결과">
-          {items.map((item) => {
+          {items.slice(0, expanded ? 10 : 3).map((item) => {
             const road = item.road_addr_part1.trim();
             const name = item.bd_nm?.trim();
             const label = name ? `${road} (${name})` : road;
@@ -116,6 +125,22 @@ export function PlanAddressLookup({ disabled, onPick, firstScreen = false, regis
             );
           })}
         </ul>
+      )}
+      {(items.length > 3 || !editing) && (
+        <Group gap="xs" justify="space-between">
+          {items.length > 3 && (
+            <Button variant="subtle" size="sm" px="xs" mih={44} disabled={locked}
+              aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+              {expanded ? '접기' : '주소 ' + (items.length - 3) + '곳 더 보기'}
+            </Button>
+          )}
+          {!editing && (
+            <Button variant="subtle" size="sm" px="xs" mih={44} disabled={locked}
+              onClick={() => { setItems([]); setEditing(true); setExpanded(false); }}>
+              다른 주소 찾기
+            </Button>
+          )}
+        </Group>
       )}
     </Stack>
   );
