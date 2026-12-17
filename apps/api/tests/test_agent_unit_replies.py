@@ -105,6 +105,7 @@ async def test_no_dong_line_then_exact_unit_keeps_plan_and_issues_only_after_con
     _, answers = await submit(
         args, "동 구분이 없어요. 03라인의 준공도면을 찾아 주세요.", meta
     )
+    assert answers[0]["content"] == "입력한 동·라인으로 준공도면 조회를 요청했어요."
     saved = await main_flow.get_session_address(sid)
     assert saved["building_dong"] is None and saved["unit_ho"] is None
     assert saved["building_identity"] == {"dong_absent": True, "unit_line": "03"}
