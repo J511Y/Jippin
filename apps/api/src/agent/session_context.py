@@ -31,6 +31,46 @@ def _data(value: str) -> str:
     return f"«{cleaned}»"
 
 
+def _unit_context(address: dict[str, Any]) -> str:
+    """도면 검색과 대장 발급에 사용하는 검증 결과를 그대로 전달한다."""
+    dong = unit_address.dong_number(address.get("building_dong"))
+    unit = unit_address.unit_number(address.get("unit_ho"))
+    line = unit_address.line(address) if unit or not address.get("unit_ho") else None
+    known = []
+    if dong:
+        known.append(f"{dong}동")
+    if unit:
+        known.append(f"{unit}호")
+    if line:
+        known.append(f"{line}라인")
+    parts = (
+        [f"확인한 세대 정보 {_data(' '.join(known))}. 다시 묻지 말 것."]
+        if known
+        else []
+    )
+    if not unit_address.can_search(address):
+        missing = []
+        if not unit_address.has_address(address):
+            missing.append("도로명 또는 지번주소")
+        if not dong:
+            missing.append("동")
+        if not line:
+            missing.append("호수 또는 라인")
+        parts.append(
+            f"도면 조회 전. 더 필요한 정보는 {', '.join(missing)}. 대장 발급과 리포트 보류."
+        )
+    elif not unit_address.can_issue(address):
+        needed = []
+        if not unit_address.normalize(address.get("road_address")):
+            needed.append("도로명주소")
+        if not unit:
+            needed.append("정확한 호수")
+        parts.append(
+            f"도면 조회 가능. 대장 발급과 리포트에는 {'와 '.join(needed)} 필요. 라인으로 호수를 추측하지 말 것."
+        )
+    return "- " + " ".join(parts)
+
+
 def _wall_type_by_id(judgment: dict[str, Any]) -> dict[str, str]:
     out: dict[str, str] = {}
     walls = judgment.get("wall_objects")
@@ -248,15 +288,18 @@ def build_session_state_context(
 
     # 주소 — 받았으면 다시 묻지 말 것.
     if isinstance(address, dict):
-        parts = [address.get("road_address") or address.get("jibun_address")]
-        for key in ("apartment_name", "building_dong", "unit_ho"):
-            if address.get(key):
-                parts.append(str(address[key]))
+        parts = [
+            unit_address.normalize(address.get("road_address"))
+            or unit_address.normalize(address.get("jibun_address")),
+            unit_address.normalize(address.get("apartment_name")),
+        ]
         addr_txt = " ".join(p for p in parts if p)
         if addr_txt:
             lines.append(
                 f"- 확정 주소: {_data(addr_txt)} — 이미 받았으니 다시 묻지 말 것."
             )
+        if address:
+            lines.append(_unit_context(address))
         floor = address.get("floor_no")
         area = address.get("exclusive_area_m2")
         extra = []
@@ -270,12 +313,6 @@ def build_session_state_context(
     if session.get("floorplan_needs_refresh"):
         lines.append(
             "- 과거 도면과 분석은 폐기됨. 이전 대화의 판단·리포트를 사용하지 말고 준공도면을 다시 확인할 것."
-        )
-    if address and not unit_address.can_search(address):
-        lines.append("- 도면 조회 전. 주소와 동, 호수 또는 라인을 먼저 확인할 것.")
-    if address and unit_address.explicit_line(address) and not address.get("unit_ho"):
-        lines.append(
-            "- 라인만 확인됨. 도면 조회 가능, 대장과 리포트는 정확한 호수가 필요함."
         )
     req = current_request(judgment, address)
     detail = report_content.current_register(judgment, address)
@@ -301,9 +338,14 @@ def build_session_state_context(
         )
         for entry in detail.get("permit_entries", [])[:5]:
             lines.append(f"- 대장 이력 {_data(str(entry.get('reason') or '')[:160])}")
+    elif req and req["status"] in ("starting", "querying"):
+        lines.append(
+            "- 현재 세대의 대장 조회 진행 중. 결과가 자동 반영되므로 대장 도구를 호출하지 말 것. "
+            "다시 발급하거나 동·호수를 다시 묻지 말고 조회가 끝날 때까지 리포트 보류."
+        )
     elif req:
         lines.append(
-            f"- 대장 조회 상태 {req['status']}. 리포트 보류. 세대 수정 또는 조회 완료 후 검토."
+            "- 대장 확인 미완료. 동·호수 확인이나 화면에서 다시 조회를 안내하고 리포트 보류."
         )
 
     # Only a customer's own upload can be replaced via the upload card.

@@ -236,7 +236,8 @@ def build_tools(
         dong: str,
         ho: str,
     ) -> dict[str, Any]:
-        """확정된 도로명·동·호가 모두 있어야 전유부와 표제부를 조회한다. 라인으로 대체하지 말 것."""
+        """확정된 도로명주소·동·호수가 모두 있어야 전유부와 표제부를 조회한다.
+        라인으로 호수를 대체하지 말 것. 현재 세대의 대장이 조회 중이거나 이미 확인됐다면 호출하지 말 것."""
         return await check_building_register_impl(
             session_id=session_id,
             owner_user_id=owner_user_id,
@@ -248,11 +249,9 @@ def build_tools(
 
     @tool
     async def get_building_register(home_check_id: str) -> dict[str, Any]:
-        """check_building_register 로 시작한 건축물대장 조회의 **결과를 읽어 온다**.
-        status=completed 면 위반건축물 여부와 변동/행위허가 이력(change_history)을 돌려준다 —
-        이력에 이번 검토와 관련된 내용(예: 발코니 확장, 비내력벽 철거 행위허가)이 있으면
-        판단·리포트 설명에 반드시 반영하라. status=querying 이면 아직 조회 중이니 다음
-        턴에서 다시 확인하라(같은 턴에서 반복 폴링하지 말 것)."""
+        """check_building_register가 직접 돌려준 조회 ID로 같은 세대의 결과를 읽는다.
+        카드 조회는 자동 반영된다. 세션에 진행 상태나 발급 결과가 있으면 호출하지 말 것.
+        조회 ID를 짐작하지 말 것. 과거 이력만으로 현재 벽의 철거 가능성을 판단하지 말 것."""
         return await get_building_register_impl(
             owner_user_id=owner_user_id,
             home_check_id=home_check_id,
@@ -262,9 +261,9 @@ def build_tools(
 
     @tool
     async def evaluate_rules(judgment_values: dict[str, Any]) -> dict[str, Any]:
-        """수집된 판단값(floor_count/balcony_attached/has_sprinkler 등)으로 리모델링 룰을
-        평가한다. wall_type 은 넘기지 말 것 — 사용자의 도면 선택(selected_walls)에서
-        서버가 유도한다. 결과는 세션 리포트에 자동 저장된다."""
+        """고객이 검토 항목에 답하고 리포트 만들기를 직접 눌렀을 때 서버가 평가한다.
+        대장 조회 중이거나 확인이 끝나지 않았다면 호출하지 말 것. 고객 대신 값을 채우거나
+        wall_type을 넘기지 말 것. 서버가 도면 선택에서 벽 유형을 확인한다."""
         return await evaluate_rules_impl(
             session_id=session_id,
             judgment_values=judgment_values,
