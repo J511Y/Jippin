@@ -166,7 +166,7 @@ def form(
     if not address or not unit_address.can_issue(address):
         return {
             "status": "unit",
-            "message": "대장 확인을 위해 도로명주소와 동·호수가 필요해요.",
+            "message": "대장 확인을 위해 도로명주소와 세대 정보를 확인해 주세요.",
         }
     req = current_request(js, address)
     detail = report_content.current_register(js, address)

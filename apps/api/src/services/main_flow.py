@@ -531,6 +531,8 @@ async def _db_select_session_address(
 
 
 def unit_location_changed(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    if unit_address.dong_absent(old) != unit_address.dong_absent(new):
+        return True
     if any(
         old.get(k) and old[k] != new.get(k)
         for k in (
@@ -1946,20 +1948,23 @@ async def upsert_session_address(
                 row["jibun_address"] = None
             if "jibun_address" in payload and "road_address" not in payload:
                 row["road_address"] = None
-        elif (
-            "building_dong" in payload
-            and existing.get("building_dong")
-            and (
-                unit_address.dong_number(row.get("building_dong"))
-                != unit_address.dong_number(existing.get("building_dong"))
+        elif "building_dong" in payload and (
+            (
+                existing.get("building_dong")
+                and (
+                    unit_address.dong_number(row.get("building_dong"))
+                    != unit_address.dong_number(existing.get("building_dong"))
+                )
             )
+            or (unit_address.dong_absent(existing) and row.get("building_dong"))
         ):
             if "unit_ho" not in payload:
                 row["unit_ho"] = None
             if "building_identity" not in payload:
                 row["building_identity"] = {}
-        if "floor_no" not in payload and any(
-            existing.get(k) != row.get(k) for k in ("building_dong", "unit_ho")
+        if "floor_no" not in payload and (
+            unit_address.dong_absent(existing) != unit_address.dong_absent(row)
+            or any(existing.get(k) != row.get(k) for k in ("building_dong", "unit_ho"))
         ):
             row["floor_no"] = None
     if row.get("unit_ho") and "unit_line" in (row.get("building_identity") or {}):

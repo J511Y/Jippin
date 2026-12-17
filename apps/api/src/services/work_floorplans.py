@@ -143,6 +143,8 @@ async def _call(
     payload = {k: address.get(k) for k in _QUERY}
     if not unit_address.can_search(address):
         raise main_flow.stale_work_floorplan()
+    if unit_address.dong_absent(address):
+        payload["dong_absent"] = True
     if not payload["unit_ho"]:
         payload["unit_line"] = unit_address.explicit_line(address)
     if digest:

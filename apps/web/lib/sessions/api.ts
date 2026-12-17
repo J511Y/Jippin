@@ -48,7 +48,7 @@ export interface SessionAddress {
   apartment_name: string | null;
   building_dong: string | null;
   unit_ho: string | null;
-  building_identity?: { unit_line?: string } | null;
+  building_identity?: { unit_line?: string; dong_absent?: boolean } | null;
 }
 
 export interface RegisterState {

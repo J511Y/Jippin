@@ -93,6 +93,93 @@ _ROAD_ES = "서울특별시 영등포구 여의대방로43나길 25(신길동,�
 _JIBUN = "서울특별시 영등포구 신길동 897-1 삼환아파트"
 
 
+class SingleBuildingTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.req = _req(road=_ROAD, jibun=_JIBUN, dong="", ho="504").model_copy(
+            update={"dong_absent": True}
+        )
+        self.one = _mst("SOLO", _JIBUN, _ROAD_ES)
+
+    async def test_only_one_exact_road_and_unnumbered_title(self):
+        for designation in ("동명칭없음", "", None):
+            with self.subTest(designation=designation):
+                router = _EsRouter(
+                    road_hits=[_mst("NEAR", _JIBUN, _ROAD + "-2"), self.one],
+                    titles={"SOLO": [designation]},
+                )
+                _, pk, _ = await _flow(router)._find_building(None, self.req)
+                self.assertEqual(pk, "SOLO-T0")
+                self.assertEqual(router.title_pks, ["SOLO"])
+                self.assertEqual(router.mst_queries, [(_ROAD, ["roadAddr^3"])])
+
+    async def test_never_assign_a_numbered_dong_or_first_of_many(self):
+        for masters, titles in (
+            ([], ["동명칭없음"]),
+            ([_mst("SOLO", _JIBUN, _ROAD + "-2")], ["동명칭없음"]),
+            ([self.one, _mst("SECOND", _JIBUN, _ROAD_ES)], ["동명칭없음"]),
+            ([self.one], ["101동"]),
+            ([self.one], ["가동"]),
+            ([self.one], ["B-2동"]),
+            ([self.one], ["", "101동"]),
+            ([self.one], ["", ""]),
+            ([self.one], []),
+        ):
+            router = _EsRouter(
+                jibun_hits=[self.one], road_hits=masters, titles={"SOLO": titles}
+            )
+            with (
+                self.subTest(titles=titles, count=len(masters)),
+                self.assertRaises(FlowError),
+            ):
+                await _flow(router)._find_building(None, self.req)
+
+    async def test_contradiction_missing_unit_and_line_are_rejected(self):
+        for fields in ({"dong": "A"}, {"ho": ""}, {"ho": "02"}, {"ho": "1200"}):
+            with self.assertRaises(FlowError):
+                await _flow(_EsRouter())._find_building(
+                    None, self.req.model_copy(update=fields)
+                )
+
+    async def test_duplicate_ho_rejected_before_register_action(self):
+        flow = _flow(_EsRouter())
+
+        async def duplicate(page, url, body):
+            self.assertIn("/bldrgstexpos/_search", url)
+            return {
+                "hits": {
+                    "hits": [
+                        {"_id": n, "_source": {"hoNm": n}} for n in ("504", "0504호")
+                    ]
+                }
+            }
+
+        flow._post = duplicate
+        with self.assertRaises(FlowError):
+            await flow._resolve_kind(None, self.req, {"title_pk": "T", "unt": "1020"})
+
+    async def test_unit_must_belong_to_the_same_unnumbered_building(self):
+        for fields in (
+            {"dongNm": "가동"},
+            {"roadAddr": _ROAD + "-2"},
+            {"mgmUpperBldrgstPk": "OTHER"},
+        ):
+            flow = _flow(_EsRouter())
+
+            async def contradictory(page, url, body, fields=fields):
+                self.assertIn("/bldrgstexpos/_search", url)
+                return {
+                    "hits": {
+                        "hits": [{"_id": "EX", "_source": {"hoNm": "504호", **fields}}]
+                    }
+                }
+
+            flow._post = contradictory
+            with self.subTest(fields=fields), self.assertRaises(FlowError):
+                await flow._resolve_kind(
+                    None, self.req, {"title_pk": "T", "unt": "1020"}
+                )
+
+
 class ParcelHelpersTest(unittest.TestCase):
     def test_parcel_prefix_drops_building_name(self) -> None:
         self.assertEqual(

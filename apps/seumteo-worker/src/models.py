@@ -20,6 +20,7 @@ class BuildingRegisterRequest(BaseModel):
 
     road_addr: str = Field(min_length=1, max_length=255)
     dong: str = Field(default="", max_length=50)
+    dong_absent: bool = Field(default=False, strict=True)
     ho: str = Field(default="", max_length=50)
     jibun_addr: str | None = Field(default=None, max_length=255)
     register_kind: RegisterKind
@@ -99,6 +100,7 @@ class BuildingRegisterBundleRequest(BaseModel):
 
     road_addr: str = Field(min_length=1, max_length=255)
     dong: str = Field(default="", max_length=50)
+    dong_absent: bool = Field(default=False, strict=True)
     ho: str = Field(default="", max_length=50)
     jibun_addr: str | None = Field(default=None, max_length=255)
 

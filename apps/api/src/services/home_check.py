@@ -348,12 +348,23 @@ async def run_home_check(
     jibun_addr: str | None,
     dong: str,
     ho: str,
+    dong_absent: bool = False,
 ) -> None:
     """1차 조회(전유부+표제부) 백그라운드 처리."""
 
+    if dong_absent and (
+        dong or not ho or not getattr(get_settings(), "seumteo_enabled", False)
+    ):
+        # Only the strict Seumteo path proves a single unnamed building.
+        await fail_pending_check(home_check_id)
+        return
     client = _new_client()
     query = BuildingRegisterQuery(
-        road_addr=road_addr, dong=dong, ho=ho, jibun_addr=jibun_addr
+        road_addr=road_addr,
+        dong=dong,
+        ho=ho,
+        jibun_addr=jibun_addr,
+        dong_absent=dong_absent,
     )
     if _use_bundle(client):
         await _process(home_check_id, bundle_factory=lambda: client.fetch_bundle(query))

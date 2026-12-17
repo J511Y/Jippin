@@ -13,11 +13,11 @@ import { UnitDetails } from './UnitDetails';
 type Questions = Extract<ReviewForm, { status: 'questions' }>;
 type Answers = Record<string, string>;
 
-function registerLabel(state: RegisterState | null | undefined) {
+function registerLabel(state: RegisterState | null | undefined, single: boolean) {
   if (!state) return '건축물대장 확인';
   if (state.status === 'querying') return '건축물대장 확인 중';
-  if (state.status === 'needs_input') return '주소와 동·호수를 확인해 주세요.';
-  if (state.status === 'failed') return '대장을 조회하지 못했어요. 동·호수를 확인해 주세요.';
+  if (state.status === 'needs_input') return '주소와 세대 정보를 확인해 주세요.';
+  if (state.status === 'failed') return '대장을 조회하지 못했어요. 세대 정보를 확인해 주세요.';
   if (!state.verified) return '전유부 미확인';
   const floor = state.unit_floor?.trim();
   return [
@@ -25,8 +25,8 @@ function registerLabel(state: RegisterState | null | undefined) {
     floor && (/^\d+$/.test(floor) ? floor + '층' : floor),
     state.is_violation && '위반 표시 있음',
     state.permit_count && '행위허가 이력 ' + state.permit_count + '건',
-    state.dong_households ? '표제부 기준 이 동 ' + state.dong_households.toLocaleString('ko-KR') + '세대'
-      : '이 동 세대수 미확인'
+    state.dong_households ? (single ? '표제부 기준 ' : '표제부 기준 이 동 ') + state.dong_households.toLocaleString('ko-KR') + '세대'
+      : single ? '세대수 미확인' : '이 동 세대수 미확인'
   ].filter(Boolean).join(' · ');
 }
 
@@ -169,8 +169,9 @@ function RegisterReview({ session }: { session: SessionResponse }) {
   const locked = !actions || actions.busy;
   const address = session.address;
   const needAddress = !address?.road_address?.trim() || !revision;
-  const identity = address?.building_dong && address.unit_ho &&
-    address.building_dong.replace(/동$/, '') + '동 ' + address.unit_ho.replace(/호$/, '') + '호';
+  const single = address?.building_identity?.dong_absent === true && !address.building_dong;
+  const identity = address?.unit_ho && (single || address.building_dong) &&
+    (single ? '' : address.building_dong?.replace(/동$/, '') + '동 ') + address.unit_ho.replace(/호$/, '') + '호';
   const editing = attached && (mandatory || edit);
   if (!state && !form) return null;
   return (
@@ -179,7 +180,7 @@ function RegisterReview({ session }: { session: SessionResponse }) {
         {pending ? <Loader size="xs" /> : state?.verified ? <IconCheck size={19} aria-hidden />
           : <IconFileDescription size={19} aria-hidden />}
         <Text id={title} size="sm" fw={600} role="status" style={{ flex: 1 }}>
-          {identity && <>{identity} · </>}{registerLabel(state)}
+          {identity && <>{identity} · </>}{registerLabel(state, single)}
         </Text>
         {attached && !mandatory && (
           <Button variant="subtle" px="xs" mih={44} disabled={locked} aria-expanded={editing}
