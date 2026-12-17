@@ -13,6 +13,9 @@ const { search, send, getSession, sign } = vi.hoisted(() => ({
 vi.mock('@/lib/sessions/api', async (load) => ({
   ...await load<typeof import('@/lib/sessions/api')>(), getSession, getFloorplanAssetSignedUrl: sign
 }));
+const upload = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/leads/ensure-anonymous-session', () => ({ ensureAnonymousSession: vi.fn() }));
+vi.mock('@/lib/sessions/upload', () => ({ uploadSessionFloorplan: upload, deleteSessionFloorplan: vi.fn() }));
 vi.mock('@/lib/sessions/work-floorplans', () => ({
   searchWorkFloorplans: search,
   isStaleFloorplan: () => false
@@ -188,7 +191,7 @@ describe('현재 워크 첨부와 대화 복원', () => {
     expect(screen.getAllByRole('button', { name: '도면 보기' })).toHaveLength(1);
     expect(search).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
-    expect(screen.queryByText('이미지 선택')).toBeNull();
+    expect(screen.queryByText('사진 고르기')).toBeNull();
   });
 
   it('검출된 벽과 창호가 없으면 버튼을 눌렀을 때만 상담 대화를 연다', () => {
@@ -202,7 +205,7 @@ describe('현재 워크 첨부와 대화 복원', () => {
     expect(send).toHaveBeenCalledWith('전문가 확인을 받고 싶어요.');
     view.rerender(restored([{ ...reply, dynamics: [{ kind: 'consultation-handoff', payload: {} }] }]));
     expect(screen.queryByRole('button', { name: '전문가 상담' })).toBeNull();
-    expect(screen.queryByText('이미지 선택')).toBeNull();
+    expect(screen.queryByText('사진 고르기')).toBeNull();
   });
 
   it.each([
@@ -357,7 +360,7 @@ describe('평면도를 찾다가 다른 질문을 하면', () => {
     rerender(conversation([first, ask, { ...request('needs_address', 'again'), content: '계속 찾을 수 있어요.' }]));
     expect(screen.getByLabelText('지역과 아파트 이름')).toBe(input);
     expect(screen.getByText('계속 찾을 수 있어요.')).toBeTruthy();
-    expect(screen.queryByText('이미지 선택')).toBeNull();
+    expect(screen.queryByText('사진 고르기')).toBeNull();
     fireEvent.click(screen.getByText(resume));
     expect(document.activeElement?.contains(input)).toBe(true);
     expect(input.value).toBe('가상구 테스트단지');
@@ -371,12 +374,15 @@ describe('평면도를 찾다가 다른 질문을 하면', () => {
     const { rerender, container } = render(conversation([first]));
     fireEvent.click(await screen.findByRole('button', { name: '평면도 올리기' }));
     const drop = await screen.findByTestId('floorplan-dropzone');
+    upload.mockRejectedValueOnce(new Error('connection'));
     const file = new File(['x'], 'plan.png', { type: 'image/png' });
     fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+    await screen.findByRole('button', { name: '다시 올리기' });
     rerender(conversation([first, ask, reply, request('saved', 'again')]));
     fireEvent.click(screen.getByText(resume));
     expect(screen.getByTestId('floorplan-dropzone')).toBe(drop);
     expect(screen.getByText('plan.png')).toBeTruthy();
+    expect(upload).toHaveBeenCalledOnce();
     expect(container.querySelectorAll('input[type="file"]')).toHaveLength(1);
     expect(search).toHaveBeenCalledTimes(1);
     expect(send).not.toHaveBeenCalled();

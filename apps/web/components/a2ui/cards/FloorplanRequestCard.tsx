@@ -16,28 +16,24 @@
  * 등으로 에이전트가 **재업로드**를 요청한 새 카드가 뜨자마자 '받았어요'로 잠기지 않는다.
  * 스탬프가 없는 구 카드도 현재 세션의 출처를 먼저 확인한다. 직접 첨부한 도면만 교체할 수 있다.
  *
- * 업로드 폼 상태에서는 `FloorplanSampleGuide`(단위세대 평면도 예시 2장 + 촬영 안내)를
+ * 업로드 폼 상태에서는 `FloorplanSampleGuide`(도면 전체와 잘린 사진 비교)를
  * 함께 보여 준다 — 부동산 앱의 간이 평면도·흐릿한 사진처럼 벽 구조를 가를 수 없는
  * 도면이 올라와 분석이 실패하던 운영 케이스를 업로드 전에 줄이기 위해서다.
  *
- * 보안/검증: payload 는 LLM/서버 유래라 런타임 형태가 임의일 수 있다. `isPlainObject`
- * 로 객체임을 좁힌 뒤 `reason` 이 string 일 때만 채택한다(아니면 기본 문구). 모든
- * 사용자/LLM 문자열은 React 텍스트 노드로만 렌더해 raw HTML 주입을 막는다.
+ * A2UI 카탈로그의 기존 계약은 유지한다. 사진 선택 뒤에는 일반 설명 대신 현재 단계만 표시한다.
  */
 
-import { Button, Group, Loader, Stack, Text } from '@mantine/core';
+import { Button, Group, Stack, Text } from '@mantine/core';
 import {
-  IconAlertCircle,
   IconBuilding,
   IconCircleCheck,
   IconMapPin,
-  IconPhotoUp,
-  IconUpload
+  IconPhotoUp
 } from '@tabler/icons-react';
-import { useContext, useEffect, useId, useState } from 'react';
+import { useContext, useEffect, useId, useRef, useState } from 'react';
 import { trackPrecheckFloorplanAttach } from '@/lib/analytics/sessions-funnel';
 import { ChatActionsProvider, CurrentAssistantTurn, isSessionSnapshot, useChatActions } from '@/components/agent/chat-actions';
-import { FloorplanDropInput } from '@/components/inputs/FloorplanDropInput';
+import { FloorplanDropInput, formatBytes } from '@/components/inputs/FloorplanDropInput';
 import { ensureAnonymousSession } from '@/lib/leads/ensure-anonymous-session';
 import { MAX_UPLOAD_BYTES } from '@/lib/leads/upload-policy';
 import { createFloorplanAsset, getSession, type SessionResponse } from '@/lib/sessions/api';
@@ -66,7 +62,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 /**
  * floorplan-request 는 모든 필드가 optional 이라 빈 객체(`{}`)도 유효하다.
- * 객체이기만 하면 채택하고, `reason` 은 문자열일 때만 노출한다.
+ * 기존 카드의 `reason`은 문자열 여부만 검증하고 현재 상태에 맞춰 안내한다.
  */
 export function isFloorplanRequestPayload(
   payload: unknown
@@ -87,18 +83,6 @@ export function isFloorplanRequestPayload(
   );
 }
 
-const DEFAULT_REASON =
-  '벽 두께와 집 전체가 보이는 도면이 필요해요.';
-
-/** 업로드 실패 시 raw 에러 대신 보여 줄 친화적 문구(원인 추정으로 분기). */
-function friendlyUploadError(err: unknown): string {
-  // fetch 네트워크 실패는 보통 TypeError("Failed to fetch").
-  if (err instanceof TypeError) {
-    return '인터넷 연결을 확인한 뒤 도면을 다시 올려 주세요.';
-  }
-  return '도면을 올리지 못했어요. 다시 시도해 주세요.';
-}
-
 export function FloorplanRequestCard({ payload }: { payload: FloorplanRequestPayload }) {
   const actions = useChatActions();
   // 주소가 달라지면 첨부 대기 파일, 재시도, 계속 기다리기 선택까지 함께 초기화한다.
@@ -113,24 +97,28 @@ function SessionPlanRequest({ payload }: { payload: FloorplanRequestPayload }) {
   const titleId = useId();
   const [file, setFile] = useState<File | null>(null);
   const [uploadRevision, setUploadRevision] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const errorId = useId();
+  const [phase, setPhase] = useState<'uploading' | 'registering' | 'checking' | null>(null);
+  const [uncertain, setUncertain] = useState(false);
+  const busy = phase !== null;
+  const uploading = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [selecting, setSelecting] = useState(false);
   const [resumeFailed, setResumeFailed] = useState(false);
   const [recoveredAssetId, setRecoveredAssetId] = useState<string>();
   const [error, setError] = useState<string | null>(null);
   // 이 카드에서 방금 업로드에 성공했는지(세션 재조회가 돌아오기 전의 낙관 상태).
   const [locallyAttached, setLocallyAttached] = useState(false);
-  // '다른 도면으로 다시 올리기'를 누른 시점의 선택 asset — 그 값이 그대로인 동안은
+  // '다른 사진으로'를 누른 시점의 선택 asset — 그 값이 그대로인 동안은
   // 폼을 유지하고, **새로운** asset 변화(형제 카드의 업로드 포함)가 오면 다시 잠근다.
   // undefined = 되연 적 없음.
   const [reopenedAtAssetId, setReopenedAtAssetId] = useState<
     string | null | undefined
   >(undefined);
-
-  const reason =
-    typeof payload.reason === 'string' && payload.reason.trim().length > 0
-      ? payload.reason
-      : DEFAULT_REASON;
 
   const interactive = actions !== null;
   const streaming = actions?.busy ?? false;
@@ -251,52 +239,85 @@ function SessionPlanRequest({ payload }: { payload: FloorplanRequestPayload }) {
 
   // 이미지 MIME·용량 검증은 드롭 입력이 한 번만 한다 — 통과한 파일만 여기로 온다.
   function handlePick(picked: File | null) {
-    setError(null);
+    if (!picked || disabled || uploading.current) return;
     setFile(picked);
+    void handleSubmit(picked);
   }
 
   function handleReject(message: string) {
-    setFile(null);
-    setError(message);
+    if (!busy) setError(file ? '사진을 바꾸지 못했어요. 기존 사진을 다시 올리거나 다른 사진을 골라 주세요.' : message);
   }
 
-  async function handleSubmit() {
-    if (!actions || !file || disabled || !allowUpload) {
-      return;
+  async function recoverUpload() {
+    if (!actions) return;
+    setPhase('checking');
+    try {
+      const row = await getSession(actions.sessionId);
+      if (!isSessionSnapshot(row, actions.sessionId)) throw new Error('session');
+      if (!mounted.current) return;
+      setUncertain(false);
+      const id = row.selected_floorplan_asset_id;
+      if (id && id !== currentAssetId) {
+        // 응답 유실과 다른 탭에서의 교체를 구별할 수 없다. 현재 첨부를 다시 올리거나 자동 분석하지 않는다.
+        setLocallyAttached(true);
+        setFile(null);
+        setRecoveredAssetId(id);
+        // 첨부 자체는 확인됐다. 새로고침이 실패해도 업로드로 되돌리지 않는다.
+        await Promise.resolve(actions.refreshSession?.()).catch(() => undefined);
+        return;
+      }
+      setError('사진이 올라가다 끊겼어요. 고른 사진은 그대로 있으니 다시 올려 보세요.');
+    } catch {
+      if (!mounted.current) return;
+      setUncertain(true);
+      setError('사진을 골랐지만 첨부 여부를 확인하지 못했어요. 연결되면 첨부 상태를 먼저 확인해 주세요.');
     }
+  }
+
+  async function handleSubmit(photo: File) {
+    if (!actions || disabled || !allowUpload || uploading.current) return;
     if (actions.simulateUploads) {
-      // 미리보기(/a2ui-preview) 전용 — 실제 세션·업로드·등록·전송 없이 성공 상태만 재현한다.
       setLocallyAttached(true);
       setFile(null);
       return;
     }
-    setBusy(true);
+    uploading.current = true;
     setError(null);
     let uploadedKey: string | null = null;
     try {
+      if (uncertain) {
+        await recoverUpload();
+        return;
+      }
+      setPhase('uploading');
       await ensureAnonymousSession();
-      const uploaded = await uploadSessionFloorplan(actions.sessionId, file);
+      if (!mounted.current) return;
+      const uploaded = await uploadSessionFloorplan(actions.sessionId, photo);
       uploadedKey = uploaded.object_key;
+      if (!mounted.current) {
+        await deleteSessionFloorplan(uploadedKey);
+        return;
+      }
+      setPhase('registering');
       await createFloorplanAsset(actions.sessionId, {
         bucket: uploaded.bucket,
         object_key: uploaded.object_key,
         content_type: uploaded.content_type,
         byte_size: uploaded.byte_size
       });
-      // 등록까지 성공 — 정리 대상 아님.
       uploadedKey = null;
-      await onRegistered();
-    } catch (err) {
+      if (mounted.current) await onRegistered();
+    } catch {
       if (uploadedKey) {
-        // asset 등록 실패 — 방금 올린 object 를 정리(best-effort).
+        // 기존 정리 경로는 등록된 사진과 조회 불가한 사진을 보호한다.
         await deleteSessionFloorplan(uploadedKey);
+        if (mounted.current) await recoverUpload();
+      } else if (mounted.current) {
+        setError('사진이 올라가다 끊겼어요. 고른 사진은 그대로 있으니 다시 올려 보세요.');
       }
-      // raw 에러(예: "Request failed with status code 422", 백엔드 내부 메시지)를 그대로
-      // 노출하지 않는다 — 사용자에겐 친화적 안내로 치환하고, 원인은 콘솔에만 남긴다.
-      // 업로드 오류에는 비공개 객체 경로가 포함될 수 있다.
-      setError(friendlyUploadError(err));
     } finally {
-      setBusy(false);
+      uploading.current = false;
+      if (mounted.current) setPhase(null);
     }
   }
 
@@ -343,6 +364,9 @@ function SessionPlanRequest({ payload }: { payload: FloorplanRequestPayload }) {
   const viewer = viewPlan && sessionId && currentAssetId ? (
     <AttachedWorkPlan key={sessionId + ':' + currentAssetId} sessionId={sessionId} assetId={currentAssetId} />
   ) : null;
+  const phaseLabel = phase === 'uploading' ? '평면도를 올리고 있어요'
+    : phase === 'registering' ? '평면도를 첨부하고 있어요'
+    : phase === 'checking' ? '첨부 상태를 확인하고 있어요' : '';
   const heading = (
     <CardHeader
       icon={
@@ -356,10 +380,12 @@ function SessionPlanRequest({ payload }: { payload: FloorplanRequestPayload }) {
           <IconPhotoUp size={17} aria-hidden />
         )
       }
-      title={attached ? '도면 첨부 완료' : direct ? '평면도 사진을 올려 주세요' : search
+      title={attached ? '도면 첨부 완료' : phase ? phaseLabel
+        : uncertain ? '사진이 첨부됐는지 확인해 주세요'
+        : file ? '고른 사진을 다시 올릴까요?' : direct ? '평면도 사진을 올려 주세요' : search
         ? revision === 'needs_address' ? (payload.address_options?.length ? '우리 집 주소를 골라 주세요' : '우리 집 주소를 찾아 주세요')
           : revision.startsWith('unit:') ? '몇 동 몇 호인가요?' : '준공도면을 확인해 주세요'
-        : '평면도를 올려 주세요'}
+        : '평면도 사진을 올려 주세요'}
       titleId={titleId}
     />
   );
@@ -399,10 +425,10 @@ function SessionPlanRequest({ payload }: { payload: FloorplanRequestPayload }) {
           ) : null}
           {/* 재제출 — 첨부 완료로 잠긴 카드에서도 폼을 되열어 다른 도면을 올릴 수 있다.
               기존 도면은 삭제되지 않고 새 도면이 대체한다(분석도 새 도면 기준으로 재실행).
-              3차 액션이라 subtle, 단 모바일 터치 타깃 ≥44px(AGENTS.md)는 minHeight 로 보장. */}
+              사진 교체는 보조 동작으로 표시한다. */}
           {interactive && !recoveredAssetId && !session?.work_attached && mayReplace ? (
             <Button
-              variant="subtle"
+              variant="outline"
               color="jippin"
               size="sm"
               leftSection={<IconPhotoUp size={14} />}
@@ -412,12 +438,14 @@ function SessionPlanRequest({ payload }: { payload: FloorplanRequestPayload }) {
                 setReopenedAtAssetId(currentAssetId ?? null);
                 setLocallyAttached(false);
                 setFile(null);
+                setUncertain(false);
+                setResumeFailed(false);
                 setError(null);
               }}
               disabled={busy || selecting || streaming}
               styles={{ root: { alignSelf: 'flex-start', minHeight: 44 } }}
             >
-              다른 도면으로 다시 올리기
+              다른 사진으로
             </Button>
           ) : null}
         </Stack>
@@ -437,106 +465,57 @@ function SessionPlanRequest({ payload }: { payload: FloorplanRequestPayload }) {
                 onUpload={currentAddress ? () => setUploadRevision(revision) : undefined}
               />
             </ChatActionsProvider>
-          ) : !search && (
-            <Stack gap="sm">
-              <Text c="var(--jippin-brand-copy)">{reason}</Text>
-              <FloorplanSampleGuide />
-            </Stack>
-          )}
+          ) : null}
 
           {interactive && allowUpload ? (
-            <Stack gap="xs" className="chat-plan__upload">
-              {/* 드래그앤드롭 + 클릭/키보드 + 모바일 카메라 한 표면. 검증 거절 사유는
-                  아래 error 블록으로 보여 준다. */}
-              <FloorplanDropInput
-                value={file}
-                onChange={handlePick}
-                onReject={handleReject}
-                maxBytes={MAX_UPLOAD_BYTES}
-                prompt={search ? '우리 집 평면도 올리기' : '평면도 이미지를 끌어 놓거나 선택하세요'}
-                disabled={disabled}
-                size="sm"
-              />
-              {search && !file && (
-                <button className="chat-inline-link" type="button" disabled={disabled}
-                  onClick={() => { setError(null); setUploadRevision(null); }}>준공도면 다시 찾기</button>
-              )}
-              {search && !file && (
-                <details>
-                  <summary>어떤 평면도를 올리면 되나요?</summary>
-                  <FloorplanSampleGuide />
-                </details>
-              )}
-              {currentTurn && !file && !hasPriorFloorplan && !actions?.simulateUploads && (
-                <Button variant="subtle" mih={44} disabled={disabled}
-                  onClick={() => void actions?.sendMessage('직접 올릴 평면도가 없어요. 도면 없이 상담하는 방법을 알려 주세요.')}>
-                  도면 없이 상담하기
-                </Button>
-              )}
-              {/* 재제출 안내 — 세션에 도면이 이미 있으면, 새 업로드가 기존 도면을
-                  대체(재분석)함을 알린다. 기존 도면 삭제 아님. */}
-              {hasPriorFloorplan ? (
-                <Text size="xs" c="dimmed">
-                  새 도면을 올리면 이전 도면 대신 새 도면으로 다시 분석해요.
+            <Stack gap="sm" className="chat-plan__upload chat-photo">
+              {!file && (
+                <Text c="var(--jippin-brand-copy)" size="sm">
+                  {hasPriorFloorplan ? '새 도면을 올리면 이전 도면 대신 새 도면으로 다시 분석해요.'
+                    : '관리사무소에서 받은 단위세대 평면도면 돼요.'}
                 </Text>
-              ) : null}
-              {error ? (
-                <Group
-                  gap={8}
-                  align="flex-start"
-                  wrap="nowrap"
-                  role="alert"
-                  style={{
-                    padding: '0.5rem 0.625rem',
-                    borderRadius: 10,
-                    background: 'var(--mantine-color-danger-0)'
-                  }}
-                >
-                  <IconAlertCircle
-                    size={15}
-                    aria-hidden
-                    style={{
-                      color: 'var(--mantine-color-danger-6)',
-                      flexShrink: 0,
-                      marginTop: 1
-                    }}
-                  />
-                  <Text size="xs" c="var(--jippin-brand-ink)">
-                    {error}
-                  </Text>
-                </Group>
-              ) : null}
-              {/* 진행 표시 — 버튼 라벨이 사라지는 대신, 업로드 중임을 한 줄로 알린다. */}
-              {busy ? (
-                <Group gap={8} align="center" wrap="nowrap">
-                  {/* 진행 표시는 상태 신호 — coral(전환 CTA 전용)이 아니라 브랜드색. */}
-                  <Loader size={14} color="jippin" />
-                  <Text size="xs" c="var(--jippin-brand-copy)">
-                    도면을 올리고 있어요…
-                  </Text>
-                </Group>
-              ) : null}
-              {/* 로딩 중에도 라벨이 보이도록 Mantine loading(라벨 가림) 대신 직접 분기.
-                  1차 액션(제품 기능: 도면 제출) — jippin filled. coral 은 전환 CTA 전용. */}
-              {file && (
-                <Button
-                  color="jippin"
-                  size="md"
-                  radius="md"
-                  leftSection={
-                    busy ? (
-                      <Loader size={16} color="white" />
-                    ) : (
-                      <IconUpload size={16} />
-                    )
-                  }
-                  disabled={!file || disabled}
-                  mih={44}
-                  onClick={handleSubmit}
-                  fullWidth
-                >
-                  {busy ? '업로드 중…' : '도면 첨부하고 분석'}
-                </Button>
+              )}
+              {phase && phase !== 'checking' && (
+                <Text size="sm" role="status" aria-labelledby={titleId}>
+                  다 올라가면 벽과 창호를 자동으로 찾아요.
+                </Text>
+              )}
+              {error && <Text id={errorId} role="alert" size="sm" c="danger.7">{error}</Text>}
+              <div className="chat-photo__pair" data-file={file ? true : undefined}>
+                <FloorplanDropInput
+                  instant
+                  retryAction={file && error && (
+                    <Button size="md" px="sm" h={48} type="button" disabled={disabled} aria-describedby={errorId}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void handleSubmit(file);
+                      }}>
+                      {uncertain ? '첨부 상태 다시 확인' : '다시 올리기'}
+                    </Button>
+                  )}
+                  value={file}
+                  onChange={handlePick}
+                  onReject={handleReject}
+                  maxBytes={MAX_UPLOAD_BYTES}
+                  feedbackId={error ? errorId : undefined}
+                  hint={<>고르거나 끌어 놓으면 바로 올라가요.<br />JPG, PNG 등 최대 {formatBytes(MAX_UPLOAD_BYTES)}</>}
+                  disabled={disabled || uncertain}
+                />
+                {!file && <FloorplanSampleGuide />}
+              </div>
+              {!file && (
+                <div className="chat-photo__links">
+                  {currentTurn && !hasPriorFloorplan && !actions?.simulateUploads && (
+                    <button className="chat-inline-link" type="button" disabled={disabled}
+                      onClick={() => void actions?.sendMessage('직접 올릴 평면도가 없어요. 도면 없이 상담하는 방법을 알려 주세요.')}>
+                      평면도가 없어요 — 전문가에게 물어보기
+                    </button>
+                  )}
+                  {search && (
+                    <Button variant="outline" size="sm" mih={44} type="button" disabled={disabled}
+                      onClick={() => { setError(null); setUploadRevision(null); }}>준공도면 다시 찾기</Button>
+                  )}
+                </div>
               )}
             </Stack>
           ) : !interactive ? (
