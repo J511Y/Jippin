@@ -48,8 +48,12 @@ def _matches(address: dict[str, Any] | None, road: Any, dong: Any, ho: Any) -> b
         and unit_address.can_issue(address)
         and unit_address.normalize(road)
         == unit_address.normalize(address["road_address"])
-        and unit_address.dong_number(dong)
-        == unit_address.dong_number(address["building_dong"])
+        and (
+            dong in (None, "")
+            if unit_address.dong_absent(address)
+            else unit_address.dong_number(dong)
+            == unit_address.dong_number(address.get("building_dong"))
+        )
         and unit_address.unit_number(ho) == unit_address.unit_number(address["unit_ho"])
     )
 
@@ -204,14 +208,21 @@ class RegisterSession:
         await self._bind(js.get("register_request"), starting)
         fields = {
             "road_addr": unit_address.normalize(address["road_address"]),
-            "dong": unit_address.dong_number(address["building_dong"]) or "",
+            "dong": unit_address.dong_number(address.get("building_dong")) or "",
             "ho": unit_address.unit_number(address["unit_ho"]) or "",
         }
         jibun = address.get("jibun_address")
+        absent = unit_address.dong_absent(address)
         created_id: uuid.UUID | None = None
         try:
-            job = await home_check.find_reusable_home_check(
-                user_id=self.owner, **fields
+            # A prior blank dong on a general home check has no single-building proof.
+            # Replays for this same signed session already returned above.
+            job = (
+                None
+                if absent
+                else await home_check.find_reusable_home_check(
+                    user_id=self.owner, **fields
+                )
             )
             create = job is None or (retry and job.get("status") == "needs_input")
             if create:
@@ -238,6 +249,8 @@ class RegisterSession:
                 )
             raise
         if create:
+            if absent:
+                fields["dong_absent"] = True
             task = asyncio.create_task(
                 self._run(job["id"], {**fields, "jibun_addr": jibun})
             )

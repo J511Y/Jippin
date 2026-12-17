@@ -22,6 +22,7 @@ class BuildingRegisterQuery:
     dong: str  # 동 (없으면 "")
     ho: str  # 호
     jibun_addr: str | None = None
+    dong_absent: bool = False  # 세대 확인에서 ‘동 구분 없음’을 명시한 경우만
 
 
 @dataclass

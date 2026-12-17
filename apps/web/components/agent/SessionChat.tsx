@@ -328,12 +328,12 @@ function Conversation({
                   // Keep the resident's words intact. Only the server reads the unit
                   // and checks that this is still the address shown when they replied.
                   const revision = sessionRow?.work_detail_revision;
+                  const unitReply = /[0-9A-Za-z]\s*동|[0-9]\s*(?:호|라인)|동(?:\s*구분)?(?:이|은)?\s*없/.test(text);
                   if (sessionRow?.work_enabled && !selectedFloorplanAssetId && !hasConsultation && !hasReport &&
-                      /[0-9A-Za-z]\s*동|[0-9]\s*(?:호|라인)|(?:도면|평면도)(?:을|를)?\s*(?:좀\s*)?찾아/.test(text) &&
-                      choosingAddress) {
+                      (unitReply || /(?:도면|평면도)(?:을|를)?\s*(?:좀\s*)?찾아/.test(text)) && choosingAddress) {
                     return send(text, undefined, { awaiting_address: true });
                   }
-                  if (sessionRow?.work_enabled && revision && /[0-9A-Za-z]\s*동|[0-9]\s*(?:호|라인)/.test(text)) {
+                  if (sessionRow?.work_enabled && revision && unitReply) {
                     return send(text, undefined, { reply_to_address: revision });
                   }
                   return send(text);

@@ -39,6 +39,8 @@ def _unit_context(address: dict[str, Any]) -> str:
     known = []
     if dong:
         known.append(f"{dong}동")
+    elif unit_address.dong_absent(address):
+        known.append("동 구분 없음")
     if unit:
         known.append(f"{unit}호")
     if line:
@@ -50,9 +52,11 @@ def _unit_context(address: dict[str, Any]) -> str:
     )
     if not unit_address.can_search(address):
         missing = []
-        if not unit_address.has_address(address):
+        if unit_address.dong_absent(address) and not unit_address.has_building(address):
+            missing.append("도로명주소")
+        elif not unit_address.has_address(address):
             missing.append("도로명 또는 지번주소")
-        if not dong:
+        if not dong and not unit_address.dong_absent(address):
             missing.append("동")
         if not line:
             missing.append("호수 또는 라인")

@@ -179,6 +179,7 @@ class SeumteoBuildingRegisterClient:
             dong=(chosen if pending == "dong" else dong or ctx.get("dong") or ""),
             ho=(chosen if pending == "ho" else ho or ctx.get("ho") or ""),
             jibun_addr=ctx.get("jibun_addr"),
+            dong_absent=ctx.get("dong_absent") is True,
         )
 
     # ------------------------------------------------------------------
@@ -217,6 +218,7 @@ class SeumteoBuildingRegisterClient:
             "dong": (query.dong or "").strip(),
             "ho": (query.ho or "").strip(),
             "jibun_addr": query.jibun_addr,
+            **({"dong_absent": True} if query.dong_absent else {}),
         }
         headers = self._worker_headers()
         headers["Content-Type"] = "application/json"
@@ -313,6 +315,7 @@ class SeumteoBuildingRegisterClient:
             "ho": (query.ho or "").strip(),
             "jibun_addr": query.jibun_addr,
             "register_kind": register_kind,
+            **({"dong_absent": True} if query.dong_absent else {}),
         }
         headers = self._worker_headers()
         headers["Content-Type"] = "application/json"
@@ -580,6 +583,7 @@ class SeumteoBuildingRegisterClient:
             "dong": query.dong,
             "ho": query.ho,
             "field": field,
+            **({"dong_absent": True} if query.dong_absent else {}),
         }
         raw = json.dumps(payload, ensure_ascii=False)
         if self._redis is not None:

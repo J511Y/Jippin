@@ -21,6 +21,22 @@ from src.flow import (
 
 
 class TestHeadingHouseholds(unittest.TestCase):
+    def test_single_building_needs_a_verified_name_in_the_issued_heading(self):
+        def count(text, name="가상주택", issued="동명칭없음"):
+            return _heading_households(
+                [text], requested="", issued=issued, single_name=name
+            )
+
+        page = "집합건축물대장(표제부, 갑) 명칭 가상주택 호수/가구수/세대수 10호/6가구/138세대"
+        self.assertEqual(count(page), 138)
+        self.assertEqual(count(page.replace("가상주택", "가상주택 동명칭없음")), 138)
+        self.assertIsNone(count(page, name=None))
+        self.assertIsNone(count(page, name="다른주택"))
+        self.assertIsNone(count(page, issued="101동"))
+        self.assertIsNone(count(page.replace("표제부", "총괄표제부")))
+        self.assertIsNone(count(page.replace("가상주택", "가상주택 101동")))
+        self.assertIsNone(count(page + page.replace("138세대", "139세대")))
+
     title = "집합건축물대장(표제부, 갑)\n"
     row = "명칭 예시아파트 제0107동\n호수/가구수/세대수\n3호/9가구/175세대"
 
