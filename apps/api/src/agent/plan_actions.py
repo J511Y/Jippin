@@ -477,4 +477,4 @@ async def handle_plan_action(
         return (
             missing_unit or "호수 또는 라인을 확인하고 ‘준공도면 찾기’를 눌러 주세요."
         )
-    return "준공도면이 나오면 방 배치와 좌우 방향을 확인해 주세요."
+    return "입력한 동·라인으로 준공도면 조회를 요청했어요."

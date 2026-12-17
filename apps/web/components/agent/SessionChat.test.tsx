@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => {
     createSession: vi.fn(),
     getSession: vi.fn(),
     history: vi.fn(),
+    status: vi.fn(),
     send: vi.fn()
   };
 });
@@ -25,7 +26,7 @@ vi.mock('@/lib/analytics/sessions-funnel', () => ({
 }));
 vi.mock('@/lib/agent/useAgentStream', () => ({
   useAgentStream: () => ({
-    messages: mocks.history() ?? [], activity: [], plan: [], status: 'idle', historyState: 'ready',
+    messages: mocks.history() ?? [], activity: [], plan: [], status: mocks.status() ?? 'idle', historyState: 'ready',
     streamingText: '', error: null, send: mocks.send
   })
 }));
@@ -54,6 +55,37 @@ describe('사전검토 대화', () => {
     work_detail_revision: 'home',
     address: { road_address: '가상로 10', unit_ho: '1203', building_identity: { dong_absent: true } }
   };
+
+  it('재판독 종료 뒤 최신 세션을 확인할 때까지 이전 결과와 리포트를 숨긴다', async () => {
+    const initial = { ...unit, has_report: true } as SessionResponse;
+    mocks.history.mockReturnValue([{ id: 'old', role: 'assistant', content: '리포트가 준비됐어요.' }]);
+    const view = render(<SessionChat sessionId="s" initialSession={initial} />);
+    const report = () => screen.queryByRole('link', { name: '리포트 보기' });
+    expect(report()).toBeTruthy();
+    mocks.history.mockReturnValue([
+      { id: 'old', role: 'assistant', content: '리포트가 준비됐어요.' },
+      { id: 'pick', role: 'user', content: '도면에서 고른 창호 1곳의 철거 가능성을 검토해 주세요.' }
+    ]);
+    mocks.status.mockReturnValue('streaming');
+    view.rerender(<SessionChat sessionId="s" initialSession={initial} />);
+    expect(report()).toBeNull();
+    mocks.getSession.mockRejectedValueOnce(new Error('offline'));
+    mocks.status.mockReturnValue('done');
+    view.rerender(<SessionChat sessionId="s" initialSession={initial} />);
+    expect(report()).toBeNull();
+    expect(screen.queryByText('리포트가 준비됐어요.')).toBeNull();
+    const retry = await screen.findByRole('button', { name: '검토 상태 다시 확인' });
+    expect(report()).toBeNull();
+    mocks.getSession.mockResolvedValueOnce(initial);
+    fireEvent.click(retry);
+    expect(await screen.findByRole('link', { name: '리포트 보기' })).toBeTruthy();
+  });
+
+  it('기존 조회 이력도 도면 확인을 미리 요구하지 않는다', () => {
+    mocks.history.mockReturnValue([{ id: 'old', role: 'assistant', content: '준공도면이 나오면 방 배치와 좌우 방향을 확인해 주세요.' }]);
+    render(<SessionChat sessionId="s" initialSession={unit as SessionResponse} />);
+    expect(screen.getByText('입력한 동·라인으로 준공도면 조회를 요청했어요.')).toBeTruthy();
+  });
 
   it('라인으로 찾은 도면에서 호수를 보완하기 전까지 대장을 발급하지 않는다', () => {
     const initial = {
