@@ -99,16 +99,20 @@ function friendlyUploadError(err: unknown): string {
   return '도면을 올리지 못했어요. 다시 시도해 주세요.';
 }
 
-export function FloorplanRequestCard({
-  payload
-}: {
-  payload: FloorplanRequestPayload;
-}) {
+export function FloorplanRequestCard({ payload }: { payload: FloorplanRequestPayload }) {
+  const actions = useChatActions();
+  // 주소가 달라지면 첨부 대기 파일, 재시도, 계속 기다리기 선택까지 함께 초기화한다.
+  // 같은 요청을 대화 아래에 다시 보여 줄 때는 입력을 그대로 유지한다.
+  const key = JSON.stringify([actions?.sessionId, payload.work_address_revision ?? actions?.session?.work_detail_revision]);
+  return <SessionPlanRequest key={key} payload={payload} />;
+}
+
+function SessionPlanRequest({ payload }: { payload: FloorplanRequestPayload }) {
   const actions = useChatActions();
   const currentTurn = useContext(CurrentAssistantTurn);
   const titleId = useId();
   const [file, setFile] = useState<File | null>(null);
-  const [missingRevision, setMissingRevision] = useState<string | null>(null);
+  const [uploadRevision, setUploadRevision] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [resumeFailed, setResumeFailed] = useState(false);
@@ -257,7 +261,7 @@ export function FloorplanRequestCard({
   }
 
   async function handleSubmit() {
-    if (!actions || !file || disabled) {
+    if (!actions || !file || disabled || !allowUpload) {
       return;
     }
     if (actions.simulateUploads) {
@@ -302,8 +306,8 @@ export function FloorplanRequestCard({
     if (restored === null) {
       return (
         <Group gap="xs">
-          <Text role="alert">도면 정보를 불러오지 못했어요.</Text>
-          <Button variant="light" mih={44} aria-label="도면 정보 다시 확인" onClick={() => {
+          <Text role="alert">도면 정보를 불러오지 못했어요. 기존 첨부를 바꾸지 않았으니 다시 확인해 주세요.</Text>
+          <Button size="md" mih={48} aria-label="도면 정보 다시 확인" onClick={() => {
             setSnapshot(undefined);
             setAttempt((n) => n + 1);
           }}>
@@ -322,12 +326,13 @@ export function FloorplanRequestCard({
   if (revision && !attached && !search && reopenedAtAssetId === undefined && !actions?.simulateUploads) {
     return null;
   }
-  const allowUpload = !search || (
-    missingRevision === revision && session?.work_can_search !== false &&
-    (!session?.work_detail_revision || session.work_detail_revision === revision)
-  );
-  // 워크 첨부 직후 이전 세션 정보가 남아 있어도 업로드로 우회시키지 않는다.
-  const mayReplace = !revision || missingRevision === revision ||
+  // 미보유 또는 실제 조회 지연 때만 고객이 직접 선택해서 검색에서 업로드로 전환한다.
+  // 검색 컴포넌트가 닫히면 타이머와 진행 중이던 요청을 함께 취소한다.
+  const currentAddress = session?.work_can_search !== false && !session?.floorplan_needs_refresh &&
+    (!session?.work_detail_revision || session.work_detail_revision === revision);
+  const direct = uploadRevision !== null && uploadRevision === revision && currentAddress;
+  const allowUpload = !search || direct;
+  const mayReplace = !revision || direct ||
     (fulfilledByServer && !locallyAttached && session?.work_attached === false);
 
   // 서버가 같은 세션·주소·첨부로 확인한 실물 도면만 다시 연다. 과거 대화도 읽기 전용이다.
@@ -351,7 +356,7 @@ export function FloorplanRequestCard({
           <IconPhotoUp size={17} aria-hidden />
         )
       }
-      title={attached ? '도면 첨부 완료' : search
+      title={attached ? '도면 첨부 완료' : direct ? '평면도 사진을 올려 주세요' : search
         ? revision === 'needs_address' ? (payload.address_options?.length ? '우리 집 주소를 골라 주세요' : '우리 집 주소를 찾아 주세요')
           : revision.startsWith('unit:') ? '몇 동 몇 호인가요?' : '준공도면을 확인해 주세요'
         : '평면도를 올려 주세요'}
@@ -380,14 +385,14 @@ export function FloorplanRequestCard({
           {currentTurn && recoveredAssetId && !session?.has_report &&
             (!session?.work_detail_revision || session.work_detail_revision === revision) &&
             (!currentAssetId || recoveredAssetId === currentAssetId) && (
-              <Button size="md" mih={44} disabled={streaming || busy || selecting} onClick={requestAnalysis}>
+              <Button size="md" mih={48} disabled={streaming || busy || selecting} onClick={requestAnalysis}>
                 첨부된 도면 분석하기
               </Button>
             )}
           {resumeFailed ? (
             <Stack gap="xs">
-              <Text size="sm" role="alert">평면도는 첨부됐지만 분석을 마치지 못했어요.</Text>
-              <Button size="md" mih={44} disabled={streaming || busy || selecting} onClick={requestAnalysis}>
+              <Text size="sm" role="alert">평면도는 첨부됐지만 분석을 마치지 못했어요. 사진은 다시 올리지 말고 분석만 요청해 주세요.</Text>
+              <Button size="md" mih={48} disabled={streaming || busy || selecting} onClick={requestAnalysis}>
                 분석 다시 요청하기
               </Button>
             </Stack>
@@ -418,7 +423,7 @@ export function FloorplanRequestCard({
         </Stack>
       ) : (
         <div className="chat-plan">
-          {search ? (
+          {search && !direct ? (
             <ChatActionsProvider value={restore && actions ? { ...actions, session } : actions}>
               <WorkFloorplans
                 key={sessionId + revision}
@@ -429,10 +434,10 @@ export function FloorplanRequestCard({
                 selecting={selecting}
                 onConfirm={handleConfirm}
                 onCheckAttachment={checkAttachment}
-                onMissing={setMissingRevision}
+                onUpload={currentAddress ? () => setUploadRevision(revision) : undefined}
               />
             </ChatActionsProvider>
-          ) : (
+          ) : !search && (
             <Stack gap="sm">
               <Text c="var(--jippin-brand-copy)">{reason}</Text>
               <FloorplanSampleGuide />
@@ -452,6 +457,10 @@ export function FloorplanRequestCard({
                 disabled={disabled}
                 size="sm"
               />
+              {search && !file && (
+                <button className="chat-inline-link" type="button" disabled={disabled}
+                  onClick={() => { setError(null); setUploadRevision(null); }}>준공도면 다시 찾기</button>
+              )}
               {search && !file && (
                 <details>
                   <summary>어떤 평면도를 올리면 되나요?</summary>

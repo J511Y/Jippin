@@ -369,6 +369,7 @@ describe('평면도를 찾다가 다른 질문을 하면', () => {
     search.mockResolvedValue({ status: 'no_match', candidates: [] });
     const first = request('saved');
     const { rerender, container } = render(conversation([first]));
+    fireEvent.click(await screen.findByRole('button', { name: '평면도 올리기' }));
     const drop = await screen.findByTestId('floorplan-dropzone');
     const file = new File(['x'], 'plan.png', { type: 'image/png' });
     fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
@@ -388,10 +389,10 @@ describe('평면도를 찾다가 다른 질문을 하면', () => {
     const input = screen.getByLabelText('지역과 아파트 이름');
     fireEvent.change(input, { target: { value: '이전 단지' } });
     rerender(conversation([first, ask, request('different', 'new')]));
-    await screen.findByText(/맞는 준공도면이 없어요/);
+    await screen.findByText(/준공도면은 아직 등록돼 있지 않아요/);
     expect(screen.queryByDisplayValue('이전 단지')).toBeNull();
     expect(screen.queryByText(resume)).toBeNull();
-    expect(screen.getAllByText('이미지 선택')).toHaveLength(1);
+    expect(screen.getAllByText('평면도 올리기')).toHaveLength(1);
     expect(search).toHaveBeenCalledTimes(1);
     expect(search).toHaveBeenCalledWith('session', 'different', expect.any(AbortSignal));
   });
@@ -401,7 +402,7 @@ describe('평면도를 찾다가 다른 질문을 하면', () => {
     render(conversation([request('saved'), ask, request('saved', 'again')]));
     expect(search).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText(resume));
-    await screen.findByText(/맞는 준공도면이 없어요/);
+    await screen.findByText(/준공도면은 아직 등록돼 있지 않아요/);
     expect(search).toHaveBeenCalledTimes(1);
   });
 
@@ -427,10 +428,10 @@ describe('평면도를 찾다가 다른 질문을 하면', () => {
     search.mockResolvedValue({ status: 'unverified', candidates: [] });
     const first = request('saved');
     const { rerender } = render(conversation([first]));
-    const consult = await screen.findByRole('button', { name: '전문가 상담' });
+    const consult = await screen.findByRole('button', { name: '전문가에게 물어보기' });
     rerender(conversation([first, ask, reply]));
     fireEvent.click(screen.getByText(resume));
-    expect(screen.getByRole('button', { name: '전문가 상담' })).toBe(consult);
+    expect(screen.getByRole('button', { name: '전문가에게 물어보기' })).toBe(consult);
     expect(search).toHaveBeenCalledTimes(1);
   });
 
@@ -443,7 +444,7 @@ describe('평면도를 찾다가 다른 질문을 하면', () => {
     await waitFor(() => expect(search).toHaveBeenCalledTimes(1));
     expect(search).toHaveBeenCalledWith('session', 'last', expect.any(AbortSignal));
     expect(send).not.toHaveBeenCalled();
-    await screen.findByText(/맞는 준공도면이 없어요/);
+    await screen.findByText(/준공도면은 아직 등록돼 있지 않아요/);
   });
 
   it('이미 첨부했거나 상담으로 전환한 뒤에 과거 주소를 다시 열지 않는다', () => {
