@@ -2,11 +2,13 @@ import { cleanup, render, screen, waitFor } from '@/test-utils';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { LEGAL_NOTICE_TEXT } from '@/components/LegalNotice';
 import { ChatActionsProvider } from '@/components/agent/chat-actions';
 
 const apiMocks = vi.hoisted(() => ({
   // 실제 SessionRow 의 부분집합만 흉내낸다 — 게이트는 필드 부재 시 통과(best-effort)
   // 하므로, 각 테스트가 필요한 필드만 명시한다.
+  getSessionReport: vi.fn(),
   getSession: vi.fn(
     (): Promise<Record<string, unknown>> =>
       Promise.resolve({ selected_floorplan_asset_id: null })
@@ -69,12 +71,12 @@ describe('JudgmentSummaryCard 상담 전환', () => {
     expect(screen.getByText('선택한 벽과 창호를 기준으로 검토한 결과예요.')).not.toBeNull();
     expect(screen.queryByTestId('quick-consult-form')).toBeNull();
 
-    await user.click(screen.getByRole('button', { name: '전문가 상담 신청하기' }));
+    await user.click(screen.getByRole('button', { name: '전문가에게 물어보기' }));
 
     const form = screen.getByTestId('quick-consult-form');
     expect(form.getAttribute('data-address')).toBe('서울특별시 강남구 테헤란로 12');
     expect(form.getAttribute('data-session')).toBe('session-1');
-    expect(screen.queryByRole('button', { name: '전문가 상담 신청하기' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '전문가에게 물어보기' })).toBeNull();
   });
 });
 
@@ -113,7 +115,7 @@ describe('JudgmentSummaryCard 도면 교체 감지 (#judgment-asset-stamp)', () 
 
     expect(screen.getByText(/이전에 올렸던 도면 기준/)).toBeTruthy();
     expect(
-      screen.queryByRole('button', { name: '전문가 상담 신청하기' })
+      screen.queryByRole('button', { name: '전문가에게 물어보기' })
     ).toBeNull();
     expect(
       screen.getByText('새 도면 검토 후 상담을 신청해 주세요.')
@@ -124,7 +126,7 @@ describe('JudgmentSummaryCard 도면 교체 감지 (#judgment-asset-stamp)', () 
     render(<Card currentAssetId="asset-1" stampedAssetId="asset-1" />);
 
     expect(
-      screen.getByRole('button', { name: '전문가 상담 신청하기' })
+      screen.getByRole('button', { name: '전문가에게 물어보기' })
     ).toBeTruthy();
     expect(screen.queryByText(/이전에 올렸던 도면 기준/)).toBeNull();
   });
@@ -137,7 +139,7 @@ describe('JudgmentSummaryCard 도면 교체 감지 (#judgment-asset-stamp)', () 
     });
     render(<Card currentAssetId="asset-1" stampedAssetId="asset-1" />);
 
-    await user.click(screen.getByRole('button', { name: '전문가 상담 신청하기' }));
+    await user.click(screen.getByRole('button', { name: '전문가에게 물어보기' }));
 
     expect(await screen.findByText(/이전에 올렸던 도면 기준/)).toBeTruthy();
     expect(screen.queryByTestId('quick-consult-form')).toBeNull();
@@ -151,7 +153,7 @@ describe('JudgmentSummaryCard 도면 교체 감지 (#judgment-asset-stamp)', () 
     });
     render(<Card currentAssetId="asset-1" stampedAssetId="asset-1" />);
 
-    await user.click(screen.getByRole('button', { name: '전문가 상담 신청하기' }));
+    await user.click(screen.getByRole('button', { name: '전문가에게 물어보기' }));
 
     expect(await screen.findByTestId('quick-consult-form')).toBeTruthy();
   });
@@ -183,7 +185,7 @@ describe('JudgmentSummaryCard 레거시(스탬프 없는) 카드 신선도 (#leg
     });
     render(<JudgmentSummaryCard payload={legacyPayload(true)} />);
 
-    await user.click(screen.getByRole('button', { name: '전문가 상담 신청하기' }));
+    await user.click(screen.getByRole('button', { name: '전문가에게 물어보기' }));
 
     expect(await screen.findByText(/이전에 올렸던 도면 기준/)).toBeTruthy();
     expect(screen.queryByTestId('quick-consult-form')).toBeNull();
@@ -197,7 +199,7 @@ describe('JudgmentSummaryCard 레거시(스탬프 없는) 카드 신선도 (#leg
     });
     render(<JudgmentSummaryCard payload={legacyPayload(true)} />);
 
-    await user.click(screen.getByRole('button', { name: '전문가 상담 신청하기' }));
+    await user.click(screen.getByRole('button', { name: '전문가에게 물어보기' }));
 
     const form = await screen.findByTestId('quick-consult-form');
     expect(form.getAttribute('data-expected-asset')).toBe('asset-1');
@@ -214,7 +216,7 @@ describe('JudgmentSummaryCard 레거시(스탬프 없는) 카드 신선도 (#leg
     });
     render(<JudgmentSummaryCard payload={legacyPayload(false)} />);
 
-    await user.click(screen.getByRole('button', { name: '전문가 상담 신청하기' }));
+    await user.click(screen.getByRole('button', { name: '전문가에게 물어보기' }));
 
     const form = await screen.findByTestId('quick-consult-form');
     expect(form.getAttribute('data-expected-asset')).toBeNull();
@@ -229,7 +231,7 @@ describe('JudgmentSummaryCard 레거시(스탬프 없는) 카드 신선도 (#leg
     });
     render(<JudgmentSummaryCard payload={legacyPayload(false)} />);
 
-    await user.click(screen.getByRole('button', { name: '전문가 상담 신청하기' }));
+    await user.click(screen.getByRole('button', { name: '전문가에게 물어보기' }));
 
     expect(await screen.findByText(/이전에 올렸던 도면 기준/)).toBeTruthy();
     expect(screen.queryByTestId('quick-consult-form')).toBeNull();
@@ -271,7 +273,7 @@ describe('JudgmentSummaryCard 재선택 감지 (#judgment-selection-stamp)', () 
       </ChatActionsProvider>
     );
     expect(await screen.findByText(/이전에 고른 벽·창호 기준/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '전문가 상담 신청하기' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '전문가에게 물어보기' })).toBeNull();
     expect(screen.getByText(/바뀐 선택으로 다시 검토한 뒤 상담/)).toBeTruthy();
   });
 
@@ -302,7 +304,7 @@ describe('JudgmentSummaryCard 재선택 감지 (#judgment-selection-stamp)', () 
         />
       </ChatActionsProvider>
     );
-    await user.click(await screen.findByRole('button', { name: '전문가 상담 신청하기' }));
+    await user.click(await screen.findByRole('button', { name: '전문가에게 물어보기' }));
     const form = await screen.findByTestId('quick-consult-form');
     // 폼이 열린 뒤 재선택돼도 서버가 잡을 수 있게 선택 지문을 폼에 싣는다.
     expect(form.getAttribute('data-expected-selection')).toBe('wall:1|#');
@@ -331,22 +333,22 @@ describe('JudgmentSummaryCard 리포트 진입 (2026-09 감사)', () => {
         <JudgmentSummaryCard payload={basePayload} />
       </ChatActionsProvider>
     );
-    const link = screen.getByRole('link', { name: '사전검토 리포트 보기' });
+    const link = screen.getByRole('link', { name: '자세한 리포트 보기' });
     expect(link.getAttribute('href')).toBe('/sessions/sess-1/report');
-    expect(screen.getByRole('button', { name: '전문가 상담 신청하기' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '전문가에게 물어보기' })).toBeTruthy();
   });
 
   it('리포트가 없는 예비 결과(rule_backed 없음·has_report 없음)에는 리포트 링크가 없다', () => {
     render(<JudgmentSummaryCard payload={basePayload} />);
-    expect(screen.queryByRole('link', { name: '사전검토 리포트 보기' })).toBeNull();
-    expect(screen.getByRole('button', { name: '전문가 상담 신청하기' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: '자세한 리포트 보기' })).toBeNull();
+    expect(screen.getByRole('button', { name: '전문가에게 물어보기' })).toBeTruthy();
   });
 
   it('호스트 브로드캐스트가 없으면 payload.rule_backed 로 폴백한다(스탬프 카드)', () => {
     render(
       <JudgmentSummaryCard payload={{ ...basePayload, rule_backed: true, asset_id: 'asset-1' }} />
     );
-    expect(screen.getByRole('link', { name: '사전검토 리포트 보기' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: '자세한 리포트 보기' })).toBeTruthy();
   });
 
   it('스탬프 없는 옛 카드는 호스트가 교체 이력 없음을 확인했을 때만 리포트 링크를 띄운다', () => {
@@ -358,7 +360,7 @@ describe('JudgmentSummaryCard 리포트 진입 (2026-09 감사)', () => {
         <JudgmentSummaryCard payload={legacy} />
       </ChatActionsProvider>
     );
-    expect(screen.queryByRole('link', { name: '사전검토 리포트 보기' })).toBeNull();
+    expect(screen.queryByRole('link', { name: '자세한 리포트 보기' })).toBeNull();
     unmount();
     render(
       <ChatActionsProvider
@@ -367,7 +369,7 @@ describe('JudgmentSummaryCard 리포트 진입 (2026-09 감사)', () => {
         <JudgmentSummaryCard payload={legacy} />
       </ChatActionsProvider>
     );
-    expect(screen.getByRole('link', { name: '사전검토 리포트 보기' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: '자세한 리포트 보기' })).toBeTruthy();
   });
 
   it('도면이 교체된 옛 카드에서는 리포트 링크도 막는다', () => {
@@ -384,12 +386,12 @@ describe('JudgmentSummaryCard 리포트 진입 (2026-09 감사)', () => {
         <JudgmentSummaryCard payload={{ ...basePayload, asset_id: 'asset-old' }} />
       </ChatActionsProvider>
     );
-    expect(screen.queryByRole('link', { name: '사전검토 리포트 보기' })).toBeNull();
+    expect(screen.queryByRole('link', { name: '자세한 리포트 보기' })).toBeNull();
   });
 });
 
 describe('JudgmentSummaryCard 리포트 상태 미확정(hasReport undefined)', () => {
-  it('호스트가 아직 모르면(undefined) payload.rule_backed 폴백이 살아 있고, 상담은 코랄 CtaButton 이 아니다', () => {
+  it('호스트가 아직 모르면(undefined) payload.rule_backed 폴백이 살아 있고, 상담 진입은 테두리 버튼으로 둔다', () => {
     render(
       <ChatActionsProvider
         value={{ sessionId: 'sess-1', sendMessage: vi.fn(), busy: false, hasReport: undefined }}
@@ -406,16 +408,16 @@ describe('JudgmentSummaryCard 리포트 상태 미확정(hasReport undefined)', 
         />
       </ChatActionsProvider>
     );
-    expect(screen.getByRole('link', { name: '사전검토 리포트 보기' })).toBeTruthy();
-    const consult = screen.getByRole('button', { name: '전문가 상담 신청하기' });
-    expect(consult.getAttribute('data-variant')).toBe('light');
+    expect(screen.getByRole('link', { name: '자세한 리포트 보기' })).toBeTruthy();
+    const consult = screen.getByRole('button', { name: '전문가에게 물어보기' });
+    expect(consult.getAttribute('data-variant')).toBe('outline');
   });
 
-  it('리포트가 없는 예비 결과에서는 상담이 유일한 전환 액션이라 CtaButton(coral filled)', () => {
+  it('예비 결과도 폼을 여는 버튼과 신청 제출을 구분한다', () => {
     render(<JudgmentSummaryCard payload={{ decision: 'possible', title: 't', summary: 's' }} />);
-    const consult = screen.getByRole('button', { name: '전문가 상담 신청하기' });
-    expect(consult.getAttribute('data-variant')).toBe('filled');
-    expect(consult.getAttribute('style') ?? '').toContain('coral');
+    const consult = screen.getByRole('button', { name: '전문가에게 물어보기' });
+    expect(consult.getAttribute('data-variant')).toBe('outline');
+    expect(consult.getAttribute('style') ?? '').not.toContain('coral');
   });
 });
 
@@ -433,17 +435,94 @@ describe('JudgmentSummaryCard 리포트 링크 클릭 시점 재검증', () => {
     const user = userEvent.setup();
     apiMocks.getSession.mockResolvedValueOnce({ selected_floorplan_asset_id: 'asset-2' });
     render(<JudgmentSummaryCard payload={stamped} />);
-    await user.click(screen.getByRole('link', { name: '사전검토 리포트 보기' }));
+    await user.click(screen.getByRole('link', { name: '자세한 리포트 보기' }));
     await screen.findByText(/이전에 올렸던 도면 기준/);
     expect(routerMocks.push).not.toHaveBeenCalled();
-    expect(screen.queryByRole('link', { name: '사전검토 리포트 보기' })).toBeNull();
+    expect(screen.queryByRole('link', { name: '자세한 리포트 보기' })).toBeNull();
   });
 
   it('세션이 그대로면 리포트로 이동한다', async () => {
     const user = userEvent.setup();
     apiMocks.getSession.mockResolvedValueOnce({ selected_floorplan_asset_id: 'asset-1' });
     render(<JudgmentSummaryCard payload={stamped} />);
-    await user.click(screen.getByRole('link', { name: '사전검토 리포트 보기' }));
+    await user.click(screen.getByRole('link', { name: '자세한 리포트 보기' }));
     await waitFor(() => expect(routerMocks.push).toHaveBeenCalledWith('/sessions/sess-1/report'));
+  });
+});
+
+describe('판정 띠와 현재 리포트의 검토 근거', () => {
+  const time = '2026-11-30T04:20:00.123Z';
+  const verdict_revision = Date.parse(time);
+  const judgment_schema = {
+    wall_objects: [{ id: 'w1', wall_type: 'NON_LOAD_BEARING' }],
+    window_objects: [{ id: 'win2' }],
+    selected_walls: ['w1'],
+    selected_windows: ['win2']
+  };
+  const saved = {
+    id: 's', selected_floorplan_asset_id: 'a', has_report: true,
+    judgment_schema, verdict_revision
+  };
+  const result = {
+    verdict: 'WARN', legal_basis: [{ summary: '검토 근거 A' }, { summary: '검토 근거 B' }],
+    additional_checks: ['추가 확인 A', '추가 확인 B', '추가 확인 A', '추가 확인 C'],
+    required_facilities: [{ label: '시설 A' }]
+  };
+  const report = { session_id: 's', evaluated_at: time, rule_eval_result: result };
+  const payload = {
+    decision: 'conditional' as const, title: '검토 결과', summary: '기존 요약',
+    risks: ['추가 확인 A'], asset_id: 'a', session_id: 's', rule_backed: true,
+    selection_key: selectionKeyOf(judgment_schema, verdict_revision)
+  };
+
+  it('같은 도면과 판정의 번호, 근거, 겹치지 않는 할 일, 두 버튼과 고지 순서를 유지한다', async () => {
+    const user = userEvent.setup();
+    apiMocks.getSession.mockResolvedValueOnce(saved);
+    apiMocks.getSessionReport.mockResolvedValueOnce(report);
+    render(<JudgmentSummaryCard payload={payload} />);
+    const more = await screen.findByText('확인할 일 1개 더 보기');
+    const heading = screen.getByRole('heading', { name: '조건부 가능' });
+    expect(heading.closest('.a2ui-verdict')).toBeTruthy();
+    const targets = screen.getByRole('list', { name: '검토한 곳' });
+    expect([...targets.children].map((li) => li.textContent)).toEqual(['1비내력벽 후보', '2창호']);
+    await user.click(screen.getByText('검토 기준 2개 보기'));
+    expect(screen.getByText('검토 근거 B').closest('details')?.open).toBe(true);
+    expect(screen.getAllByText('추가 확인 A')).toHaveLength(1);
+    await user.click(more);
+    expect(screen.getByText('필요 시설 · 시설 A').closest('ol')?.start).toBe(4);
+    const link = screen.getByRole('link', { name: '자세한 리포트 보기' });
+    const expert = screen.getByRole('button', { name: '전문가에게 물어보기' });
+    const legal = screen.getByText(LEGAL_NOTICE_TEXT);
+    const flow = [heading, targets, screen.getByText('기존 요약'), more, link, expert, legal];
+    flow.slice(1).forEach((el, i) => {
+      expect(flow[i]!.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+    expect(apiMocks.getSessionReport).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { session_id: 'other' }, { evaluated_at: '2026-11-30T04:20:00.200Z' },
+    { evaluated_at: null }, { rule_eval_result: { ...result, verdict: 'DENY' } }
+  ])('다른 시각·세션·판정의 근거와 시설을 합치지 않는다 %j', async (other) => {
+    apiMocks.getSession.mockResolvedValueOnce(saved);
+    apiMocks.getSessionReport.mockResolvedValueOnce({ ...report, ...other });
+    render(<JudgmentSummaryCard payload={payload} />);
+    await screen.findByRole('list', { name: '검토한 곳' });
+    expect(apiMocks.getSessionReport).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('검토 근거 A')).toBeNull();
+    expect(screen.queryByText('추가 확인 B')).toBeNull();
+    expect(screen.queryByText(/시설 A/)).toBeNull();
+    expect(screen.getByText('기존 요약')).toBeTruthy();
+  });
+
+  it('도면이 해제됐으면 같은 지문이어도 상담과 리포트, 새 번호를 붙이지 않는다', async () => {
+    apiMocks.getSession.mockResolvedValueOnce({ ...saved, selected_floorplan_asset_id: null });
+    render(<JudgmentSummaryCard payload={payload} />);
+    await screen.findByText('이전에 올렸던 도면 기준');
+    expect(apiMocks.getSessionReport).not.toHaveBeenCalled();
+    expect(screen.queryByRole('list', { name: '검토한 곳' })).toBeNull();
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByText(LEGAL_NOTICE_TEXT)).toBeTruthy();
   });
 });
