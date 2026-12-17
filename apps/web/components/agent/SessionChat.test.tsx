@@ -47,6 +47,33 @@ const input = () => screen.getByRole('textbox', { name: '메시지 입력' }) as
 const submit = () => fireEvent.click(screen.getByRole('button', { name: '메시지 보내기' }));
 
 describe('사전검토 대화', () => {
+  it('직접 쓴 세대 답변에는 보이는 주소의 확인값만 더하고 본문을 그대로 보낸다', () => {
+    const initial = {
+      id: 's', selected_floorplan_asset_id: null, has_report: false, address_id: 'a',
+      work_enabled: true, work_detail_revision: 'a'.repeat(64), work_can_search: false
+    } as SessionResponse;
+    render(<SessionChat sessionId="s" initialSession={initial} />);
+    fireEvent.change(input(), { target: { value: '106동 04라인이에요.' } });
+    submit();
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.send).toHaveBeenCalledWith('106동 04라인이에요.', undefined,
+      { reply_to_address: 'a'.repeat(64) });
+    fireEvent.change(input(), { target: { value: '비용이 궁금해요.' } });
+    submit();
+    expect(mocks.send).toHaveBeenLastCalledWith('비용이 궁금해요.');
+  });
+
+  it('주소가 없는 세션에서 동·라인을 써도 이전 주소의 조회를 요청하지 않는다', () => {
+    const initial = {
+      id: 's', selected_floorplan_asset_id: null, has_report: false, address_id: null,
+      work_enabled: true, work_can_search: false
+    } as SessionResponse;
+    render(<SessionChat sessionId="s" initialSession={initial} />);
+    fireEvent.change(input(), { target: { value: '106동 04라인이에요.' } });
+    submit();
+    expect(mocks.send).toHaveBeenCalledWith('106동 04라인이에요.');
+  });
+
   it('소개 화면에서 고른 질문은 직접 편집해 보낼 때까지 초안으로 남는다', async () => {
     mocks.createSession.mockResolvedValue({ id: 's' });
     mocks.getSession.mockResolvedValue({ id: 's', selected_floorplan_asset_id: null, address_id: null, has_report: false });

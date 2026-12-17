@@ -1,6 +1,6 @@
 'use client';
 
-import { ActionIcon, Alert, Button, Center, Group, Loader, Modal, Stack, Text } from '@mantine/core';
+import { ActionIcon, Alert, Button, Center, Group, Loader, Modal, Stack, Text, VisuallyHidden } from '@mantine/core';
 import { IconAlertCircle, IconChevronLeft, IconChevronRight, IconPhotoOff, IconZoomIn, IconZoomOut } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 import { useChatActions } from '@/components/agent/chat-actions';
@@ -54,11 +54,12 @@ function Thumbnail({ image, label, single, disabled, onOpen }: {
             {/* eslint-disable-next-line @next/next/no-img-element -- 세션 전용 인라인 JPEG */}
             <img className="a2ui-sample__img" style={{ objectFit: 'contain' }} alt=""
               src={`data:image/jpeg;base64,${image}`} onError={() => setFailed(true)} />
-            <span className="a2ui-sample__zoom"><IconZoomIn size={14} /></span>
+            {!single && <span className="a2ui-sample__zoom"><IconZoomIn size={14} /></span>}
           </>
         )}
       </span>
-      <Text component="span" size="sm" fw={600}>
+      <Text component="span" size="sm" fw={600} className={single ? 'chat-plan__enlarge' : undefined}>
+        {single && !failed && <IconZoomIn size={18} aria-hidden />}
         {failed ? label + ' 다시 확인' : single ? '도면 크게 보기' : label + ' 비교하기'}
       </Text>
     </button>
@@ -78,7 +79,10 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
       : address.building_identity?.unit_line ? address.building_identity.unit_line + '라인' : null
   ].filter(Boolean).join(' ') : null;
   const locked = !actions || disabled || selecting;
-  const unitRevision = revision.startsWith('unit:') ? revision.slice(5) : session?.work_detail_revision;
+  // The card can arrive before the refreshed address. Key the form and sign its
+  // submission with the same snapshot that supplied its initial field values.
+  const unitRevision = session?.work_detail_revision ||
+    (revision.startsWith('unit:') ? revision.slice(5) : null);
   const needsUnit = revision.startsWith('unit:') ||
     (revision !== 'needs_address' && session?.work_can_search === false && !!unitRevision);
   const needsAddress = revision === 'needs_address' ||
@@ -171,11 +175,15 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
     setIndex(null);
     void actions?.sendMessage('전문가 확인을 받고 싶어요.');
   }
+  const changeAddress = (
+    <Button variant={status === 'found' && candidates.length === 1 ? 'outline' : 'subtle'}
+      size="sm" px="xs" mih={44} style={{ flexShrink: 0 }}
+      disabled={locked} onClick={editUnit}>동·호수 수정</Button>
+  );
   const addressRow = (
     <Group gap="xs" justify="space-between" wrap="nowrap">
       <Text fw={600} style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{location || '입력한 주소'}</Text>
-      <Button variant="subtle" size="sm" px="xs" mih={44} style={{ flexShrink: 0 }}
-        disabled={locked} onClick={editUnit}>동·호수 수정</Button>
+      {changeAddress}
     </Group>
   );
   function retrySearch() {
@@ -260,16 +268,36 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
     }
   }
 
+  const previews = (
+    <div className="chat-plan__previews">
+      {candidates.map((item, i) => (
+        <Thumbnail key={i} image={item.preview_base64} label={label(i)} single={!compare}
+          disabled={locked} onOpen={() => openPreview(i)} />
+      ))}
+    </div>
+  );
+  const street = address?.road_address || address?.jibun_address;
   return (
     <Stack gap="xs">
-      {addressRow}
-      <Text role="status">준공도면 {candidates.length}장을 찾았어요.</Text>
-      <div className="chat-plan__previews">
-        {candidates.map((item, i) => (
-          <Thumbnail key={i} image={item.preview_base64} label={label(i)} single={!compare}
-            disabled={locked} onOpen={() => openPreview(i)} />
-        ))}
-      </div>
+      {compare ? (
+        <>
+          {addressRow}
+          <Text role="status">준공도면 {candidates.length}장을 찾았어요.</Text>
+          {previews}
+        </>
+      ) : (
+        <div className="chat-plan__match">
+          <VisuallyHidden role="status">준공도면 1장을 찾았어요.</VisuallyHidden>
+          <div className="chat-plan__identity">
+            <div>
+              <Text className="chat-plan__home" fw={600}>{location || '입력한 주소'}</Text>
+              {street && <Text size="sm" c="var(--jippin-brand-copy)">{street}</Text>}
+            </div>
+            {changeAddress}
+          </div>
+          {previews}
+        </div>
+      )}
       <Modal
         opened={!!current}
         onClose={() => { if (!selecting) setIndex(null); }}

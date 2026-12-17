@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from ..errors import ZippinException
@@ -19,7 +19,7 @@ from .tools.domain import (
     set_completion_decision_impl,
 )
 
-# 화면의 명시적 선택만 처리한다. 일반 질문은 에이전트에 맡긴다.
+# 카드에서 고른 항목과 주소를 확인한 뒤 직접 입력한 세대 답변을 처리한다.
 START = "도면이 없어요. 어떻게 시작하나요?"
 CONSULT = "직접 올릴 평면도가 없어요. 도면 없이 상담하는 방법을 알려 주세요."
 _ROAD = re.compile(
@@ -31,7 +31,14 @@ _ROAD = re.compile(
 @dataclass(frozen=True)
 class PlanAction:
     kind: Literal[
-        "start", "address", "unit", "register_address", "consult", "review", "selection"
+        "start",
+        "address",
+        "unit",
+        "unit_reply",
+        "register_address",
+        "consult",
+        "review",
+        "selection",
     ]
     road: str | None = None
     apartment: str | None = None
@@ -40,6 +47,67 @@ class PlanAction:
     ho: str | None = None
     line: str | None = None
     review: dict[str, Any] | None = None
+
+
+# Match the entire answer, never numbers embedded in a comparison
+# with a neighbour or an example. A bare number has no unit or line meaning.
+_UNIT_REPLY = re.compile(
+    r"(?:(?:저희|우리)\s*집(?:은|이)?\s*)?"
+    r"(?:(?P<dong>제?\s*[0-9]{1,5}[A-Za-z]?|[A-Za-z][0-9]{0,4})\s*동)?"
+    r"(?:\s*(?:(?P<ho>[0-9]{3,5})\s*호|(?P<line>[0-9]{1,2})\s*라인))?"
+    r"(?:\s*(?:이에요|이예요|예요|이요|요|입니다|이야|야|"
+    r"(?:(?:으)?로\s*)?(?:(?:준공)?도면(?:을)?\s*)?찾아\s*"
+    r"(?:줘|주세요|주실\s*수\s*있나요[?？]?|줄래요?[?？]?)))?[.!]?"
+)
+_UNKNOWN_UNIT = re.compile(
+    r"[.,]?\s*호수(?:는|를)?\s*(?:아직\s*)?(?:몰라요|모릅니다|모르겠어요)[.!]?$"
+)
+
+
+def _unit_reply(text: str | None, revision: Any) -> PlanAction | None:
+    if not isinstance(revision, str) or not re.fullmatch("[a-f0-9]{64}", revision):
+        return None
+    message = unit_address.normalize(text)
+    if not message or len(message) > 80:
+        return None
+    # "04라인이요. 호수는 아직 몰라요." supplies a line and never a unit.
+    if "라인" in message:
+        message = _UNKNOWN_UNIT.sub("", message)
+    if not (match := _UNIT_REPLY.fullmatch(message)):
+        return None
+    dong = unit_address.dong_number(match["dong"])
+    ho = unit_address.unit_number(match["ho"])
+    line = unit_address.line_number(match["line"])
+    # An invalid part must not turn a conflicting answer into a partial one.
+    if not any((dong, ho, line)) or (
+        (match["dong"] and not dong)
+        or (match["ho"] and not ho)
+        or (match["line"] and not line)
+    ):
+        return None
+    return PlanAction("unit_reply", revision=revision, dong=dong, ho=ho, line=line)
+
+
+def _complete_unit(action: PlanAction, previous: dict[str, Any]) -> PlanAction | None:
+    """Typed replies fill blanks for the same home. Use the card to switch homes."""
+    dong = unit_address.dong_number(previous.get("building_dong"))
+    ho = unit_address.unit_number(previous.get("unit_ho"))
+    line = unit_address.line(previous)
+    given_line = action.ho[-2:] if action.ho else action.line
+    if (
+        (previous.get("building_dong") and not dong)
+        or (previous.get("unit_ho") and not ho)
+        or (dong and action.dong and action.dong != dong)
+        or (ho and action.ho and action.ho != ho)
+        or (line and given_line and given_line != line)
+    ):
+        return None
+    return replace(
+        action,
+        dong=action.dong or dong,
+        ho=action.ho or ho,
+        line=None if action.ho or ho else action.line or line,
+    )
 
 
 def _unit_action(text: str | None, pick: dict[str, Any]) -> PlanAction | None:
@@ -62,7 +130,7 @@ def _unit_action(text: str | None, pick: dict[str, Any]) -> PlanAction | None:
 
 
 def plan_action(text: str | None, metadata: dict[str, Any] | None) -> PlanAction | None:
-    """Accept only a visible button message and the same explicit choice."""
+    """Keep typed answers separate from buttons with explicit structured choices."""
 
     if text == START:
         return PlanAction("start")
@@ -82,6 +150,12 @@ def plan_action(text: str | None, metadata: dict[str, Any] | None) -> PlanAction
     pick = (metadata or {}).get("work_address")
     if not isinstance(pick, dict):
         return None
+    if (
+        pick.keys() == {"reply_to_address"}
+        and metadata
+        and metadata.keys() == {"work_address"}
+    ):
+        return _unit_reply(text, pick["reply_to_address"])
     if "address_revision" in pick:
         return _unit_action(text, pick)
     if pick.keys() - {"road_address", "apartment_name"}:
@@ -165,12 +239,34 @@ async def handle_plan_action(
         return "리포트가 준비됐어요."
     if attached and action.kind in ("address", "start"):
         return "이미 도면이 연결되어 있어요. 동·호수는 건축물대장 확인에서 수정할 수 있어요."
-    if action.kind == "unit":
+    missing_unit = None
+    if action.kind in ("unit", "unit_reply"):
         previous = await main_flow.get_session_address(session_id) or {}
         # The revision covers owner, session and every address field, including
         # the explicit line. Recheck it under the lock during the upsert too.
-        if not previous or address_revision(previous) != action.revision:
+        if (
+            not unit_address.has_address(previous)
+            or address_revision(previous) != action.revision
+        ):
             return "주소가 바뀌었어요. 현재 주소에서 동·호수를 다시 입력해 주세요."
+        if action.kind == "unit_reply":
+            completed = _complete_unit(action, previous)
+            if not completed:
+                return "앞서 입력한 세대와 달라요. 동·호수 입력란에서 수정해 주세요."
+            action = completed
+            if not action.dong:
+                missing_unit = "몇 동인지 알려 주세요."
+            elif not (action.ho or action.line):
+                missing_unit = "호수나 라인을 알려 주세요."
+            if (
+                action.dong == unit_address.dong_number(previous.get("building_dong"))
+                and action.ho == unit_address.unit_number(previous.get("unit_ho"))
+                and (action.ho or action.line == unit_address.line(previous))
+            ):
+                return (
+                    missing_unit
+                    or "이미 입력한 세대예요. 수정하려면 동·호수 입력란을 이용해 주세요."
+                )
         identity = dict(previous.get("building_identity") or {})
         for key in ("building_dong", "unit_ho", "unit_line"):
             identity.pop(key, None)
@@ -203,7 +299,7 @@ async def handle_plan_action(
                 road_addr=updated["road_address"],
                 dong=updated["building_dong"],
                 ho=updated["unit_ho"],
-                retry=True,
+                retry=action.kind == "unit",
             )
             if (
                 attached
@@ -213,6 +309,10 @@ async def handle_plan_action(
                     result.get("summary")
                     or "건축물대장 조회를 시작하지 못했어요. 다시 시도해 주세요."
                 )
+        if attached and action.kind == "unit_reply":
+            if not updated.get("road_address"):
+                return "건축물대장 확인을 위해 도로명주소를 선택해 주세요."
+            return missing_unit or "건축물대장 확인을 위해 정확한 호수를 알려 주세요."
     if action.kind == "consult":
         result = await set_completion_decision_impl(
             session_id=session_id,
@@ -273,5 +373,5 @@ async def handle_plan_action(
     if action.kind == "start":
         return "지역과 아파트 이름으로 우리 집 주소를 선택해 주세요."
     if result.get("unit_required"):
-        return "동과 호수 또는 라인을 입력하면 준공도면을 찾아볼게요."
+        return missing_unit or "동과 호수 또는 라인을 입력하면 준공도면을 찾아볼게요."
     return "준공도면이 나오면 방 배치와 좌우 방향을 확인해 주세요."

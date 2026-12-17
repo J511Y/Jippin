@@ -481,7 +481,7 @@ class AgentRunner:
         action = plan_action(user_message, metadata) if create_run else None
         if (
             action
-            and action.kind in ("address", "start")
+            and action.kind in ("address", "start", "unit_reply")
             and not getattr(settings, "work_floorplan_enabled", False)
         ):
             action = None
