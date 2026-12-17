@@ -2,7 +2,7 @@
 
 import { Button, Group, Stack, Text, TextInput, UnstyledButton } from '@mantine/core';
 import { IconChevronRight } from '@tabler/icons-react';
-import { useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { searchAddress, type AddressItem } from '@/lib/leads/api';
 import type { WorkAddressChoice } from '@/lib/sessions/work-floorplans';
 
@@ -16,6 +16,9 @@ export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScree
   register?: boolean;
 }) {
   const [keyword, setKeyword] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  const hint = useId();
+  const [invalid, setInvalid] = useState(false);
   const [items, setItems] = useState<Pick<AddressItem, 'road_addr_part1' | 'bd_nm'>[]>(() =>
     (Array.isArray(initialOptions) ? initialOptions : []).flatMap((item) =>
       typeof item?.road_address === 'string' && item.road_address.trim()
@@ -29,7 +32,13 @@ export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScree
   const locked = disabled || loading;
   async function lookup() {
     const query = keyword.trim();
-    if (locked || query.length < 2) return;
+    if (locked) return;
+    if (query.length < 2) {
+      setInvalid(true);
+      input.current?.focus();
+      return;
+    }
+    setInvalid(false);
     setLoading(true);
     setItems([]);
     setNotice('');
@@ -58,9 +67,12 @@ export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScree
   return (
     <Stack gap="xs" className="chat-address">
       {editing && <form onSubmit={(event) => { event.preventDefault(); void lookup(); }}>
-        <Group wrap="nowrap" align="flex-end" gap="xs">
+        <Group wrap="nowrap" align="flex-end" gap="xs" className="chat-address__form">
           <TextInput
+            ref={input}
             label="지역과 아파트 이름"
+            error={invalid}
+            attributes={{ input: { 'aria-describedby': invalid ? hint : undefined } }}
             autoFocus={firstScreen || Boolean(initialOptions?.length)}
             enterKeyHint="search"
             maxLength={100}
@@ -69,10 +81,11 @@ export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScree
             value={keyword}
             size="md"
             style={{ flex: 1, minWidth: 0 }}
-            styles={{ input: { minHeight: 44 } }}
+            styles={{ input: { minHeight: 48 } }}
             disabled={locked}
             onChange={(event) => {
               setKeyword(event.currentTarget.value);
+              setInvalid(false);
               setItems([]);
               setNotice('');
             }}
@@ -81,13 +94,16 @@ export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScree
             type="submit"
             variant="filled"
             size="md"
-            mih={44}
+            mih={48}
             aria-busy={loading}
-            disabled={locked || keyword.trim().length < 2}
+            disabled={locked}
           >
             주소 찾기
           </Button>
         </Group>
+        {invalid && <Text id={hint} role="alert" c="danger.7" size="sm" mt="xs">
+          지역이나 아파트 이름을 두 글자 이상 적어 주세요.
+        </Text>}
       </form>}
       {(loading || notice) && (
         <Text size="sm" role="status">{loading ? '주소를 찾고 있어요.' : notice}</Text>

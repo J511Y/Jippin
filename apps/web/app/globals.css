@@ -1051,6 +1051,112 @@ a[data-faq-row]:focus-visible {
   font-weight: 500;
 }
 
+.chat-unit {
+  container-type: inline-size;
+}
+
+.chat-unit__location,
+.chat-unit__short > span {
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.chat-unit__location[data-long] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.chat-unit__short {
+  display: flex;
+  gap: calc(var(--mantine-spacing-xs) / 2);
+}
+
+.chat-unit__long {
+  display: none;
+}
+
+.chat-unit__submit {
+  margin-top: var(--mantine-spacing-md);
+}
+
+@container (min-width: 36em) {
+  .chat-unit__short {
+    display: none;
+  }
+
+  .chat-unit__long {
+    display: inline;
+  }
+
+  .chat-unit__form:has(.chat-unit__mode) {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    column-gap: var(--mantine-spacing-md);
+  }
+
+  .chat-unit__form:has(.chat-unit__mode) .chat-unit__options {
+    align-self: center;
+  }
+
+  .chat-unit__mode {
+    margin-bottom: var(--mantine-spacing-sm);
+  }
+
+  .chat-unit__mode ~ .chat-unit__submit {
+    grid-area: 2 / 2;
+    align-self: end;
+    margin-top: 0;
+  }
+
+  .chat-unit__help {
+    grid-column: 1 / -1;
+  }
+}
+
+.chat-unit__address {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--mantine-spacing-xs);
+  align-items: center;
+  background: var(--jippin-brand-surface);
+  border-radius: var(--mantine-radius-md);
+  padding-inline: var(--mantine-spacing-sm) var(--mantine-spacing-xs);
+}
+
+.chat-unit__address > svg {
+  color: var(--jippin-brand-copy);
+}
+
+.chat-unit__mode {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: calc(var(--mantine-spacing-xs) / 2);
+  padding: calc(var(--mantine-spacing-xs) / 2);
+  background: var(--mantine-color-gray-1);
+  border-radius: var(--mantine-radius-md);
+}
+
+.chat-unit__mode button {
+  min-height: 44px;
+  cursor: pointer;
+  background: transparent;
+  color: var(--jippin-brand-copy);
+  font: inherit;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 500;
+  border-radius: var(--mantine-radius-md);
+  border: 1px solid transparent;
+}
+
+.chat-unit__mode [aria-pressed='true'] {
+  background: var(--jippin-brand-surface-alt);
+  color: var(--jippin-brand-ink);
+  border-color: var(--jippin-brand-primary);
+  font-weight: 600;
+}
+
 .chat-unit__options .mantine-Checkbox-body {
   align-items: center;
 }
@@ -1069,8 +1175,8 @@ a[data-faq-row]:focus-visible {
 
 .chat-unit__fields {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
-  align-items: end;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: var(--mantine-spacing-sm);
 }
 
@@ -1079,7 +1185,7 @@ a[data-faq-row]:focus-visible {
 }
 
 .chat-unit__fields[data-single] {
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .chat-unit__fields label {
@@ -1089,7 +1195,7 @@ a[data-faq-row]:focus-visible {
 
 .chat-unit__fields input,
 .chat-review input:not([type='checkbox']) {
-  min-height: 44px;
+  min-height: 48px;
   color: var(--jippin-brand-ink);
   border-color: var(--jippin-brand-copy);
 }
@@ -1098,6 +1204,15 @@ a[data-faq-row]:focus-visible {
 .chat-review input:focus {
   outline: 2px solid var(--jippin-brand-primary);
   outline-offset: -1px;
+}
+
+.chat-unit__fields input[data-error],
+.chat-address__form input[data-error] {
+  border-color: var(--mantine-color-danger-6);
+}
+
+.chat-unit__fields .mantine-Input-section {
+  color: var(--jippin-brand-copy);
 }
 
 .chat-unit__help {
@@ -1158,15 +1273,6 @@ a[data-faq-row]:focus-visible {
   .chat-review,
   .chat-tools .a2ui-card__body {
     padding: var(--mantine-spacing-md);
-  }
-  .chat-unit__fields {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .chat-unit__fields[data-single] {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .chat-unit__fields button {
-    grid-column: 1 / -1;
   }
   .chat-unit__help {
     margin-top: var(--mantine-spacing-sm);
