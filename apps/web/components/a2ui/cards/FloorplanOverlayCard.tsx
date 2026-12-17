@@ -34,7 +34,7 @@ import {
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import { overlayKey, savedWorkOverlay } from '@/components/a2ui/work-overlay';
+import { distinctOverlayRegions, overlayKey, savedWorkOverlay } from '@/components/a2ui/work-overlay';
 import { hasNoPlanTargets, isSessionSnapshot, useChatActions } from '@/components/agent/chat-actions';
 import {
   trackPrecheckOverlayView,
@@ -235,10 +235,13 @@ function sameOrder(left: ReadonlySet<string>, right: ReadonlySet<string>): boole
 }
 
 export function FloorplanOverlayCard({
-  payload, fromSaved = false
+  payload: original, fromSaved = false
 }: { payload: FloorplanOverlayPayload; fromSaved?: boolean }) {
   const actions = useChatActions();
   const [attempt, setAttempt] = useState(0);
+  const payload = useMemo(() => Array.isArray(original.regions)
+    ? { ...original, regions: distinctOverlayRegions(original.regions) }
+    : original, [original]);
   const broadcast = actions?.selectedFloorplanAssetId;
   const replaced = broadcast !== undefined && broadcast !== payload.asset_id;
   const current = useMemo(() => savedWorkOverlay(actions?.session), [actions?.session]);

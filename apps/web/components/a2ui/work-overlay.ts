@@ -2,12 +2,26 @@ import type { SessionResponse } from '@/lib/sessions/api';
 
 import type { FloorplanOverlayPayload, OverlayRegion } from './cards/FloorplanOverlayCard';
 
+// A multipart detection can repeat the very same region. Keep differing
+// coordinates or classes with the same ID so overlayKey rejects that collision.
+export function distinctOverlayRegions(regions: OverlayRegion[]) {
+  const first = new Map<string, OverlayRegion>();
+  return regions.filter(region => {
+    if (!region || !Array.isArray(region.polygon)) return true;
+    const previous = first.get(region.region_id);
+    if (!previous) first.set(region.region_id, region);
+    return !previous || previous.class_name !== region.class_name ||
+      previous.polygon.length !== region.polygon.length ||
+      !region.polygon.every((point, index) => point === previous.polygon[index]);
+  });
+}
+
 /** 같은 도면을 재분석해도 pred:1 같은 번호가 다시 쓰인다. 크기, 분류, 좌표까지 비교한다. */
 export function overlayKey(overlay: FloorplanOverlayPayload) {
   const { asset_id, image, regions, vocab_version = 3 } = overlay;
   if (!asset_id || !Array.isArray(regions)) return null;
   const marks = new Map<string, [string, number[]]>();
-  for (const r of regions) {
+  for (const r of distinctOverlayRegions(regions)) {
     if (!r || typeof r !== 'object') return null;
     let kind = r.class_name;
     if (kind === 'wall_other') kind = vocab_version >= 4 ? 'wall_unknown' : 'wall_nonbearing';
@@ -32,7 +46,6 @@ export function savedWorkOverlay(session?: SessionResponse | null): FloorplanOve
       !Array.isArray(schema?.wall_objects) || !Array.isArray(schema.window_objects)) return null;
 
   const [width, height] = size;
-  const ids = new Set<string>();
   const regions: OverlayRegion[] = [];
   for (const [group, objects] of [['wall', schema.wall_objects], ['window', schema.window_objects]] as const) {
     for (const object of objects) {
@@ -40,7 +53,7 @@ export function savedWorkOverlay(session?: SessionResponse | null): FloorplanOve
         : object?.wall_type === 'NON_LOAD_BEARING' ? 'wall_nonbearing'
         : object?.wall_type === 'LOAD_BEARING' ? 'wall_reinforced_concrete'
         : object?.wall_type === 'UNKNOWN' ? 'wall_unknown' : null;
-      if (!kind || typeof object?.id !== 'string' || !object.id || ids.has(object.id) ||
+      if (!kind || typeof object?.id !== 'string' || !object.id ||
           !Array.isArray(object.coords) || object.coords.length < 3) return null;
       const polygon: number[] = [];
       for (const point of object.coords) {
@@ -48,10 +61,10 @@ export function savedWorkOverlay(session?: SessionResponse | null): FloorplanOve
             point.x < 0 || point.y < 0 || point.x > width || point.y > height) return null;
         polygon.push(point.x, point.y);
       }
-      ids.add(object.id);
       regions.push({ region_id: object.id, class_name: kind, polygon });
     }
   }
   if (!regions.length) return null;
-  return { asset_id: asset, image: { width, height }, regions, vocab_version: 4 };
+  const payload = { asset_id: asset, image: { width, height }, regions: distinctOverlayRegions(regions), vocab_version: 4 };
+  return overlayKey(payload) ? payload : null;
 }
