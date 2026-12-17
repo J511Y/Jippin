@@ -6,6 +6,8 @@ import type { RegisterState } from '@/lib/sessions/api';
 
 type Props = {
   target: string;
+  typicalWait?: number | null;
+  sampleCount?: number | null;
   register?: RegisterState | null;
   unitKnown: boolean;
   noDong: boolean;
@@ -24,7 +26,7 @@ function registerStep(state: RegisterState | null | undefined, unitKnown: boolea
   return '건축물대장 확인 대기';
 }
 
-export function PlanSearchProgress({ target, register, unitKnown, noDong, delayed, locked, onUpload, onWait }: Props) {
+export function PlanSearchProgress({ target, typicalWait, sampleCount, register, unitKnown, noDong, delayed, locked, onUpload, onWait }: Props) {
   const ready = unitKnown && register?.status === 'completed' && register.verified;
   const RegisterIcon = ready ? IconCheck : IconClock;
   return (
@@ -38,6 +40,7 @@ export function PlanSearchProgress({ target, register, unitKnown, noDong, delaye
           <li aria-current="step"><IconSearch size={18} aria-hidden />{noDong ? '같은 라인 도면 찾는 중' : '같은 동·라인 도면 찾는 중'}</li>
           <li><RegisterIcon size={18} aria-hidden />{registerStep(register, unitKnown)}</li>
         </ol>
+        {typicalWait && sampleCount ? <Text size="sm">최근 도면 준비 {sampleCount}건의 대기시간 중앙값은 {typicalWait}초예요.</Text> : null}
       </div>
       {delayed && onUpload ? (
         <>

@@ -67,6 +67,8 @@ class Plan:
     analysis: bytes
     preview: bytes
     fingerprint: Fingerprint
+    exclusive_area_m2: float | None = None
+    size_type: str | None = None
 
 
 def verified(row: dict, approval: Approval) -> Plan:
@@ -81,7 +83,7 @@ def verified(row: dict, approval: Approval) -> Plan:
     # Hash the bytes the connector can actually deliver when this plan is selected.
     analysis = jpeg(img, 4096, 94, MAX_RELAY_BODY)
     preview = jpeg(img, 1080, 86, 160 * 1024)
-    return Plan(kind, digest(analysis), analysis, preview, Fingerprint.of(img))
+    return Plan(kind, digest(analysis), analysis, preview, Fingerprint.of(img), approval.exclusive_area_m2, approval.size_type)
 
 
 def automatic(row, folder, record):
@@ -251,6 +253,8 @@ def search(address: Address):
         "candidates": [
             {
                 "kind": p.kind,
+                **({"exclusive_area_m2": p.exclusive_area_m2} if p.exclusive_area_m2 else {}),
+                **({"size_type": p.size_type} if p.size_type else {}),
                 "sha256": p.sha256,
                 "preview_base64": base64.b64encode(p.preview).decode("ascii"),
             }

@@ -1,0 +1,156 @@
+import uuid
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from src.agent import review
+from src.errors import ZippinException
+from src.services import session_activity as activity
+
+
+def form(key, answer, label, *, mandatory=False):
+    question = {"key": key, "when": {}, "options": []}
+    data = {
+        "status": "questions",
+        "revision": "current",
+        "floor": None,
+        "questions": [question],
+    }
+    submission = {
+        "answers": {key: answer},
+        "revision": "current",
+        "message": review._LABELS[key]
+        + " "
+        + label
+        + (
+            "\n미확인 답변을 남겨 주세요."
+            if mandatory
+            else "\n이 내용으로 리포트를 만들어 주세요."
+        ),
+    }
+    return data, submission
+
+
+@pytest.mark.parametrize(
+    "value,label",
+    [
+        ("_skip", "건너뜀"),
+        ("_unsure", "잘 모르겠어요"),
+        ("note:일부만 닿아요", "일부만 닿아요"),
+    ],
+)
+def test_unconfirmed_answer_never_becomes_a_fact(value, label):
+    data, submission = form("sprinkler", value, label)
+    values = review.checked_answers(data, submission)
+    assert values is not None and "has_sprinkler" not in values
+    assert review.checked_answers(data, {**submission, "revision": "stale"}) is None
+    assert review.checked_answers(data, {**submission, "message": "다른 답"}) is None
+
+
+@pytest.mark.parametrize("key", ["scope", "boundary", "history"])
+def test_critical_note_is_acknowledged_and_cannot_authorize_verdict(key):
+    data, submission = form(
+        key, "note:도면으로 확인해 주세요", "도면으로 확인해 주세요", mandatory=True
+    )
+    assert review.checked_answers(data, submission) is None
+    assert review._LABELS[key] in review.required_followup(data, submission)
+
+
+def test_only_model_evidence_bound_to_the_selected_wall():
+    js = {
+        "wall_objects": [
+            {"id": "w", "source_engine": "MASK2FORMER", "confidence": 0.76},
+            {"id": "v", "source_engine": "VLM", "confidence": 0.95},
+            {"id": "z", "source_engine": "MASK2FORMER", "confidence": 0},
+        ],
+        "selected_walls": ["w", "z", "v"],
+        "vlm_supplement": {
+            "confidence": 0.99,
+            "region_assessments": [
+                {"region_id": "w", "location": "거실 옆"},
+                {"region_id": "u", "location": "침실"},
+            ],
+        },
+    }
+    assert review.selected_evidence(js) == {
+        "w": {"model_score": 0.76, "model_location": "거실 옆"}
+    }
+    js["vlm_supplement"]["confidence"] = 0.1
+    assert review.selected_evidence(js) == {"w": {"model_score": 0.76}}
+
+
+@pytest.mark.asyncio
+async def test_step_retry_uses_original_query_and_keeps_addresses_out_of_history(
+    monkeypatch,
+):
+    sid, step, uid, child = (uuid.uuid4() for _ in range(4))
+    user = SimpleNamespace(user_id=uid, is_anonymous=True)
+    monkeypatch.setattr(
+        activity,
+        "get_settings",
+        lambda: SimpleNamespace(work_floorplan_signing_key="test-secret"),
+    )
+    metadata = activity.retry_context("search_address", {"keyword": "원래 검색어"}, sid)
+    row = {
+        "id": step,
+        "parent_tool_call_id": None,
+        "tool_name": "search_address",
+        "status": "failed",
+        "metadata": metadata,
+        "started_at": datetime.now(UTC),
+        "duration_ms": 2,
+        "used": False,
+    }
+    owner = AsyncMock()
+    monkeypatch.setattr(activity.main_flow, "get_owned_session", owner)
+    monkeypatch.setattr(activity, "_rows", AsyncMock(return_value=[row]))
+    run = AsyncMock(return_value={"id": child})
+    monkeypatch.setattr(activity.main_flow, "start_chat_tool_call", run)
+    get = AsyncMock(return_value={"items": [{"road_addr_part1": "확인한 주소"}]})
+    monkeypatch.setattr(activity.leads, "search_addresses", get)
+    finish = AsyncMock(
+        return_value={
+            **row,
+            "id": child,
+            "parent_tool_call_id": step,
+            "status": "succeeded",
+        }
+    )
+    monkeypatch.setattr(activity.main_flow, "complete_chat_tool_call", finish)
+    with pytest.raises(ZippinException, match="검색어"):
+        await activity.retry(
+            sid, user, step, activity.RetryRequest(keyword="다른 검색어")
+        )
+    run.assert_not_awaited()
+    result = await activity.retry(
+        sid, user, step, activity.RetryRequest(keyword="원래 검색어")
+    )
+    assert result.addresses == ["확인한 주소"] and result.parent_id == step
+    assert "확인한 주소" not in str(finish.await_args.kwargs)
+    assert "원래 검색어" not in str(run.await_args.kwargs)
+    owner.assert_awaited_with(sid, owner_user_id=uid, owner_is_anonymous=True)
+    row["used"] = True
+    with pytest.raises(ZippinException) as duplicate:
+        await activity.retry(
+            sid, user, step, activity.RetryRequest(keyword="원래 검색어")
+        )
+    assert duplicate.value.code == "ACTIVITY_NOT_RETRYABLE"
+    get.assert_awaited_once()
+
+
+def test_identical_detections_are_one_position_but_conflicts_still_block():
+    from src.services.floorplan_regions import distinct_regions
+
+    wall = {"id": "w", "wall_type": "UNKNOWN", "coords": [{"x": 1, "y": 1}]}
+    repeated = [wall.copy() for _ in range(3)]
+    assert distinct_regions(repeated, "id") == [wall]
+    assert review._valid_ids(
+        {"selected_walls": ["w"], "wall_objects": repeated}, "wall"
+    )
+    conflict = [wall, {**wall, "coords": [{"x": 2, "y": 1}]}]
+    assert distinct_regions(conflict, "id") == conflict
+    assert not review._valid_ids(
+        {"selected_walls": ["w"], "wall_objects": conflict}, "wall"
+    )

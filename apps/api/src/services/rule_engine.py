@@ -70,7 +70,7 @@ from .rules import (
 
 #: rule-eval-result.schema.json 의 ``schema_version`` const.
 #: 1.1.0: additional_checks(추가 확인 체크리스트) 직렬화 추가 (REPORT-001).
-RULE_EVAL_RESULT_SCHEMA_VERSION = "1.1.0"
+RULE_EVAL_RESULT_SCHEMA_VERSION = "1.2.0"
 
 
 class WallType(enum.StrEnum):
@@ -471,6 +471,7 @@ class RuleVerdict:
             )
         return {
             "schema_version": RULE_EVAL_RESULT_SCHEMA_VERSION,
+            "reasons": list(self.reasons),
             "verdict": self.verdict.value,
             "required_facilities": [
                 facility.to_contract_dict() for facility in self.required_facilities

@@ -73,6 +73,10 @@ export function WorkFloorplans({ sessionId, revision, addressOptions, disabled, 
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<{
     status: SearchStatus;
+    delay_reason?: WorkSearchResult['delay_reason'];
+    retry_after_seconds?: number | null;
+    typical_wait_seconds?: number | null;
+    wait_sample_count?: number | null;
     pendingChoice?: number;
     candidates: WorkSearchResult['candidates'];
   } | null>(null);
@@ -141,6 +145,8 @@ export function WorkFloorplans({ sessionId, revision, addressOptions, disabled, 
     return (
       <PlanSearchProgress
         target={target}
+        typicalWait={result?.typical_wait_seconds}
+        sampleCount={result?.wait_sample_count}
         noDong={address?.building_identity?.dong_absent === true}
         unitKnown={Boolean(address?.unit_ho)}
         register={register}
@@ -198,10 +204,17 @@ export function WorkFloorplans({ sessionId, revision, addressOptions, disabled, 
     const missing = status === 'no_match';
     const delayedSearch = status === 'slow' || status === 'unavailable';
     const ask = status === 'disabled' || status === 'unverified';
+    const cause = result.delay_reason && ({
+      rate_limited: result.retry_after_seconds != null ? `조회 횟수가 많아요. ${result.retry_after_seconds}초 뒤 다시 찾거나 지금 도면을 올려 주세요.` : guidance.unavailable,
+      timeout: '도면 조회 응답이 늦어요. 다시 찾거나 직접 올려 주세요.',
+      connector_offline: '도면 저장소 연결이 끊겼어요. 잠시 뒤 다시 찾거나 직접 올려 주세요.',
+      connector_busy: '도면 저장소에 요청이 밀렸어요. 잠시 뒤 다시 찾거나 직접 올려 주세요.',
+      preparing: guidance.unavailable
+    })[result.delay_reason];
     const message = missing
       ? target + ' 준공도면은 아직 등록돼 있지 않아요. 갖고 계신 평면도를 올리면 바로 이어서 검토할 수 있어요.'
       : delayedSearch
-        ? guidance.unavailable
+        ? cause || guidance.unavailable
         : guidance[status];
     const heading = missing ? '평면도를 직접 올릴까요?' : ask ? '전문가에게 물어볼까요?'
       : delayedSearch ? '다시 찾거나 직접 올려 주세요'

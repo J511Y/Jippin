@@ -89,9 +89,9 @@ class RuleEvalResult(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    schema_version: Literal["1.1.0"] = Field(..., pattern="^\\d+\\.\\d+\\.\\d+$")
+    schema_version: Literal["1.2.0"] = Field(..., pattern="^\\d+\\.\\d+\\.\\d+$")
     """
-    스키마 버전 (semver). 1.1.0: additional_checks 추가(추가형, 하위호환 — REPORT-001 보류/조건부 시 추가 확인 체크리스트).
+    스키마 버전 (semver). 1.2.0: 실제 룰 평가 단계에서 기록한 판정 이유.
     """
     verdict: Verdict
     """
@@ -120,6 +120,10 @@ class RuleEvalResult(BaseModel):
     user_message: str | None = None
     """
     사용자에게 표시할 한 줄 요약. RULE 의 메시지 빌더 결과.
+    """
+    reasons: list[str] | None = None
+    """
+    이 판정에서 룰 엔진이 실제로 적용한 조건과 이유.
     """
     additional_checks: list[AdditionalCheck] | None = None
     """

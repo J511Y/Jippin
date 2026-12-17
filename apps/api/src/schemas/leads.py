@@ -151,6 +151,11 @@ class LeadCreateRequest(BaseModel):
         return self
 
 
+class DeliveredAttachment(BaseModel):
+    id: uuid.UUID
+    file_name: str | None
+
+
 class LeadResponse(BaseModel):
     """제출 확인용 최소 응답 — PII 는 반환하지 않는다."""
 
@@ -160,6 +165,7 @@ class LeadResponse(BaseModel):
     source_form: SourceForm
     status: LeadStatus
     created_at: datetime
+    attachments: list[DeliveredAttachment] = Field(default_factory=list)
 
 
 class MyLeadItem(BaseModel):

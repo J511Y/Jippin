@@ -139,9 +139,14 @@ function ReviewQuestions({ form }: { form: Questions }) {
   const current = remaining.find((q) => !deferred.includes(q.key));
   const summary = answered.map((q) => ({
     key: q.key, label: q.label,
-    value: q.key === 'floor' ? answers.floor + '층'
+    value: answers[q.key]?.startsWith('note:') ? answers[q.key]?.slice(5)
+      : answers[q.key] === '_unsure' ? '잘 모르겠어요'
+      : answers[q.key] === '_skip' ? '건너뜀'
+      : q.key === 'floor' ? answers.floor + '층'
       : q.options.find((o) => o.value === answers[q.key])?.label
   }));
+  const needsConfirmation = answered.some(q => q.allow_unconfirmed === false &&
+    (answers[q.key] === '_unsure' || answers[q.key]?.startsWith('note:')));
   const setDraft = actions?.setAnswerDraft;
   const latest = summary.at(-1)?.value;
   useLayoutEffect(() => {
@@ -191,7 +196,10 @@ function ReviewQuestions({ form }: { form: Questions }) {
     const last = answered[index];
     if (!last) return;
     const value = answers[last.key];
-    reset(last.key === 'floor' ? '' : value, last.key === 'floor' ? value : '');
+    if (!value) return;
+    const noteAnswer = value.startsWith('note:');
+    reset(noteAnswer ? '_write' : last.key === 'floor' ? '' : value, last.key === 'floor' && /^\d+$/.test(value) ? value : '');
+    if (noteAnswer) setNote(value.slice(5));
     setDeferred(deferred.filter((key) => key !== last.key));
     const next = { ...answers };
     delete next[last.key];
@@ -231,6 +239,11 @@ function ReviewQuestions({ form }: { form: Questions }) {
 
   function next() {
     if (!current || locked || sent) return;
+    if (current.allow_unconfirmed !== undefined && (choice === '_unsure' || choice === '_write')) {
+      if (choice === '_write' && !note.trim()) return invalid('답변을 적어 주세요.', 'textarea');
+      save(choice === '_unsure' ? choice : 'note:' + note.trim().replace(/\s+/g, ' '));
+      return;
+    }
     if (choice === '_unsure') {
       setUnsure(true);
       focusHeading.current = true;
@@ -249,8 +262,13 @@ function ReviewQuestions({ form }: { form: Questions }) {
     } else if (!current.options.some((o) => o.value === choice)) {
       return invalid('고른 답이 없어요. 하나를 골라 주세요.', 'input[type="radio"]');
     }
+    save(current.key === 'floor' ? floorInput : choice);
+  }
+
+  function save(answer: string) {
+    if (!current) return;
     // 수정과 무관한 답은 보존하되, 새 분기에서 필요 없어진 항목은 제출하지 않는다.
-    const values = { ...answers, [current.key]: current.key === 'floor' ? floorInput : choice };
+    const values = { ...answers, [current.key]: answer };
     const valid: Answers = {};
     for (const q of form.questions) {
       const value = values[q.key];
@@ -264,7 +282,7 @@ function ReviewQuestions({ form }: { form: Questions }) {
     if (remaining.length || !summary.length || conflict || unsure || summary.some((a) => !a.value)) return;
     // 검증된 답과 대화 내용이 일치해야 서버가 리포트를 생성한다.
     const text = summary.map(({ label, value }) => label + ' ' + value).join(' · ') +
-      '\n이 내용으로 리포트를 만들어 주세요.';
+      (needsConfirmation ? '\n미확인 답변을 남겨 주세요.' : '\n이 내용으로 리포트를 만들어 주세요.');
     void send(text, true);
   }
 
@@ -302,6 +320,7 @@ function ReviewQuestions({ form }: { form: Questions }) {
               질문 {count} / {visible.length < total ? '최대 ' : ''}{total}
             </Text>
             <button type="button" className="chat-inline-link" disabled={locked} onClick={() => {
+              if (current.allow_unconfirmed) { save('_skip'); return; }
               setDeferred([...deferred, current.key]);
               reset();
             }}>건너뛰기</button>
@@ -338,8 +357,8 @@ function ReviewQuestions({ form }: { form: Questions }) {
               onChange={(v) => { setChoice(v); setError(''); setSent(false); }} />
             {choice === '_write' && (
               <Textarea value={note} rows={2} resize="vertical" label="궁금한 점"
-                maxLength={AGENT_MESSAGE_MAX_CHARS - (current.label + ' 질문이에요. ').length}
-                description="대화로 보내고, 확인한 답은 위에서 골라 주세요."
+                maxLength={current.allow_unconfirmed !== undefined ? 160 : AGENT_MESSAGE_MAX_CHARS - (current.label + ' 질문이에요. ').length}
+                description={current.allow_unconfirmed ? "작성한 답을 남기고, 이 항목은 미확인으로 검토해요." : current.allow_unconfirmed === false ? "답변을 남길 수 있어요. 판정에는 확인된 선택지가 필요해요." : "대화로 보내고, 확인한 답은 위에서 골라 주세요."}
                 disabled={locked} error={!!error}
                 attributes={error ? { input: { 'aria-describedby': errorId } } : undefined}
                 onChange={(e) => { setNote(e.currentTarget.value); setError(''); setSent(false); }} />
@@ -349,7 +368,7 @@ function ReviewQuestions({ form }: { form: Questions }) {
               {previous}
               {sent ? <Text role="status" size="sm">대화로 보냈어요. 답을 확인한 뒤 골라 주세요.</Text>
                 : <Button size="md" h={48} type="submit" disabled={locked}>
-                  {choice === '_write' ? '대화로 보내기' : '다음'}
+                  {choice === '_write' && current.allow_unconfirmed === undefined ? '대화로 보내기' : '다음'}
                 </Button>}
             </Group>
           </form>
@@ -367,7 +386,7 @@ function ReviewQuestions({ form }: { form: Questions }) {
         </>
       ) : (
         <>
-          {heading('이대로 리포트를 만들까요?')}
+          {heading(needsConfirmation ? '판정 전에 확인할 답이 있어요' : '이대로 리포트를 만들까요?')}
           <dl className="chat-review__answers">
             {summary.map(({ key, label, value }, index) => (
               <div key={key}>
@@ -383,7 +402,7 @@ function ReviewQuestions({ form }: { form: Questions }) {
           </dl>
           {feedback}
           <Group>
-            <Button size="md" h={48} disabled={locked} onClick={submit}>리포트 만들기</Button>
+            <Button size="md" h={48} disabled={locked} onClick={submit}>{needsConfirmation ? '미확인 답변 남기기' : '리포트 만들기'}</Button>
           </Group>
         </>
       )}
