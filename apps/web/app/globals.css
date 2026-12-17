@@ -1635,7 +1635,71 @@ a[data-faq-row]:focus-visible {
 
 .chat-plan__previews .a2ui-sample:only-child {
   grid-column: 1 / -1;
-  width: min(100%, 26rem);
+  width: 100%;
+  align-items: center;
+}
+
+/* One drawing has its own address heading. Keep the figure name for screen readers. */
+.chat-tools .a2ui-card__body:has(.chat-plan__match) > .a2ui-card__head {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+  clip-path: inset(50%);
+}
+
+.chat-plan__match {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mantine-spacing-sm);
+  align-items: center;
+}
+
+.chat-plan__identity {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.chat-plan__identity > div {
+  display: grid;
+  gap: var(--mantine-spacing-xs);
+}
+
+.chat-plan__enlarge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  color: var(--jippin-brand-professional);
+  padding-block: var(--mantine-spacing-xs);
+}
+
+@media (min-width: 48em) {
+  .chat-plan__match {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.85fr);
+    gap: var(--mantine-spacing-xl);
+  }
+
+  .chat-plan__identity {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: var(--mantine-spacing-sm);
+    padding-inline-start: var(--mantine-spacing-sm);
+  }
+
+  .chat-plan__identity .chat-plan__home {
+    font-size: var(--mantine-font-size-lg);
+    line-height: var(--mantine-line-height-sm);
+  }
+
+  .chat-plan__match .a2ui-sample__frame {
+    aspect-ratio: auto;
+    height: clamp(16rem, 38dvh, 25rem);
+  }
 }
 
 .chat-plan__previews .a2ui-sample__frame {

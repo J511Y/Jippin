@@ -43,6 +43,12 @@ def supplied_unit(text: str, value: str | None, suffix: str) -> bool:
     target = parse(value)
     if not target:
         return False
+    # A unit mentioned for comparison is not an instruction to change home.
+    if re.search(
+        r"예시|예를\s*들|가령|다른\s*(?:집|동|세대|호수)|(?:옆|윗|아랫|이웃)\s*집|[?？]",
+        normalize(text),
+    ):
+        return False
     # A district ending in 동 (e.g. 역삼동) is not a building designation.
     pattern = (
         r"(?:제?\s*[0-9A-Za-z]{1,5}|(?<![가-힣])[가-힣])"
