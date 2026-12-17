@@ -286,6 +286,65 @@ describe('평면도 선택', () => {
     expect(screen.queryByTestId('floorplan-dropzone')).toBeNull();
   });
 
+  it('지번만 있으면 호수를 두 번 입력할 필요 없이 도로명주소를 먼저 선택한다', () => {
+    render(
+      <ChatActionsProvider value={{
+        sessionId: 'session', busy: false, refreshSession, sendMessage, selectedFloorplanAssetId: null,
+        session: { id: 'session', work_enabled: true, work_can_search: false, work_detail_revision: 'place',
+          selected_floorplan_asset_id: null, address: { jibun_address: '서울 강서구 가상동 101' }
+        } as SessionResponse
+      }}>
+        <CurrentAssistantTurn.Provider value>
+          <FloorplanRequestCard payload={{ prior_asset_id: null, work_address_revision: 'unit:place' }} />
+        </CurrentAssistantTurn.Provider>
+      </ChatActionsProvider>
+    );
+    fireEvent.click(screen.getByRole('checkbox', { name: '동 구분이 없어요' }));
+    expect(screen.queryByLabelText('호수')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '도로명주소 선택' }));
+    expect(screen.getByLabelText('지역과 아파트 이름')).toBeTruthy();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('동 구분 없음을 직접 선택해야 동 없이 진행한다 (라인만 %s)', (line) => {
+    render(
+      <ChatActionsProvider value={{
+        sessionId: 'session', busy: false, refreshSession, sendMessage, selectedFloorplanAssetId: null,
+        session: { id: 'session', work_enabled: true, work_can_search: false, work_detail_revision: 'place',
+          selected_floorplan_asset_id: null, address: { road_address: '서울 강서구 가상로 12' }
+        } as SessionResponse
+      }}>
+        <CurrentAssistantTurn.Provider value>
+          <FloorplanRequestCard payload={{ prior_asset_id: null, work_address_revision: 'unit:place' }} />
+        </CurrentAssistantTurn.Provider>
+      </ChatActionsProvider>
+    );
+    const toggle = screen.getByRole('checkbox', { name: '동 구분이 없어요' }) as HTMLInputElement;
+    const find = screen.getByRole('button', { name: '준공도면 찾기' }) as HTMLButtonElement;
+    expect(toggle.checked).toBe(false);
+    if (line) fireEvent.click(screen.getByText('라인만 알아요'));
+    const field = screen.getByLabelText(line ? '라인' : '호수') as HTMLInputElement;
+    fireEvent.change(field, { target: { value: line ? '2' : '1202' } });
+    expect(find.disabled).toBe(true);
+    fireEvent.click(toggle);
+    expect(screen.queryByLabelText('동')).toBeNull();
+    expect(find.disabled).toBe(false);
+    fireEvent.click(toggle);
+    expect(find.disabled).toBe(true);
+    expect(field.value).toBe(line ? '2' : '1202');
+    fireEvent.change(screen.getByLabelText('동'), { target: { value: '101' } });
+    fireEvent.click(toggle);
+    expect(sendMessage).not.toHaveBeenCalled();
+    fireEvent.click(find);
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(sendMessage).toHaveBeenCalledWith(
+      line ? '동 구분이 없어요. 02라인의 준공도면을 찾아 주세요.' : '동 구분이 없어요. 1202호예요. 건축물대장도 확인해 주세요.',
+      expect.any(Function), { address_revision: 'place', dong_absent: true, ...(line ? { unit_line: '02' } : { unit_ho: '1202' }) }
+    );
+    expect(post).not.toHaveBeenCalled();
+  });
+
   it('라인만 알 때 전체 호수를 만들지 않고 대장 확인도 요청하지 않는다', () => {
     render(card({ revision: 'unit:place' }));
     fireEvent.click(screen.getByText('라인만 알아요'));

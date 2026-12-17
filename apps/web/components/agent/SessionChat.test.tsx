@@ -61,6 +61,9 @@ describe('사전검토 대화', () => {
     fireEvent.change(input(), { target: { value: '비용이 궁금해요.' } });
     submit();
     expect(mocks.send).toHaveBeenLastCalledWith('비용이 궁금해요.');
+    fireEvent.change(input(), { target: { value: '동 구분이 없어요.' } });
+    submit();
+    expect(mocks.send).toHaveBeenLastCalledWith('동 구분이 없어요.', undefined, { reply_to_address: 'a'.repeat(64) });
   });
 
   it('주소가 없는 세션에서 동·라인을 써도 이전 주소의 조회를 요청하지 않는다', () => {

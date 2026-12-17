@@ -92,6 +92,43 @@ def add(env, x=96, quality=94, approve=True, name="준공도면.jpg"):
     return row
 
 
+def test_explicit_single_building_is_not_a_dong_wildcard(env):
+    client, rows, _ = env
+    address = {
+        "road_address": ADDRESS["road_address"],
+        "dong_absent": True,
+        "unit_line": "02",
+    }
+
+    def status(**change):
+        return client.post(SEARCH, json={**address, **change}).json()["status"]
+
+    assert status() == "no_match"
+    row = add(env)
+    assert status() == "unverified"
+    row.update(dong=None, block_conflict=False)
+    assert status() == "found"
+    assert status(unit_ho="402") == "found"
+    assert status(unit_line="03") == "unverified"
+    assert status(dong_absent=False) == "needs_address"
+    assert status(building_dong="101") == "needs_address"
+    assert (
+        status(road_address=None, jibun_address="서울 강서구 시험동 23")
+        == "needs_address"
+    )
+    assert client.post(SEARCH, json={**address, "dong_absent": 1}).status_code == 422
+    plan = client.post(SEARCH, json=address).json()["candidates"][0]
+    chosen = {**address, "sha256": plan["sha256"]}
+    assert client.post(SELECT, json=chosen).status_code == 200
+    for bad in ("1동", "없음", "동미정", "0", "가동"):
+        row["dong"] = bad
+        assert status() == "unverified"
+    row["dong"] = None
+    rows.append({**row, "block_conflict": True, "dong": "201동", "ho": "501"})
+    assert status() == "unverified"
+    assert client.post(SELECT, json=chosen).status_code == 409
+
+
 def test_large_reviewed_plan_is_selectable_through_encrypted_relay(env, monkeypatch):
     _, _, root = env
     row = add(env, approve=False)

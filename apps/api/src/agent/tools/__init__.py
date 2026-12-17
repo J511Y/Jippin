@@ -210,7 +210,7 @@ def build_tools(
                 session_id=session_id,
                 owner_is_anonymous=owner_is_anonymous,
                 road_addr=address["road_address"],
-                dong=address["building_dong"],
+                dong=address.get("building_dong") or "",
                 ho=address["unit_ho"],
             )
             result["register_status"] = register.get("status") or "failed"
@@ -272,7 +272,7 @@ def build_tools(
         dong: str,
         ho: str,
     ) -> dict[str, Any]:
-        """확정된 도로명주소·동·호수가 모두 있어야 전유부와 표제부를 조회한다.
+        """확정된 도로명주소·동·호수가 있어야 전유부와 표제부를 조회한다. 고객이 직접 동 구분 없음을 확인했을 때만 dong은 빈 문자열이다.
         라인으로 호수를 대체하지 말 것. 현재 세대의 대장이 조회 중이거나 이미 확인됐다면 호출하지 말 것."""
         return await check_building_register_impl(
             session_id=session_id,

@@ -121,6 +121,11 @@ def candidates(address: Address) -> tuple[str, list[Plan]]:
     rows = query(params)
     if not rows:
         return "no_match", []
+    if params["dong"] is None and any(
+        row.get("block_conflict") is not False or not matches(row, params)
+        for row in rows
+    ):
+        return "unverified", []
     trusted = approvals()
     folder = os.environ.get("WORK_AS_BUILT_CACHE")
     ready = {}

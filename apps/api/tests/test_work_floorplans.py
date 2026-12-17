@@ -60,6 +60,10 @@ async def ctx(monkeypatch):
         assert req.headers["Authorization"] == "Bearer " + "t" * 32
         payload = json.loads(req.content)
         assert payload["unit_ho"] == "402호"
+        if payload.get("building_dong") is None:
+            assert payload["dong_absent"] is True
+        else:
+            assert "dong_absent" not in payload
         assert "user_id" not in payload
         if req.url.path == "/v1/floorplans/search":
             return httpx.Response(
@@ -93,6 +97,23 @@ def token(ctx):
 
 def select(ctx, t):
     return ctx[0].post(ctx[1] + "select", json={"token": t})
+
+
+def test_single_building_proof_bound_to_offer_and_selection(ctx):
+    client, path, _, db, addr, _ = ctx
+    row = db.session_addresses[addr["id"]]
+    previous = token(ctx)
+    row.update(building_dong=None, building_identity={"dong_absent": True})
+    assert select(ctx, previous).status_code == 409
+    result = client.post(
+        path + "search", json={"address_revision": work.address_revision(row)}
+    )
+    assert result.json()["status"] == "found"
+    token_for_single = result.json()["candidates"][0]["token"]
+    row["building_identity"] = {}
+    assert select(ctx, token_for_single).status_code == 409
+    row["building_identity"] = {"dong_absent": True}
+    assert select(ctx, token_for_single).status_code == 201
 
 
 def test_search_confirm_once(ctx):
@@ -215,6 +236,15 @@ def test_bridge_cannot_offer_another_kind(ctx, monkeypatch, kind):
         {"building_dong": ""},
         {"unit_ho": "01"},
         {"building_dong": "미정"},
+        {"building_dong": None, "building_identity": {"dong_absent": "true"}},
+        {"building_dong": None, "building_identity": {"dong_absent": 1}},
+        {"building_dong": "101", "building_identity": {"dong_absent": True}},
+        {
+            "building_dong": None,
+            "building_identity": {"dong_absent": True},
+            "road_address": None,
+            "jibun_address": "서울 강서구 가상동 1",
+        },
         {"unit_ho": "100호"},
     ],
 )

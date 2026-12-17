@@ -353,7 +353,7 @@ export function FloorplanRequestCard({
       }
       title={attached ? '도면 첨부 완료' : search
         ? revision === 'needs_address' ? (payload.address_options?.length ? '우리 집 주소 선택' : '우리 집 주소 찾기')
-          : revision.startsWith('unit:') ? '동·호수 입력' : '우리 집 준공도면'
+          : revision.startsWith('unit:') ? '세대 정보 확인' : '우리 집 준공도면'
         : '평면도를 올려 주세요'}
       titleId={titleId}
     />

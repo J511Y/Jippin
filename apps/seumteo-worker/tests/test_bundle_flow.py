@@ -245,6 +245,30 @@ class BundleFlowTest(unittest.IsolatedAsyncioTestCase):
             jibun_addr=_ADDR,
         )
 
+    async def test_single_building_binds_both_requests_before_issuing(self) -> None:
+        strict = self.req.model_copy(
+            update={"dong_absent": True, "dong": "", "ho": "2001"}
+        )
+        self.flow._resolve_shared = AsyncMock(return_value={"title_pk": "verified"})
+        seen = []
+
+        async def resolve(page, req, shared):
+            self.assertTrue(req.dong_absent)
+            self.assertEqual(shared["title_pk"], "verified")
+            seen.append(req.register_kind)
+            if req.register_kind == "heading":
+                raise FlowError("not_found", "번호가 있는 동")
+            return {}
+
+        self.flow._resolve_kind = resolve
+        with self.assertRaises(FlowError):
+            await self.flow._run_bundle_on_page(
+                _Page(), strict, asyncio.get_running_loop().time() + 60
+            )
+        self.assertCountEqual(seen, ["exclusive", "heading"])
+        self.assertFalse(self.router.urls("/bci/BCIAAA02C01"))
+        self.assertFalse(self.router.urls("/bci/BCIAZA02S01"))
+
     async def test_single_submit_carries_both_items(self) -> None:
         extract_calls: list[tuple[str, str]] = []
 

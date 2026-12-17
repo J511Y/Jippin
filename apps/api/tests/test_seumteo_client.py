@@ -6,8 +6,13 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
 import pytest
 
+from src.services import home_check
 from src.services.codef.types import (
     CodefAuthError,
     CodefInvalidInput,
@@ -139,6 +144,7 @@ async def test_fetch_exclusive_maps_result():
     assert call["json"]["register_kind"] == "exclusive"
     assert call["json"]["road_addr"] == "서울특별시 영등포구 여의대방로43나길 25"
     assert call["json"]["dong"] == "104동"
+    assert "dong_absent" not in call["json"]
     assert call["json"]["ho"] == "504호"
     assert call["headers"]["Authorization"] == "Bearer t0ken"
     assert len(call["headers"]["X-Jippin-Trace-Id"]) == 16
@@ -315,6 +321,63 @@ async def test_warmup_login_failure_stops_to_protect_account():
 # 통합 잡(fetch_bundle) — 봉투 매핑 + 구 워커 404 순차 폴백.
 # ---------------------------------------------------------------------------
 _BUNDLE_OK = {"exclusive": _EXCLUSIVE_OK, "heading": _HEADING_OK}
+
+
+@pytest.mark.parametrize("bundle", [True, False])
+async def test_explicit_single_building_survives_transport(monkeypatch, bundle):
+    exclusive = {**_EXCLUSIVE_OK, "addr_dong": None, "addr_ho": "1203호"}
+    bodies = (
+        [{"exclusive": exclusive, "heading": _HEADING_OK}]
+        if bundle
+        else [exclusive, _HEADING_OK]
+    )
+    client, http = _client([_FakeResponse(200, body) for body in bodies])
+    settings = SimpleNamespace(seumteo_enabled=True, seumteo_bundle_enabled=bundle)
+    monkeypatch.setattr(home_check, "get_settings", lambda: settings)
+    monkeypatch.setattr(home_check, "_new_client", lambda: client)
+
+    async def process(_id, **factories):
+        if bundle:
+            await factories["bundle_factory"]()
+        else:
+            await factories["exclusive_factory"]()
+            await factories["heading_factory"]()
+
+    monkeypatch.setattr(home_check, "_process", process)
+    await home_check.run_home_check(
+        home_check_id=uuid4(),
+        road_addr="서울특별시 예시구 예시로 121",
+        jibun_addr="서울특별시 예시구 가상동 2",
+        dong="",
+        ho="1203",
+        dong_absent=True,
+    )
+    assert len(http.calls) == len(bodies)
+    for call in http.calls:
+        assert call["json"]["dong_absent"] is True
+        assert call["json"]["dong"] == ""
+        assert call["json"]["ho"] == "1203"
+
+
+async def test_explicit_single_building_does_not_fall_back_to_codef(monkeypatch):
+    fail = AsyncMock()
+    monkeypatch.setattr(home_check, "fail_pending_check", fail)
+    monkeypatch.setattr(
+        home_check, "get_settings", lambda: SimpleNamespace(seumteo_enabled=False)
+    )
+    monkeypatch.setattr(
+        home_check, "_new_client", lambda: pytest.fail("unexpected request")
+    )
+    job = uuid4()
+    await home_check.run_home_check(
+        home_check_id=job,
+        road_addr="서울특별시 예시구 예시로 121",
+        jibun_addr=None,
+        dong="",
+        ho="1203",
+        dong_absent=True,
+    )
+    fail.assert_awaited_once_with(job)
 
 
 async def test_fetch_bundle_maps_both_envelopes():
