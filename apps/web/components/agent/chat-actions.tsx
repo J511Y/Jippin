@@ -28,7 +28,15 @@ export function hasNoPlanTargets(session?: SessionResponse) {
     Array.isArray(schema?.window_objects) && schema.window_objects.length === 0;
 }
 
+export type SelectionDraft = { asset: string; count: number };
+export type AnswerDraft = { revision: string; last: string; count: number };
+
 export interface ChatActions {
+  /** 대화 안에서만 쓰는 임시 선택과 확대 상태. 대화/서버로 보내지 않는다. */
+  expandedPlan?: string | null;
+  setExpandedPlan?: (id: string | null) => void;
+  setSelectionDraft?: (selection: SelectionDraft | null) => void;
+  setAnswerDraft?: (answer: AnswerDraft | null) => void;
   /** 현재 세션 ID. */
   sessionId: string;
   session?: SessionResponse;
@@ -73,6 +81,9 @@ export const ChatActionsProvider = ChatActionsContext.Provider;
 
 /** 새 요청, 이미 열어 둔 최신 검색, 고객이 명시적으로 재개한 검색만 활성화한다. */
 export const CurrentAssistantTurn = createContext(false);
+
+/** 대화에서 지나간 턴만 접는다. 미리보기와 단독 화면은 항상 펼친다. */
+export const PastTurn = createContext(false);
 
 // A draft only pre-fills the visible form. Submission always uses the current
 // server revision, and the resident can edit or discard either value.

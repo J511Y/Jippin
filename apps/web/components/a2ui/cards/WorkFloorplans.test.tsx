@@ -437,7 +437,7 @@ describe('평면도 선택', () => {
     expect(refreshSession).toHaveBeenCalledTimes(1);
     expect(sendMessage).toHaveBeenCalledWith('도면을 첨부했어요. 분석해 주세요.', expect.any(Function));
     expect(screen.getByText('도면 첨부 완료')).toBeTruthy();
-    expect(screen.queryByText('다른 사진으로')).toBeNull();
+    expect(screen.queryByText('다른 사진으로 바꾸기')).toBeNull();
   });
 
   it('방향키로 고른 도면과 확대창에서 비교하는 도면을 구분한다', async () => {
@@ -724,7 +724,7 @@ describe('평면도 선택', () => {
     expect(getSession).toHaveBeenCalledWith('session');
     expect(sendMessage).not.toHaveBeenCalled();
     expect(screen.queryByTestId('floorplan-dropzone')).toBeNull();
-    expect(screen.queryByRole('button', { name: '다른 사진으로' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '다른 사진으로 바꾸기' })).toBeNull();
     fireEvent.click(analyze);
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
     expect(post).toHaveBeenCalledTimes(2);

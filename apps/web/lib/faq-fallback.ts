@@ -238,7 +238,7 @@ export const FAQ_FALLBACK: FaqItem[] = [
     id: 29,
     categories: ['act_permit'],
     sort_order: 29,
-    question: "내력벽도 허물 수 있나요?",
+    question: "내력벽도 철거할 수 있나요?",
     answer:
       "**내력벽은 건물 하중을 지지하는 벽이라 원칙적으로 철거할 수 없습니다.** 비내력벽(가벽)만 철거·이동이 가능합니다. 평면도에서 두 벽을 판별해 철거 가능 구간을 알려드리며, 내력벽이 걸린 계획은 대안 설계를 함께 제안합니다."
   },

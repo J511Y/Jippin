@@ -28,6 +28,7 @@ import {
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
+  useContext,
   useEffect,
   useId,
   useState,
@@ -36,7 +37,8 @@ import {
 } from 'react';
 
 import { LEGAL_NOTICE_TEXT } from '@/components/LegalNotice';
-import { useChatActions } from '@/components/agent/chat-actions';
+import { leadAddressOf } from '@/components/agent/ConversationContext';
+import { PastTurn, useChatActions } from '@/components/agent/chat-actions';
 import { ConsultationReceipt, type Receipt } from '@/components/leads/ConsultationReceipt';
 import { QuickPrecheckConsultForm } from '@/components/leads/QuickPrecheckConsultForm';
 import { getSession, getSessionReport, type SessionReportResponse } from '@/lib/sessions/api';
@@ -264,7 +266,10 @@ function Judgment({ payload }: { payload: JudgmentSummaryPayload }) {
   const titleId = useId();
   const [showConsult, setShowConsult] = useState(false);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
-  const prefillAddress =
+  const past = useContext(PastTurn);
+  const [reopen, setReopen] = useState(false);
+  const folded = past && !reopen && (!showConsult || !!receipt);
+  const originalAddress =
     typeof payload.prefill_address === 'string' ? payload.prefill_address : undefined;
   // 도면 교체 감지 — 이 결과가 유래한 asset(서버 스탬프)과 현재 선택 asset(컨텍스트
   // 브로드캐스트, #floorplan-cards-broadcast)이 다르면 '이전 도면 기준 결과'다. 이때
@@ -304,12 +309,14 @@ function Judgment({ payload }: { payload: JudgmentSummaryPayload }) {
     info: VerdictInfo | null;
   } | null>(null);
   const snapshot = actions?.session;
+  const prefillAddress = leadAddressOf(snapshot && snapshot.id === sessionIdForKey ? snapshot.address : undefined)
+    ?? originalAddress;
   const snapshotKey = snapshot && selectionKeyOf(snapshot.judgment_schema, snapshot.verdict_revision);
   const selectionChanged = stampedSelectionKey !== undefined && snapshotKey !== undefined &&
     snapshotKey !== stampedSelectionKey;
   const preview = actions?.simulateUploads;
   useEffect(() => {
-    if (preview || staleFloorplan || !sessionIdForKey || stampedSelectionKey === undefined) return;
+    if (folded || preview || staleFloorplan || !sessionIdForKey || stampedSelectionKey === undefined) return;
     let ignore = false;
     void (async () => {
       try {
@@ -344,7 +351,7 @@ function Judgment({ payload }: { payload: JudgmentSummaryPayload }) {
     return () => {
       ignore = true;
     };
-  }, [decision, payload.asset_id, payload.rule_backed, preview, selectionChanged,
+  }, [decision, folded, payload.asset_id, payload.rule_backed, preview, selectionChanged,
     sessionIdForKey, staleFloorplan, stampedSelectionKey]);
   const stale = staleFloorplan || staleSelection || selectionChanged;
   const current = stale ? null : verified;
@@ -460,6 +467,16 @@ function Judgment({ payload }: { payload: JudgmentSummaryPayload }) {
     setShowConsult(true);
   }
 
+  if (folded) {
+    return (
+      <div className="chat-complete">
+        <span>{receipt ? '상담을 신청했어요' : stale ? '이전 사전검토' : '사전검토 결과'}</span>
+        <button type="button" className="chat-inline-link" onClick={() => setReopen(true)}>
+          {receipt ? '접수 내용 보기' : '결과 보기'}
+        </button>
+      </div>
+    );
+  }
   return (
     <CardShell accent={stale ? 'neutral' : style.accent} labelledBy={titleId}>
       <div className="a2ui-verdict" role="status" style={stale ? undefined : style.verdictVars}>
@@ -560,6 +577,9 @@ function Judgment({ payload }: { payload: JudgmentSummaryPayload }) {
               </Button>
             ))}
           </div>
+        )}
+        {past && (!showConsult || receipt) && (
+          <button type="button" className="chat-inline-link" onClick={() => setReopen(false)}>접기</button>
         )}
         <Text className="a2ui-legal">{LEGAL_NOTICE_TEXT}</Text>
       </div>

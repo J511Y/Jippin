@@ -145,16 +145,16 @@ export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScree
       {(items.length > 3 || !editing) && (
         <Group gap="xs" justify="space-between">
           {items.length > 3 && (
-            <Button variant="subtle" size="sm" px="xs" mih={44} disabled={locked}
+            <Button variant="outline" size="sm" px="xs" mih={44} disabled={locked}
               aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
               {expanded ? '접기' : '주소 ' + (items.length - 3) + '곳 더 보기'}
             </Button>
           )}
           {!editing && (
-            <Button variant="subtle" size="sm" px="xs" mih={44} disabled={locked}
+            <button type="button" className="chat-inline-link" disabled={locked}
               onClick={() => { setItems([]); setEditing(true); setExpanded(false); }}>
               다른 주소 찾기
-            </Button>
+            </button>
           )}
         </Group>
       )}

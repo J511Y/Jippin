@@ -9,8 +9,8 @@
  * 한-아바타 블록으로 임시 활동 + 스트리밍 텍스트/타이핑을 보여 준다.
  */
 
-import { Alert, Box, Button, Group, Loader, Stack, Text } from '@mantine/core';
-import { IconAlertTriangle, IconCheck } from '@tabler/icons-react';
+import { Alert, Box, Button, Group, Stack, Text } from '@mantine/core';
+import { IconAlertTriangle, IconCheck, IconClock } from '@tabler/icons-react';
 import Image from 'next/image';
 import { useId, useMemo, useState } from 'react';
 
@@ -26,10 +26,13 @@ import { hasOverlay, latestPlanRequest, presentThreadCards, requestRevision, typ
 import { overlayKey, savedWorkOverlay } from '@/components/a2ui/work-overlay';
 import { ConsultationForms } from '@/components/leads/ConsultationForms';
 import { maskStreamingJson } from '@/lib/agent/streaming-text';
-import type { ToolActivityStep } from '@/lib/agent/useAgentStream';
+import type { PlanTodo, ToolActivityStep } from '@/lib/agent/useAgentStream';
 
+import { ActivitySteps, canRetryAnalysis, showTodo } from './ActivitySteps';
 import { ChatMarkdown } from './ChatMarkdown';
-import { CurrentAssistantTurn, PlanUnitDraft, hasNoPlanTargets, isSessionSnapshot, useChatActions } from './chat-actions';
+import { unitOf } from './ConversationContext';
+import { UnitDetails } from './UnitDetails';
+import { CurrentAssistantTurn, PastTurn, PlanUnitDraft, hasNoPlanTargets, isSessionSnapshot, useChatActions } from './chat-actions';
 
 /** 본문만 이동한다. 문서까지 스크롤하면 상단 고정 바 아래에 첫 줄이 숨는다. */
 function revealInChat(target: HTMLElement) {
@@ -54,40 +57,11 @@ function Avatar() {
   );
 }
 
-/** 도구 활동 단계 목록(아바타 없음 — AssistantTurn 이 감싼다). */
-function ActivitySteps({ steps }: { steps: ChatActivityStep[] }) {
+function PreparingReply() {
   return (
-    <Stack role="status" gap={6} style={{ minWidth: 0 }}>
-      {steps.map((step) => (
-        <Group key={step.id} gap={8} wrap="nowrap" align="center">
-          {step.status === 'started' ? (
-            <Loader size={14} color="jippin" />
-          ) : step.status === 'succeeded' ? (
-            <IconCheck size={15} color="var(--jippin-brand-primary)" aria-hidden />
-          ) : (
-            <IconAlertTriangle size={14} color="var(--mantine-color-danger-6)" aria-hidden />
-          )}
-          <Text
-            size="xs"
-            c={step.status === 'failed' ? 'danger.7' : 'dimmed'}
-            style={{ wordBreak: 'keep-all' }}
-          >
-            {step.text}
-          </Text>
-        </Group>
-      ))}
-    </Stack>
-  );
-}
-
-/** 타이핑 인디케이터(아직 토큰도 활동도 없을 때). */
-function TypingDots() {
-  return (
-    <Group role="status" gap={5} className="chat-typing" aria-label="응답 생성 중">
-      <span className="chat-typing-dot" />
-      <span className="chat-typing-dot" />
-      <span className="chat-typing-dot" />
-    </Group>
+    <div className="chat-preparing" role="status">
+      <IconClock size={17} aria-hidden /> 질문을 읽고 있어요
+    </div>
   );
 }
 
@@ -97,6 +71,8 @@ function TypingDots() {
  */
 function AssistantTurn({
   activity,
+  plan,
+  streaming = false,
   content,
   cards = [],
   current = false,
@@ -106,6 +82,8 @@ function AssistantTurn({
   bubbleKey
 }: {
   activity?: ChatActivityStep[];
+  plan?: PlanTodo[];
+  streaming?: boolean;
   content?: string;
   cards?: ThreadCard[];
   current?: boolean;
@@ -118,7 +96,7 @@ function AssistantTurn({
   // 처음 마운트한 카드는 사용자가 이어가기를 누르기 전까지 자동으로 조회하지 않는다.
   const [openedHere] = useState(current);
   const allowLookup = current || (Boolean(planAnchor) && (openedHere || resumed));
-  const hasActivity = activity != null && activity.length > 0;
+  const hasActivity = !!activity?.length || (streaming && plan?.some(showTodo));
   const hasContent = content != null && content.length > 0;
   const hasDynamics = cards.length > 0;
   if (!hasActivity && !hasContent && !hasDynamics && !typing) return null;
@@ -126,7 +104,7 @@ function AssistantTurn({
     <Group className="chat-assistant" align="flex-start" gap="sm" wrap="nowrap" style={{ alignSelf: 'stretch' }}>
       <Avatar />
       <Stack gap="xs" style={{ minWidth: 0, flex: 1 }}>
-        {hasActivity ? <ActivitySteps steps={activity!} /> : null}
+        {hasActivity && <ActivitySteps steps={activity ?? []} plan={plan} streaming={streaming} current={current} />}
         {/* 마크다운은 버블 크롬 없이 본문에 직접 렌더한다(영역 확보·카드 UI 축소). */}
         {hasContent ? <ChatMarkdown content={content!} /> : null}
         {/* A2UI 카드(오버레이 등)는 본문 유무와 무관하게 렌더한다 — UI-only 메시지(빈 본문 +
@@ -142,7 +120,11 @@ function AssistantTurn({
             >
               {cards.map(({ component, consultation }, index) => {
                 const key = `${bubbleKey}-dyn-${index}`;
-                if (!consultation) return <A2uiSurface key={key} component={component} />;
+                if (!consultation) return (
+                  <PastTurn.Provider key={key} value={!current}>
+                    <A2uiSurface component={component} />
+                  </PastTurn.Provider>
+                );
                 const { id, duplicate } = consultation;
                 return duplicate ? (
                   <Button
@@ -164,7 +146,7 @@ function AssistantTurn({
             </Stack>
           </CurrentAssistantTurn.Provider>
         ) : null}
-        {!hasContent && !hasDynamics && typing ? <TypingDots /> : null}
+        {!hasContent && !hasDynamics && !hasActivity && typing && <PreparingReply />}
       </Stack>
     </Group>
   );
@@ -249,9 +231,14 @@ function PreviousInputs({ messages, start }: { messages: ChatMessage[]; start: n
 }
 
 /** 호수를 보완해 검색 카드의 주소가 만료돼도 서버가 유지한 첨부는 따로 열 수 있다. */
-function CurrentWorkPlan({ cards, restoredWorkId }: { cards: ThreadCard[][]; restoredWorkId?: string | null }) {
+function CurrentWorkPlan({ cards, restoredWorkId, lastActivity }: {
+  cards: ThreadCard[][];
+  restoredWorkId?: string | null;
+  lastActivity?: ChatActivityStep[];
+}) {
   const actions = useChatActions();
   const session = actions?.session;
+  const [editingRevision, editHome] = useState<string | null>(null);
   const asset = session?.selected_floorplan_asset_id;
   const revision = session?.work_detail_revision;
   const saved = useMemo(() => savedWorkOverlay(session), [session]);
@@ -270,6 +257,7 @@ function CurrentWorkPlan({ cards, restoredWorkId }: { cards: ThreadCard[][]; res
   // 도면의 전송과 오류 복구는 검색 카드가 담당한다.
   const schema = session.judgment_schema;
   const resume = canContinue && !actions.busy && asset === restoredWorkId &&
+    !canRetryAnalysis(lastActivity ?? [], actions) &&
     session.status === 'floorplan_selected' && schema && typeof schema === 'object' &&
     !Array.isArray(schema) && !('wall_objects' in schema) &&
     !('window_objects' in schema) && !schema.selected_walls && !schema.selected_windows;
@@ -278,14 +266,45 @@ function CurrentWorkPlan({ cards, restoredWorkId }: { cards: ThreadCard[][]; res
   const recover = canContinue && !actions.busy && asset === restoredWorkId &&
     ![schema?.selected_walls, schema?.selected_windows].some((ids) => Array.isArray(ids) && ids.length) &&
     saved && key && !hasOverlay(cards, key);
-  if (!viewer && !help && !resume && !recover) return null;
+  const address = session.address;
+  const place = address?.apartment_name || address?.road_address || address?.jibun_address;
+  // 라인으로만 찾은 경우에도 대장 패널이 오기 전에 호수를 보완할 수 있다.
+  const change = canContinue && session.work_enabled && !session.register_state &&
+    session.status !== 'handoff' && !!place;
+  const edit = change && editingRevision === revision + ':' + asset;
+  if (!change && !viewer && !help && !resume && !recover) return null;
   return (
     <Stack className="chat-plan-actions" gap="sm">
-      {(viewer || help || resume) && (
+      {(change || viewer) && (
+        <div>
+          {change && (
+            <div className="chat-complete">
+              <span><IconCheck size={17} aria-hidden />{place} {unitOf(address)}</span>
+              <button type="button" className="chat-inline-link" aria-expanded={edit}
+                aria-label={edit ? '주소 변경 취소' : '주소 바꾸기'} disabled={actions.busy}
+                onClick={() => editHome(edit ? null : revision + ':' + asset)}>
+                {edit ? '취소' : '바꾸기'}
+              </button>
+            </div>
+          )}
+          {viewer && (
+            <div className="chat-complete">
+              <span><IconCheck size={17} aria-hidden />준공도면 1장</span>
+              <AttachedWorkPlan key={session.id + ':' + asset} sessionId={session.id} assetId={asset} />
+            </div>
+          )}
+        </div>
+      )}
+      {edit && (
+        <Stack className="chat-review" gap="sm" ms={0} mt={0}>
+          <Text fw={600}>건축물대장을 확인할 세대가 어디인가요?</Text>
+          <UnitDetails register revision={revision} disabled={actions.busy} onUnchanged={() => editHome(null)} />
+        </Stack>
+      )}
+      {!edit && (help || resume) && (
         <Group gap="sm">
-          {viewer && <AttachedWorkPlan key={session.id + ':' + asset} sessionId={session.id} assetId={asset} />}
           {resume && (
-            <Button size="md" mih={44}
+            <Button size="md" mih={48}
               onClick={() => void actions.sendMessage('도면을 첨부했어요. 분석해 주세요.')}>
               첨부된 도면 분석하기
             </Button>
@@ -323,12 +342,13 @@ type Props = {
   streamingText: string;
   /** 진행 중 턴의 임시 활동(아직 메시지에 귀속되기 전). */
   activity: ToolActivityStep[];
+  plan?: PlanTodo[];
   streaming: boolean;
   error: string | null;
 };
 
 export function MessageThread({
-  messages, awaitingSession, restoredWorkId, streamingText, activity, streaming, error
+  messages, awaitingSession, restoredWorkId, streamingText, activity, streaming, error, plan: todos
 }: Props) {
   // 스트리밍 프리뷰는 JSON 덤프(내부 LLM 누수/모델 오동작)를 가린 표시용 텍스트를 쓴다 —
   // 카드는 완료 message 의 ui_components 채널로만 렌더한다(#raw-json-mask).
@@ -422,11 +442,14 @@ export function MessageThread({
           </CurrentAssistantTurn.Provider>
         )}
 
-        {!awaitingSession && <CurrentWorkPlan cards={cards} restoredWorkId={restoredWorkId} />}
+        {!awaitingSession && <CurrentWorkPlan cards={cards} restoredWorkId={restoredWorkId} lastActivity={messages.at(-1)?.activity} />}
 
         {showInProgress ? (
           <AssistantTurn
             bubbleKey="__streaming__"
+            plan={todos}
+            streaming={streaming}
+            current
             activity={activity}
             content={displayText || undefined}
             typing={showTyping}

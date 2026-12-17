@@ -15,9 +15,9 @@
 
 import { Group, Stack, Text, UnstyledButton } from '@mantine/core';
 import { IconBuilding, IconChevronRight, IconMapPin } from '@tabler/icons-react';
-import { useId } from 'react';
+import { useContext, useId, useState } from 'react';
 import { trackPrecheckAddressSelect } from '@/lib/analytics/sessions-funnel';
-import { useChatActions } from '@/components/agent/chat-actions';
+import { PastTurn, useChatActions } from '@/components/agent/chat-actions';
 import { CardHeader, CardRule, CardShell } from './CardShell';
 
 export type AddressCandidate = {
@@ -70,6 +70,9 @@ export function AddressCandidatesCard({
 }) {
   const actions = useChatActions();
   const titleId = useId();
+  const past = useContext(PastTurn);
+  const [reopen, setReopen] = useState(false);
+  const [more, setMore] = useState(false);
   const interactive = actions !== null;
   const disabled = !interactive || (actions?.busy ?? false);
 
@@ -80,23 +83,38 @@ export function AddressCandidatesCard({
     const detail = candidate.building_name
       ? `${candidate.road_address} (${candidate.building_name})`
       : candidate.road_address;
+    setReopen(false);
     trackPrecheckAddressSelect();
     void actions.sendMessage(`이 주소로 진행할게요: ${detail}`);
   }
 
+  const locked = actions?.selectedFloorplanAssetId || actions?.hasReport || actions?.hasConsultation;
+  if (past && (!reopen || locked)) {
+    return (
+      <div className="chat-complete">
+        <span>주소 후보 {payload.candidates.length}곳</span>
+        {!locked && (
+          <button type="button" className="chat-inline-link" onClick={() => setReopen(true)}>
+            바꾸기
+          </button>
+        )}
+      </div>
+    );
+  }
   return (
     <CardShell accent="blueprint" labelledBy={titleId}>
       <CardHeader
         icon={<IconMapPin size={17} aria-hidden />}
-        title={`주소 후보 ${payload.candidates.length}곳`}
+        title="우리 집 주소를 골라 주세요"
         titleId={titleId}
       />
 
       <Stack gap={0} role="group" aria-labelledby={titleId}>
-        {payload.candidates.map((candidate, index) => (
+        {payload.candidates.slice(0, more ? undefined : 3).map((candidate, index) => (
           <UnstyledButton
             key={candidate.id}
             className="a2ui-option"
+            mih={48}
             data-disabled={disabled ? 'true' : undefined}
             disabled={disabled}
             onClick={() => handleSelect(candidate)}
@@ -105,7 +123,7 @@ export function AddressCandidatesCard({
             <span className="a2ui-option__index" aria-hidden>
               {index + 1}
             </span>
-            <Stack gap={3} style={{ flex: 1, minWidth: 0 }}>
+            <Stack gap="xs" style={{ flex: 1, minWidth: 0 }}>
               <Text
                 size="sm"
                 fw={600}
@@ -119,21 +137,21 @@ export function AddressCandidatesCard({
                 {candidate.road_address}
               </Text>
               {candidate.building_name || candidate.jibun_address ? (
-                <Group gap={6} wrap="wrap">
+                <Group gap="xs" wrap="wrap">
                   {candidate.building_name ? (
-                    <Group gap={4} wrap="nowrap" align="center">
+                    <Group gap="xs" wrap="nowrap" align="center">
                       <IconBuilding
                         size={13}
                         aria-hidden
                         style={{
-                          color: 'var(--jippin-brand-professional)',
+                          color: 'var(--jippin-brand-copy)',
                           flexShrink: 0
                         }}
                       />
                       <Text
                         size="xs"
                         fw={600}
-                        c="var(--jippin-brand-professional)"
+                        c="var(--jippin-brand-ink)"
                         style={{ wordBreak: 'keep-all' }}
                       >
                         {candidate.building_name}
@@ -162,6 +180,12 @@ export function AddressCandidatesCard({
         ))}
       </Stack>
 
+      {past && <button className="chat-inline-link" type="button" onClick={() => setReopen(false)}>닫기</button>}
+      {payload.candidates.length > 3 && (
+        <button className="chat-inline-link" type="button" aria-expanded={more} onClick={() => setMore(!more)}>
+          {more ? '접기' : '주소 ' + (payload.candidates.length - 3) + '곳 더 보기'}
+        </button>
+      )}
       {!interactive ? (
         <>
           <CardRule />

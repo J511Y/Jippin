@@ -54,6 +54,64 @@ describe('사전검토 대화', () => {
     address: { road_address: '가상로 10', unit_ho: '1203', building_identity: { dong_absent: true } }
   };
 
+  it('라인으로 찾은 도면에서 호수를 보완하기 전까지 대장을 발급하지 않는다', () => {
+    const initial = {
+      id: 'session', work_attached: true, work_can_search: true, work_enabled: true,
+      address: { road_address:'가상로 10', building_dong:'224', building_identity:{unit_line:'02'} },
+      selected_floorplan_asset_id:'drawing', has_report:false, work_detail_revision:'place',
+      status:'floorplan_selected', register_state:null, judgment_schema:{}
+    } as SessionResponse;
+    render(<SessionChat sessionId="session" initialSession={initial} />);
+    const edit = screen.getByRole('button', {name:'주소 바꾸기'});
+    expect(edit.parentElement?.textContent).toContain('224동 02라인');
+    expect(screen.getByRole('button', {name:'첨부된 도면 분석하기'})).toBeTruthy();
+    fireEvent.click(edit);
+    expect(screen.queryByRole('button', {name:'첨부된 도면 분석하기'})).toBeNull();
+    const field = screen.getByLabelText('호수') as HTMLInputElement;
+    expect(field.value).toBe('');
+    expect(screen.queryByLabelText('라인')).toBeNull();
+    expect(mocks.send).not.toHaveBeenCalled();
+    fireEvent.change(field, {target:{value:'1202'}});
+    fireEvent.click(screen.getByRole('button', {name:'건축물대장 확인'}));
+    expect(mocks.send).toHaveBeenCalledWith('224동 1202호예요. 건축물대장도 확인해 주세요.', expect.any(Function),
+      {building_dong:'224', unit_ho:'1202', address_revision:'place'});
+  });
+
+  it('과거 활동은 접어 두고 현재 첨부에서 실패한 도면만 다시 분석한다', () => {
+    const failed = { id:'step', status:'failed', text:'분석을 마치지 못했어요', analysisAssetId:'drawing' };
+    const initial = {
+      ...unit, status: 'floorplan_selected', work_attached: true, judgment_schema:{}
+    } as SessionResponse;
+    mocks.history.mockReturnValue([
+      { id:'earlier', role:'assistant', content:'첨부한 도면이에요.', activity:[failed] },
+      { id:'ask', role:'user', content:'확인해 주세요.' },
+      { id:'now', role:'assistant', content:'사진은 그대로예요.', activity:[failed] }
+    ]);
+    const view = render(<SessionChat sessionId="s" initialSession={initial} />);
+    const summary = view.container.querySelector('details.chat-activity');
+    expect(summary?.hasAttribute('open')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name:'도면만 다시 분석' }));
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith('도면을 첨부했어요. 분석해 주세요.');
+    expect(screen.getByRole('list', {name:'지금 검토하는 내용'}).textContent).toContain('가상로 10 1203호');
+    view.unmount();
+    render(<SessionChat sessionId="s" initialSession={{ ...initial, selected_floorplan_asset_id:'changed' }} />);
+    expect(screen.queryByRole('button', {name:'도면만 다시 분석'})).toBeNull();
+  });
+
+  it('답변 뒤에만 이어서 묻기를 표시하고 입력 중인 질문은 보존한다', () => {
+    const initial = { id:'s', status:'draft', selected_floorplan_asset_id:null } as SessionResponse;
+    const say = (content: string) => mocks.history.mockReturnValue([{id:'a',role:'assistant',content}]);
+    say('궁금한 점이 있나요?');
+    const view = render(<SessionChat sessionId="s" initialSession={initial} />);
+    expect(screen.queryByRole('region', {name:'이어서 묻기'})).toBeNull();
+    say('평면도가 필요해요.');
+    view.rerender(<SessionChat sessionId="s" initialSession={initial} />);
+    fireEvent.change(input(), {target:{value:'다음에 보낼 질문'}});
+    fireEvent.click(screen.getByRole('button',{name:'어떤 도면을 준비하면 되나요?'}));
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith('어떤 도면을 준비하면 되나요?');
+    expect(input().value).toBe('다음에 보낼 질문');
+  });
+
   it.each([
     ['querying', /건축물대장 확인 중/],
     ['completed', /건축물대장을 확인했어요/],

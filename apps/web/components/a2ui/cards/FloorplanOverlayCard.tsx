@@ -24,6 +24,8 @@ import { ActionIcon, Box, Button, Group, Loader, Stack, Text, VisuallyHidden } f
 import { useElementSize } from '@mantine/hooks';
 import {
   IconX,
+  IconMaximize,
+  IconMinimize,
   IconMinus,
   IconPhotoExclamation,
   IconPlus,
@@ -47,7 +49,7 @@ import {
 
 import { nearestPlanTarget, selectedIdsOf } from '@/lib/sessions/plan-selection';
 
-import { CardHeader, CardRule, CardShell } from './CardShell';
+import { CardHeader, CardShell } from './CardShell';
 
 export type OverlayRegion = {
   region_id: string;
@@ -425,6 +427,9 @@ function FloorplanSelection({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [previousPick, setPreviousPick] = useState<Set<string> | null>(null);
+  const backToSummary = useRef(false);
+  const editButton = useRef<HTMLButtonElement>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const inFlight = useRef(false);
   const submitArea = useRef<HTMLDivElement>(null);
@@ -440,6 +445,27 @@ function FloorplanSelection({
   // 도면을 식별할 수 없는 예전 카드도 새 도면의 선택을 복원하지 않는다.
   const effectiveStale = stale || (!preview && (!sessionId || !assetId || replaced || !signature));
   const canUsePlan = imageReady && !imageFailed && !effectiveStale;
+
+  const expand = actions?.setExpandedPlan;
+  const large = actions?.expandedPlan === titleId;
+  const setDraft = actions?.setSelectionDraft;
+  const editing = canUsePlan && (!submitted || submitting);
+  useLayoutEffect(() => {
+    if (!setDraft || !assetId || !editing || !selectableRegions.length) return;
+    setDraft({ asset: assetId, count: selected.size });
+    return () => setDraft(null);
+  }, [setDraft, assetId, editing, selected.size, selectableRegions.length]);
+  useLayoutEffect(() => {
+    if (!large || !expand) return;
+    if (!editing) expand(null);
+    return () => expand(null);
+  }, [expand, large, editing]);
+
+  useLayoutEffect(() => {
+    if (!submitted || !backToSummary.current) return;
+    backToSummary.current = false;
+    editButton.current?.focus();
+  }, [submitted]);
 
   const interactive = actions !== null;
   const streaming = actions?.busy ?? false;
@@ -624,6 +650,9 @@ function FloorplanSelection({
           return;
         }
       }
+      // 저장 뒤에는 이전 값으로 표시만 되돌릴 수 없다.
+      setPreviousPick(null);
+      if (large) expand?.(null);
       trackPrecheckWallSelect(selected.size);
       const onFailure = () => {
         setSubmitted(false);
@@ -642,7 +671,7 @@ function FloorplanSelection({
       inFlight.current = false;
       setSubmitting(false);
     }
-  }, [actions, sessionId, assetId, selected, windowIds, selection, canUsePlan, streaming]);
+  }, [actions, sessionId, assetId, selected, windowIds, selection, canUsePlan, streaming, large, expand]);
 
   if (effectiveStale || imageFailed) {
     return (
@@ -697,7 +726,8 @@ function FloorplanSelection({
     return (
       <div className="plan-selection__done">
         <Text size="sm" role="status">{selected.size}곳 검토를 요청했어요.</Text>
-        <button type="button" className="chat-inline-link" onClick={() => {
+        <button ref={editButton} type="button" className="chat-inline-link" disabled={streaming} onClick={() => {
+          setPreviousPick(selected);
           setLoadedUrl(null);
           setSubmitted(false);
           focusFirst.current = true;
@@ -710,12 +740,24 @@ function FloorplanSelection({
 
   return (
     <CardShell accent="blueprint" labelledBy={titleId}>
-      <CardHeader
-        icon={<IconVectorTriangle size={17} aria-hidden />}
-        title={imageReady ? title : '도면을 불러오고 있어요'}
-        titleId={titleId}
-      />
-      <CardRule />
+      <div className="plan-selection__head">
+        <CardHeader
+          icon={<IconVectorTriangle size={17} aria-hidden />}
+          title={imageReady ? title : '도면을 불러오고 있어요'}
+          titleId={titleId}
+        />
+        {imageReady && expand && (
+          <button
+            type="button" className="chat-inline-link"
+            data-autofocus={large || undefined} data-close-plan={large || undefined}
+            aria-haspopup={large ? undefined : 'dialog'}
+            onClick={() => expand(large ? null : titleId)}
+          >
+            {large ? <IconMinimize size={17} aria-hidden /> : <IconMaximize size={17} aria-hidden />}
+            {large ? '작게 보기' : '크게 열기'}
+          </button>
+        )}
+      </div>
 
       <div className="plan-selection" data-empty-error={!!submitError && !selected.size || undefined}>
         {imageReady && (
@@ -739,7 +781,11 @@ function FloorplanSelection({
 
         <div
           className="plan-selection__drawing"
-          style={{ maxWidth: `min(100%, ${(frame.w / frame.h) * 48}dvh)` }}
+          style={{
+            maxWidth: large
+              ? `min(100%, calc(${frame.w / frame.h} * max(48dvh, 100cqh - 48px - 44px - var(--mantine-spacing-xl))))`
+              : `min(100%, ${(frame.w / frame.h) * 48}dvh)`
+          }}
         >
           {!imageUrl && !preview ? (
             <div
@@ -770,6 +816,19 @@ function FloorplanSelection({
         {imageReady && hasSelectable && (
           <div className="plan-selection__selection">
             <VisuallyHidden role="status">{selection}</VisuallyHidden>
+            {previousPick && (
+              <button type="button" className="chat-inline-link" disabled={submitting || streaming}
+                onClick={() => {
+                  if (large) expand?.(null);
+                  backToSummary.current = true;
+                  setSelected(previousPick);
+                  setPreviousPick(null);
+                  setSubmitError(null);
+                  setSubmitted(true);
+                }}>
+                바꾸기 취소
+              </button>
+            )}
             {picked.length > 0 && (
               <>
                 <Text size="sm" fw={600}>고른 곳 {picked.length}</Text>

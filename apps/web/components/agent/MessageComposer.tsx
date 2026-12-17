@@ -13,7 +13,7 @@
  */
 
 import { ActionIcon, Box, Button, Text, Textarea, UnstyledButton } from '@mantine/core';
-import { IconArrowUp, IconArrowUpRight, IconMapSearch } from '@tabler/icons-react';
+import { IconArrowUp, IconArrowUpRight, IconMapSearch, IconPlayerStopFilled } from '@tabler/icons-react';
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 
 import { ApartmentSketch } from './ApartmentSketch';
@@ -26,6 +26,8 @@ type Props = {
   onSend: (text: string) => void | Promise<void>;
   /** 응답 대기 중에도 초안을 입력할 수 있다. 전송만 비활성화한다. */
   busy?: boolean;
+  onStop?: () => void;
+  stopping?: boolean;
   disabled?: boolean;
   variant?: ComposerVariant;
   placeholder?: string;
@@ -43,6 +45,8 @@ type Props = {
 export function MessageComposer({
   onSend,
   busy = false,
+  onStop,
+  stopping = false,
   disabled = false,
   variant = 'dock',
   placeholder = '메시지를 입력하세요',
@@ -54,6 +58,7 @@ export function MessageComposer({
   recoverText
 }: Props) {
   const [value, setValue] = useState(initialValue);
+  const [error, setError] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   // 서버 HTML이 먼저 보일 때 붙여 넣은 첫 질문도 전송할 수 있도록 복원한다.
   const attachTextarea = useCallback((node: HTMLTextAreaElement | null) => {
@@ -84,13 +89,18 @@ export function MessageComposer({
     autosize();
   }, [value, autosize]);
 
-  const canSend = value.trim().length > 0 && !busy && !disabled;
+  const canStop = busy && !!onStop;
   const exampleDisabled = busy || disabled || Boolean(value.trim());
 
   const submit = useCallback(() => {
     const trimmed = value.trim();
-    if (!trimmed || busy || disabled) return;
-    if (trimmed.length > AGENT_MESSAGE_MAX_CHARS) return;
+    if (busy || disabled) return;
+    if (!trimmed || trimmed.length > AGENT_MESSAGE_MAX_CHARS) {
+      setError(trimmed ? '질문을 8,000자 안으로 줄여 주세요.' : '궁금한 점을 적어 주세요.');
+      textareaRef.current?.focus();
+      return;
+    }
+    setError('');
     // 세션을 만들기 전엔 전송 실패 시 말풍선도 없다. 성공하면 곧바로 대화 화면으로
     // 전환하므로 첫 질문은 지우지 않고 실패 시 그대로 편집할 수 있게 한다.
     if (variant === 'dock') setValue('');
@@ -118,6 +128,7 @@ export function MessageComposer({
   const handleExample = useCallback(
     (text: string) => {
       if (busy || disabled || value.trim()) return;
+      setError('');
       setValue(text);
       if (onExample) onExample(text);
       else void onSend(text);
@@ -131,11 +142,13 @@ export function MessageComposer({
         ref={attachTextarea}
         autoFocus={focusOnMount}
         aria-label="메시지 입력"
+        error={error || undefined}
+        errorProps={{ role: 'alert', c: 'danger.8', size: 'sm' }}
         autosize={false}
         disabled={disabled}
         readOnly={variant === 'compose' && busy}
         maxLength={AGENT_MESSAGE_MAX_CHARS}
-        onChange={(event) => setValue(event.currentTarget.value)}
+        onChange={(event) => { setValue(event.currentTarget.value); setError(''); }}
         onKeyDown={handleKeyDown}
         placeholder={placeholder}
         rows={1}
@@ -143,19 +156,18 @@ export function MessageComposer({
         variant="unstyled"
         classNames={{ root: 'chat-composer__field', input: 'chat-composer__input' }}
       />
-      {/* 전송 버튼 — 터치 타깃 44px(터치 기기에서 유일한 전송 수단이라 특히 중요). */}
       <ActionIcon
         className="chat-composer__send"
-        aria-label="메시지 보내기"
+        aria-label={canStop ? (stopping ? '멈추는 중' : '답변 멈추기') : '메시지 보내기'}
         color="jippin"
-        disabled={!canSend}
-        loading={busy}
-        onClick={submit}
+        disabled={disabled || (busy && (!canStop || stopping))}
+        loading={busy && (!canStop || stopping)}
+        onClick={canStop ? onStop : submit}
         radius="md"
-        size={44}
+        size={48}
         variant="filled"
       >
-        <IconArrowUp size={20} aria-hidden />
+        {canStop ? <IconPlayerStopFilled size={20} aria-hidden /> : <IconArrowUp size={20} aria-hidden />}
       </ActionIcon>
     </Box>
   );
@@ -176,7 +188,7 @@ export function MessageComposer({
                   variant="light"
                   size="md"
                   leftSection={<IconMapSearch size={18} aria-hidden />}
-                  mih={44}
+                  h={48}
                   disabled={busy || disabled}
                   onClick={() => onFindAddress(value)}
                 >
@@ -220,6 +232,7 @@ export function MessageComposer({
           mih={44}
           mb="xs"
           onClick={() => {
+            setError('');
             setValue(recoverText);
             textareaRef.current?.focus();
           }}

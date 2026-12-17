@@ -31,6 +31,8 @@ export type ChatActivityStep = {
   status: 'started' | 'succeeded' | 'failed';
   /** 화이트라벨 문구. raw 도구명은 담지 않는다. */
   text: string;
+  /** 현재 탭의 실패한 분석에만 붙이는 일치 확인용 값. SSE나 대화 이력에 기록하지 않는다. */
+  analysisAssetId?: string;
 };
 
 /**
