@@ -49,13 +49,14 @@ export function nearestPlanTarget(
 }
 
 export type PlanTarget = {
+  detail?: string;
   number: number;
   kind: 'wall' | 'window';
   label: string;
 };
 
 /** 선택 id를 현재 도면과 대조한다. 부분 복구로 번호가 달라지거나 분류가 바뀌는 일을 막는다. */
-export function selectedTargetsOf(judgment: unknown): PlanTarget[] {
+export function selectedTargetsOf(judgment: unknown, evidence?: Record<string, { model_score?: number; model_location?: string }>): PlanTarget[] {
   if (!isRecord(judgment)) return [];
   const targets: PlanTarget[] = [];
   const ids = selectedIdsOf(judgment);
@@ -72,7 +73,10 @@ export function selectedTargetsOf(judgment: unknown): PlanTarget[] {
     const label = isWindow ? '창호'
       : wall[0]?.wall_type === 'NON_LOAD_BEARING' ? '비내력벽 후보'
       : wall[0]?.wall_type === 'LOAD_BEARING' ? '내력벽 후보' : '미확정 벽';
-    targets.push({ number: targets.length + 1, kind: isWindow ? 'window' : 'wall', label });
+    const region = evidence?.[id];
+    const detail = [region?.model_location && '도면 판독 위치 · ' + region.model_location,
+      region?.model_score != null && '모델 분류 점수 ' + region.model_score.toFixed(2)].filter(Boolean).join(' · ');
+    targets.push({ ...(detail && { detail }), number: targets.length + 1, kind: isWindow ? 'window' : 'wall', label });
   }
   return targets;
 }

@@ -23,6 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from ..errors import ZippinException
 from ..logging import get_logger
 from ..services import main_flow
+from ..services.session_activity import retry_context
 
 log = get_logger("zippin.agent.projection")
 
@@ -127,6 +128,11 @@ class ProjectionWriter:
         )
         if existing is not None:
             return existing
+        context = retry_context(ev.tool_name, ev.input or {}, self.session_id)
+        if ev.tool_name == "show_floorplan_overlay":
+            inputs = await main_flow.get_session_inputs(self.session_id)
+            if inputs and inputs[0]:
+                context["asset_id"] = str(inputs[0])
         try:
             return await main_flow.start_chat_tool_call(
                 session_id=self.session_id,
@@ -135,7 +141,7 @@ class ProjectionWriter:
                     "tool_name": ev.tool_name,
                     "tool_kind": ev.tool_kind,
                     "input": _redact_tool_payload(ev.input) or {},
-                    "metadata": {"lc_tool_call_id": ev.lc_tool_call_id},
+                    "metadata": {"lc_tool_call_id": ev.lc_tool_call_id, **context},
                 },
             )
         except IntegrityError:

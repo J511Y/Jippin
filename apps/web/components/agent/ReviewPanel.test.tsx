@@ -47,6 +47,18 @@ function choose(name: string) {
 const noReport = () => expect(screen.queryByText('리포트 만들기')).toBeNull();
 
 describe('대장 확인과 선택 부위 검토', () => {
+  it('서버가 허용한 미확인 답만 조건부 검토에 제출한다', () => {
+    render(panel({ ...form, questions: form.questions.map(q => ({ ...q, allow_unconfirmed: q.key !== 'boundary' })) }));
+    choose('실내와 발코니 사이');
+    choose('건너뛰기');
+    fireEvent.click(screen.getByRole('radio', { name: '직접 적을게요' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '확인이 필요해요' } });
+    choose('다음');
+    choose('리포트 만들기');
+    expect(send).toHaveBeenCalledWith(expect.stringContaining('스프링클러 건너뜀'), expect.any(Function),
+      { review: { revision: 'where', answers: { boundary: 'inner', sprinkler: '_skip', stairs: 'note:확인이 필요해요' } } });
+  });
+
   it.each([true, false])('첨부와 세대가 확인되면 도면을 다시 받지 않고 대장만 다시 요청한다 (동 구분 없음 %s)', (single) => {
     const address = single
       ? { road_address: '가상로 10', unit_ho: '1203호', building_identity: { dong_absent: true } }

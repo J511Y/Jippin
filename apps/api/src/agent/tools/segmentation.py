@@ -49,6 +49,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from ...services.floorplan_regions import distinct_regions
 from ...errors import ZippinException
 from ...logging import get_logger
 
@@ -944,7 +945,7 @@ def _merge_overlapping_regions(
             if any(m.get("source_engine") == "VLM" for m in members):
                 merged_region["source_engine"] = "VLM"
             out.append(merged_region)
-    return out
+    return distinct_regions(out, "region_id")
 
 
 # 내력벽 우선 규칙(#rc-priority)에서 잘린 비내력 잔여 조각을 살릴 최소 크기. 원본 대비

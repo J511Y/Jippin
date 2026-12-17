@@ -251,16 +251,23 @@ async def _insert_lead(
             )
         ).one()
         lead_id = row.id
+        delivered = []
         if attachments:
             # (bucket, object_path) 는 **전역** 유니크다 — 같은 세션의 동시 상담 제출이
             # 사전 존재 확인(TOCTOU)을 둘 다 통과해도, 충돌 row 만 조용히 건너뛰고
             # 리드 INSERT 는 살린다(ON CONFLICT DO NOTHING). 첨부 키는 업로드 시점
             # uuid prefix 라 정상 흐름에서 충돌은 재제출/자동인계 케이스뿐이다.
-            await conn.execute(
-                pg_insert(ConsultationLeadAttachment).on_conflict_do_nothing(),
+            inserted = await conn.execute(
+                pg_insert(ConsultationLeadAttachment)
+                .on_conflict_do_nothing()
+                .returning(
+                    ConsultationLeadAttachment.id, ConsultationLeadAttachment.file_name
+                ),
                 [{"lead_id": lead_id, **att} for att in attachments],
             )
+            delivered = [dict(item) for item in inserted.mappings()]
     return {
+        "attachments": delivered,
         "id": row.id,
         "source_form": row.source_form,
         "status": row.status,

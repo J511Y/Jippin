@@ -28,6 +28,7 @@ import { ConsultationForms } from '@/components/leads/ConsultationForms';
 import { maskStreamingJson } from '@/lib/agent/streaming-text';
 import type { PlanTodo, ToolActivityStep } from '@/lib/agent/useAgentStream';
 
+import { SessionActivityHistory } from './SessionActivityHistory';
 import { ActivitySteps, canRetryAnalysis, showTodo } from './ActivitySteps';
 import { ChatMarkdown } from './ChatMarkdown';
 import { unitOf } from './ConversationContext';
@@ -442,6 +443,7 @@ export function MessageThread({
           </CurrentAssistantTurn.Provider>
         )}
 
+        {messages.length > 0 && actions?.sessionId && !actions.simulateUploads && <SessionActivityHistory key={actions.sessionId} sessionId={actions.sessionId} />}
         {!awaitingSession && <CurrentWorkPlan cards={cards} restoredWorkId={restoredWorkId} lastActivity={messages.at(-1)?.activity} />}
 
         {showInProgress ? (

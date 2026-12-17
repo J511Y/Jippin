@@ -146,7 +146,7 @@ describe('현재 워크 첨부와 대화 복원', () => {
 
   it.each([
     { work_plan_size: null }, { work_plan_size: [90, 800] }, { work_plan_size: [0, 800] },
-    { judgment_schema: { ...empty, wall_objects: [wall, wall] } },
+    { judgment_schema: { ...empty, wall_objects: [wall, { ...wall, coords: [{ x: 2, y: 3 }, ...wall.coords.slice(1)] }] } },
     { judgment_schema: { ...empty, wall_objects: [{ ...wall, wall_type: 'UNRECOGNIZED' }] } },
     { judgment_schema: { ...empty, wall_objects: [{ ...wall, coords: [{ x: 1, y: 1 }] }] } },
     { judgment_schema: { ...saved.judgment_schema, selected_walls: ['pred:1'] } },

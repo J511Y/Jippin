@@ -31,7 +31,7 @@ from ..schemas.agent import (
     AgentRunStartRequest,
     AgentRunStatusResponse,
 )
-from ..services import main_flow
+from ..services import main_flow, session_activity
 
 logger = get_logger("zippin.agent")
 router = APIRouter(prefix="/sessions", tags=["agent"])
@@ -242,6 +242,31 @@ async def get_agent_run_status(
         owner_is_anonymous=requester.is_anonymous,
     )
     return AgentRunStatusResponse.model_validate(run)
+
+
+@router.get(
+    "/{session_id}/agent/steps", response_model=list[session_activity.ActivityStep]
+)
+async def activity_history(
+    session_id: uuid.UUID,
+    before: uuid.UUID | None = None,
+    limit: int = Query(50, ge=1, le=100),
+    requester: RequestUser = Depends(require_supabase_request_user),
+):
+    return await session_activity.history(session_id, requester, before, limit)
+
+
+@router.post(
+    "/{session_id}/agent/steps/{step_id}/retry",
+    response_model=session_activity.ActivityStep,
+)
+async def retry_activity(
+    session_id: uuid.UUID,
+    step_id: uuid.UUID,
+    payload: session_activity.RetryRequest,
+    requester: RequestUser = Depends(require_supabase_request_user),
+):
+    return await session_activity.retry(session_id, requester, step_id, payload)
 
 
 @router.post("/agent/warmup")

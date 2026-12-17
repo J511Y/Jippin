@@ -145,9 +145,10 @@ export function QuickPrecheckConsultForm({
     sending.current = true;
     setSubmitting(true);
     setError('');
+    let delivered: Receipt['attachments'];
     try {
       await ensureAnonymousSession();
-      await createLead({
+      const lead = await createLead({
         source_form: 'precheck_session',
         applicant_kind: 'individual',
         applicant_name: values.applicant_name.trim(),
@@ -158,6 +159,7 @@ export function QuickPrecheckConsultForm({
         expected_selection_key: expectedSelectionKey ?? null,
         message: values.message.trim() || null
       });
+      delivered = lead?.attachments;
     } catch (err) {
       const code = parseApiError(err).code;
       setError(code === 'LEAD_FLOORPLAN_STALE'
@@ -170,7 +172,7 @@ export function QuickPrecheckConsultForm({
       sending.current = false;
       setSubmitting(false);
     }
-    onSubmitted?.({ phone: maskedPhone(values.applicant_phone), summary });
+    onSubmitted?.({ phone: maskedPhone(values.applicant_phone), summary, ...(delivered && { attachments: delivered }) });
     trackLeadSubmit('precheck_session', ctaId);
   }
 

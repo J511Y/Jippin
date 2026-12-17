@@ -104,6 +104,7 @@ export function WorkPlanChoices({
   function drawing(index: number) {
     const item = candidates[index];
     if (!item) return null;
+    const metadata = [item.exclusive_area_m2 && '전용 ' + item.exclusive_area_m2 + '㎡', item.size_type].filter(Boolean).join(' · ');
     const checked = selected === index;
     const failed = images[index] === 'failed';
     const image = (
@@ -122,6 +123,7 @@ export function WorkPlanChoices({
           ref={(el) => { buttons.current[index] = el; }} aria-label="도면 크게 보기"
           disabled={locked} onClick={() => show(index)}>
           {image}
+          {metadata && <span className="chat-plan__caption">{metadata}</span>}
           <span className="chat-plan__enlarge"><IconZoomIn size={19} aria-hidden />크게 보기</span>
         </button>
       );
@@ -134,7 +136,7 @@ export function WorkPlanChoices({
           {image}
           <span className="chat-plan__caption">
             <span aria-hidden>{checked && <IconCheck size={16} stroke={3} />}</span>
-            {label(index)}
+            {label(index)}{metadata && ' · ' + metadata}
           </span>
         </button>
         <button type="button" className="chat-plan__enlarge" aria-haspopup="dialog"

@@ -161,6 +161,9 @@ class SessionResponse(BaseModel):
     # 레거시 결과 카드의 상담 CTA 신선도 판정에 쓴다.
     floorplan_replaced: bool | None = None
     floorplan_needs_refresh: bool = False
+    selected_region_evidence: dict[str, dict[str, str | float]] = Field(
+        default_factory=dict
+    )
     work_enabled: bool | None = None
     work_attached: bool = False
     work_plan_size: tuple[int, int] | None = None
