@@ -82,11 +82,119 @@ def _assessments_by_id(judgment: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return out
 
 
+# 행·열은 위에서 아래, 왼쪽에서 오른쪽 순서다.
+_PIN_POSITIONS = (
+    ("왼쪽 위", "가운데 위", "오른쪽 위"),
+    ("왼쪽 가운데", "중앙", "오른쪽 가운데"),
+    ("왼쪽 아래", "가운데 아래", "오른쪽 아래"),
+)
+
+
+def _pin_position(coords: Any, width: int, height: int) -> str | None:
+    """FloorplanOverlayCard.centroidOf와 같은 꼭짓점 평균을 전체 도면 기준으로 표현한다."""
+    if not isinstance(coords, list) or len(coords) < 3:
+        return None
+    points: list[tuple[float, float]] = []
+    for point in coords:
+        if not isinstance(point, dict):
+            return None
+        x, y = point.get("x"), point.get("y")
+        if type(x) not in (float, int) or type(y) not in (float, int):
+            return None
+        if not (0 <= x <= width and 0 <= y <= height):
+            return None
+        points.append((float(x), float(y)))
+    # 값이 0~1인 정규화 좌표나 면적이 없는 윤곽을 좌상단 핀으로 오인하지 않는다.
+    if all(x <= 1 and y <= 1 for x, y in points):
+        return None
+    twice_area = sum(
+        x * points[i - 1][1] - y * points[i - 1][0] for i, (x, y) in enumerate(points)
+    )
+    if not twice_area:
+        return None
+    cx = sum(x for x, _ in points) / len(points)
+    cy = sum(y for _, y in points) / len(points)
+    return _PIN_POSITIONS[min(int(cy * 3 / height), 2)][min(int(cx * 3 / width), 2)]
+
+
+def _region_guidance(
+    session: dict[str, Any],
+    judgment: dict[str, Any],
+    assessments: dict[str, dict[str, Any]],
+) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+    """현재 도면에서 고를 수 있는 항목만 안내한다. 핀은 직접 선택한 실물 도면에 한한다."""
+    if not session.get("selected_floorplan_asset_id") or session.get(
+        "floorplan_needs_refresh"
+    ):
+        return {}, {}
+    size = session.get("work_plan_size")
+    use_pins = (
+        session.get("work_attached") is True
+        and isinstance(size, (tuple, list))
+        and len(size) == 2
+        and all(type(n) is int and 1 < n <= 65535 for n in size)  # JPEG 픽셀 크기
+    )
+    if not use_pins and not assessments:
+        return {}, {}
+    from .tools.vlm import UNKNOWN_LOCATION
+
+    by_id: dict[str, dict[str, Any]] = {}
+    pins: dict[str, str] = {}
+
+    def selected(kind: str) -> set[str]:
+        ids = judgment.get(f"selected_{kind}s")
+        return (
+            {s for s in ids if isinstance(s, str)} if isinstance(ids, list) else set()
+        )
+
+    chosen = {"wall": selected("wall"), "window": selected("window")}
+    # 어느 쪽인지 모호한 id는 안내하지 않는다.
+    seen = chosen["wall"] & chosen["window"]
+    for kind in ("wall", "window"):
+        objects = judgment.get(f"{kind}_objects")
+        if not isinstance(objects, list):
+            continue
+        other = "window" if kind == "wall" else "wall"
+        for obj in objects:
+            if not isinstance(obj, dict) or not isinstance(obj.get("id"), str):
+                continue
+            rid = obj["id"]
+            if rid in seen:
+                pins.pop(rid, None)
+                by_id.pop(rid, None)
+                continue
+            seen.add(rid)
+            if not rid or rid in chosen[other]:
+                continue
+            if kind == "wall" and obj.get("wall_type") not in (
+                "UNKNOWN",
+                "NON_LOAD_BEARING",
+            ):
+                continue
+            item = assessments.get(rid)
+            if item and item.get("kind") == kind:
+                location = item.get("location")
+                # 모호한 위치를 근거 문구에서 다시 추정하지 않도록 의견만 남긴다.
+                if not isinstance(location, str) or location.strip() in (
+                    "",
+                    UNKNOWN_LOCATION,
+                ):
+                    by_id[rid] = {"assessment": item.get("assessment")}
+                else:
+                    by_id[rid] = item
+            if use_pins and rid in chosen[kind]:
+                position = _pin_position(obj.get("coords"), size[0], size[1])
+                if position:
+                    pins[rid] = position
+    return by_id, pins
+
+
 def _selection_detail(
     region_id: str,
     *,
     seg_label: str | None,
     assessment: dict[str, Any] | None,
+    pin: str | None,
 ) -> str:
     """선택 항목 한 줄 — 세그멘테이션 분류 + VLM 위치/의견/근거(있는 것만).
 
@@ -96,10 +204,12 @@ def _selection_detail(
     parts: list[str] = []
     if seg_label:
         parts.append(f"분석 분류: {seg_label}")
+    loc = assessment.get("location") if assessment else None
+    if isinstance(loc, str) and loc.strip():
+        parts.append(f"VLM 위치: {_data(loc)}")
+    elif pin:
+        parts.append(f"선택 핀(도면 전체 기준): {pin}")
     if assessment is not None:
-        loc = assessment.get("location")
-        if isinstance(loc, str) and loc.strip():
-            parts.append(f"VLM 위치: {_data(loc)}")
         label = _ASSESSMENT_LABEL.get(str(assessment.get("assessment") or ""))
         if label:
             parts.append(f"VLM 의견: {label}")
@@ -201,6 +311,15 @@ def build_session_state_context(
         lines.append(
             "- 고객이 선택한 실물 준공도면. 이전 도면으로 한 판단을 사용하지 말 것. 다시 업로드를 요구하지 말 것."
         )
+    vlm = judgment.get("vlm_supplement")
+    low_conf = vlm is None or _is_low_confidence(vlm)
+    assessments = _assessments_by_id(judgment)
+    # 저신뢰 관찰로 위치나 구조를 설명하지 않는다. 상충하는 경고는 아래에서 별도 보존한다.
+    by_id, pins = _region_guidance(session, judgment, {} if low_conf else assessments)
+    if vlm is not None and low_conf:
+        lines.append(
+            "- 도면 해석의 신뢰도가 낮거나 확인되지 않음. 구조를 단정하지 말고 전문가 확인을 안내할 것."
+        )
     walls = judgment.get("wall_objects")
     if session.get("selected_floorplan_asset_id"):
         analyzed = isinstance(walls, list)
@@ -247,7 +366,6 @@ def build_session_state_context(
             # 어디인지 생활어로 안내할 수 있게, 선택 가능한 영역의 VLM 위치를 나열한다.
             # (예: "거실과 발코니 사이는 창호(파란색)로 잡혀 있어요" — 거실 벽을 묻는
             # 사용자가 초록 벽만 찾다 헤매지 않게.)
-            by_id = _assessments_by_id(judgment)
             orient: list[str] = []
             for w in walls:
                 if not isinstance(w, dict) or not isinstance(w.get("id"), str):
@@ -323,30 +441,29 @@ def build_session_state_context(
         # 선택 벽별 근거(#region-assessments): 세그멘테이션 분류 + VLM 위치/의견. 에이전트가
         # "비내력벽 N곳을 고르셨네요"로 되풀이하지 않고, 어느 벽인지·두 근거가 일치하는지를
         # 종합해 말하게 한다.
-        by_id = _assessments_by_id(judgment)
         for rid in ids[:10]:
             lines.append(
                 _selection_detail(
                     rid,
                     seg_label=_WALL_TYPE_LABEL.get(str(wt.get(rid))),
                     assessment=by_id.get(rid),
+                    pin=pins.get(rid),
                 )
             )
         conflict = any(
             wt.get(rid) == "NON_LOAD_BEARING"
-            and isinstance(by_id.get(rid), dict)
-            and by_id[rid].get("assessment") in ("LOAD_BEARING", "UNCERTAIN")
+            and rid in assessments
+            and assessments[rid].get("assessment") in ("LOAD_BEARING", "UNCERTAIN")
             for rid in ids
         )
         lines.append(
-            "  → 답변 규칙: 선택 목록을 그대로 되풀이하지 말고, 각 벽이 **어디에 있는 벽인지**"
-            "(VLM 위치)와 **분석 분류·VLM 의견을 종합한 소견**을 생활어로 말할 것. "
+            "  → 선택 목록을 그대로 되풀이하지 말고 해당 항목에 적힌 위치만 안내할 것. "
             + (
                 "분석 분류(비내력 후보)와 VLM 의견이 **어긋나는 벽이 있다** — 이 벽은 "
                 "비내력이라 단정하지 말고 두 근거가 갈린다는 점과 현장 확인 필요를 분명히 "
                 "말할 것."
                 if conflict
-                else "두 근거가 일치하면 그 일치를 근거로 제시할 것."
+                else "해당 벽에 VLM 의견이 있고 두 근거가 일치하면 함께 설명할 것."
             )
         )
 
@@ -355,14 +472,10 @@ def build_session_state_context(
     if isinstance(selected_windows, list) and selected_windows:
         win_ids = [s for s in selected_windows if isinstance(s, str)]
         shown_windows = ", ".join(win_ids[:10])
-        by_id = _assessments_by_id(judgment)
         # 저신뢰 분석(#low-conf-gate)이면 판정이 있어도 서버가 자동 반영하지 않으므로,
         # 에이전트도 '미확정'으로 보고 사용자에게 확인한다(evaluate_rules 와 정합).
-        low_conf = _is_low_confidence(judgment.get("vlm_supplement"))
         verdicts = {
-            str(by_id[rid].get("assessment"))
-            if isinstance(by_id.get(rid), dict) and not low_conf
-            else "UNCERTAIN"
+            str(by_id[rid].get("assessment")) if rid in by_id else "UNCERTAIN"
             for rid in win_ids
         }
         if verdicts == {"BALCONY_BOUNDARY"}:
@@ -381,12 +494,13 @@ def build_session_state_context(
         )
         for rid in win_ids[:10]:
             lines.append(
-                _selection_detail(rid, seg_label="창호", assessment=by_id.get(rid))
+                _selection_detail(
+                    rid, seg_label="창호", assessment=by_id.get(rid), pin=pins.get(rid)
+                )
             )
 
     # AI-002 VLM 문맥 검토 결과 — 도면 이미지를 본 관찰/보정을 에이전트가 활용하게 한다.
-    vlm = judgment.get("vlm_supplement")
-    if isinstance(vlm, dict):
+    if isinstance(vlm, dict) and not low_conf:
         notes = vlm.get("notes")
         if isinstance(notes, list) and notes:
             joined = " / ".join(str(n) for n in notes[:5] if isinstance(n, str))
@@ -395,8 +509,8 @@ def build_session_state_context(
                 # 신뢰불가 데이터다 — « » 로 격리해 이미지 속 지시문이 시스템 지시로 승격되지
                 # 않게 한다(#prompt-injection-vlm).
                 lines.append(
-                    f"- 도면 VLM 문맥 검토 관찰(이미지 기반): {_data(joined)}. 이 관찰을 "
-                    f"답변에 적극 활용할 것(도면을 다시 보여 달라고 하지 말 것)."
+                    f"- 도면 VLM 문맥 검토 관찰(이미지 기반): {_data(joined)}. "
+                    "전체 관찰을 특정 선택의 위치로 해석하지 말 것."
                 )
         recl = vlm.get("reclassifications")
         if isinstance(recl, list) and recl:
