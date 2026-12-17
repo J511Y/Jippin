@@ -53,6 +53,7 @@ export interface LeadResponse {
   source_form: SourceForm;
   status: string;
   created_at: string;
+  attachments?: { id: string; file_name: string | null }[];
 }
 
 export async function createLead(payload: LeadPayload): Promise<LeadResponse> {

@@ -98,10 +98,67 @@ _EVIDENCE_KEYS = (
     "register_supplement",
 )
 _PARAMS = rule_engine.BASELINE_RULESET.parameters
+_CONSERVATIVE_QUESTIONS = {"floor", "sprinkler", "window", "stairs", "escape"}
+
+
+def _unconfirmed_label(value: str) -> str | None:
+    if value == "_unsure":
+        return "잘 모르겠어요"
+    if value == "_skip":
+        return "건너뜀"
+    if value.startswith("note:"):
+        note = value[5:]
+        if note and len(note) <= 160 and note == note.strip() and note.isprintable():
+            return note
+    return None
 
 
 def evidence(js: dict[str, Any]) -> dict[str, Any]:
     return {key: js.get(key) for key in _EVIDENCE_KEYS}
+
+
+def selected_evidence(js: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    from .tools.vlm import UNKNOWN_LOCATION, has_trusted_confidence
+
+    supplement = js.get("vlm_supplement")
+    opinions = (
+        supplement.get("region_assessments")
+        if has_trusted_confidence(supplement)
+        else []
+    )
+    result = {}
+    for kind in ("wall", "window"):
+        if not _valid_ids(js, kind):
+            continue
+        selected = js.get(f"selected_{kind}s") or []
+        for obj in js.get(f"{kind}_objects") or []:
+            if not isinstance(obj, dict) or obj.get("id") not in selected:
+                continue
+            key = obj["id"]
+            item = {}
+            score = obj.get("confidence")
+            # Older snapshots use zero when no score was measured. A classification
+            # corrected by the VLM cannot inherit the original class score.
+            if (
+                obj.get("source_engine") == "MASK2FORMER"
+                and type(score) in (float, int)
+                and 0 < score <= 1
+            ):
+                item["model_score"] = score
+            locations = {
+                a["location"].strip()
+                for a in opinions or []
+                if isinstance(a, dict)
+                and a.get("region_id") == key
+                and isinstance(a.get("location"), str)
+                and a["location"].strip()
+                and a["location"].strip() != UNKNOWN_LOCATION
+            }
+            if len(locations) == 1:
+                item["model_location"] = locations.pop()[:120]
+            if item:
+                result[key] = item
+    return result
 
 
 def unit_floor(detail: dict[str, Any]) -> int | None:
@@ -137,6 +194,7 @@ def _question(
         "title": title,
         "label": _LABELS[key],
         "when": when,
+        "allow_unconfirmed": key in _CONSERVATIVE_QUESTIONS,
         "options": [{"value": v, "label": label} for v, label in options],
     }
 
@@ -317,7 +375,7 @@ _LABELS = {
 }
 
 
-def checked_answers(
+def _checked_choices(
     form_data: dict[str, Any] | None, submission: dict[str, Any] | None
 ) -> dict[str, Any] | None:
     """The resident's visible reply must match the exact choices, never model-supplied answers."""
@@ -339,7 +397,10 @@ def checked_answers(
         value = answers.get(key)
         if not isinstance(value, str):
             return None
-        if key == "floor":
+        unresolved = _unconfirmed_label(value)
+        if unresolved:
+            label = unresolved
+        elif key == "floor":
             if not re.fullmatch(r"[1-9][0-9]{0,2}", value) or int(value) > 200:
                 return None
             floor = int(value)
@@ -351,16 +412,50 @@ def checked_answers(
             label = option["label"]
         parts.append(f"{_LABELS[key]} {label}")
         choices[key] = value
-    if (
-        answers != choices
-        or submission.get("message")
-        != " · ".join(parts) + "\n이 내용으로 리포트를 만들어 주세요."
+    blocked = any(
+        key not in _CONSERVATIVE_QUESTIONS and _unconfirmed_label(value)
+        for key, value in choices.items()
+    )
+    suffix = (
+        "\n미확인 답변을 남겨 주세요."
+        if blocked
+        else "\n이 내용으로 리포트를 만들어 주세요."
+    )
+    if answers != choices or submission.get("message") != " · ".join(parts) + suffix:
+        return None
+    return {"choices": choices, "floor": floor}
+
+
+def required_followup(
+    form_data: dict[str, Any] | None, submission: dict[str, Any] | None
+) -> str | None:
+    parsed = _checked_choices(form_data, submission)
+    if parsed:
+        for key, value in parsed["choices"].items():
+            if key not in _CONSERVATIVE_QUESTIONS and _unconfirmed_label(value):
+                return f"{_LABELS[key]} 답변을 남겼어요. 판정하려면 이 항목을 선택지에서 확인하거나 전문가에게 문의해 주세요."
+    return None
+
+
+def checked_answers(
+    form_data: dict[str, Any] | None, submission: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    parsed = _checked_choices(form_data, submission)
+    if parsed is None or form_data is None:
+        return None
+    choices, floor = parsed["choices"], parsed["floor"]
+    if any(
+        key not in _CONSERVATIVE_QUESTIONS and _unconfirmed_label(value)
+        for key, value in choices.items()
     ):
         return None
     if choices.get("history") == "same" or (
         form_data.get("extrinsic_window") and choices.get("boundary") == "inner"
     ):
         return None
+    # Unknown answers remain absent so the rule engine records its conservative
+    # assumptions. Free text is preserved in the resident message, never parsed as fact.
+    choices = {k: v for k, v in choices.items() if _unconfirmed_label(v) is None}
     # Fields that do not apply are never supplied as resident facts.
     values: dict[str, Any] = {"permit_history_known": True}
     if "boundary" in choices:

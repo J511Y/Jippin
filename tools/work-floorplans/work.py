@@ -73,6 +73,8 @@ class Approval(BaseModel):
     case_id: UUID
     source: DIGEST
     masked: DIGEST
+    exclusive_area_m2: float | None = Field(default=None, gt=0, le=2000, allow_inf_nan=False)
+    size_type: str | None = Field(default=None, pattern=r"^[0-9A-Za-z가-힣 .-]{1,24}$")
 
 
 manifest = TypeAdapter(dict[UUID, Approval])

@@ -86,6 +86,8 @@ async def get_session(
             session_id, requester.user_id, requester.is_anonymous
         ).refresh(js, address)
         row["judgment_schema"] = js
+    if row.get("selected_floorplan_asset_id"):
+        row["selected_region_evidence"] = review.selected_evidence(js)
     req = current_request(js, address)
     if req:
         status = req["status"]

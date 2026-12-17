@@ -378,7 +378,8 @@ async def evaluate_rules_impl(
         if confirmed is None:
             return _err(
                 "REVIEW_INCOMPLETE",
-                (form or {}).get("message")
+                review.required_followup(form, run_context.review_submission)
+                or (form or {}).get("message")
                 or (
                     "검토 항목에 답한 다음 리포트 만들기를 눌러 주세요."
                     if form
@@ -777,10 +778,8 @@ def _overlay_card_matches_judgment(
 selection_key = main_flow.judgment_selection_key
 
 
-async def show_floorplan_overlay_impl(
+async def build_current_overlay(
     *,
-    run_context: "RunContext",
-    run_id: uuid.UUID,
     session_id: uuid.UUID,
     owner_user_id: uuid.UUID,
     owner_is_anonymous: bool,
@@ -888,14 +887,34 @@ async def show_floorplan_overlay_impl(
         props["reason"] = reason.strip()
     else:
         props["reason"] = "추가로 철거를 검토할 벽이나 창호를 골라 다시 제출해 주세요."
+    return _ok(component=spec, asset_id=asset_id, source=source)
+
+
+async def show_floorplan_overlay_impl(
+    *,
+    run_context: "RunContext",
+    run_id: uuid.UUID,
+    session_id: uuid.UUID,
+    owner_user_id: uuid.UUID,
+    owner_is_anonymous: bool,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    result = await build_current_overlay(
+        session_id=session_id,
+        owner_user_id=owner_user_id,
+        owner_is_anonymous=owner_is_anonymous,
+        reason=reason,
+    )
+    if not result["ok"]:
+        return result
     await emit_ui_component_impl(
-        run_context=run_context, run_id=run_id, components=[spec]
+        run_context=run_context, run_id=run_id, components=[result["component"]]
     )
     log.info(
         "overlay_reshown",
         session_id=str(session_id),
-        asset_id=asset_id,
-        source=source,
+        asset_id=result["asset_id"],
+        source=result["source"],
     )
     return _ok(
         overlay_emitted=True,
