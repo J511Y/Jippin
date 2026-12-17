@@ -133,7 +133,7 @@ class EventPoller:
         return self.latest
 
 
-def run_cycle(folder, handler, pool, *, state=None, poller=None):
+def run_cycle(folder, handler, pool, *, state=None, poller=None, rest_percent=0):
     state = state or folder
     refresh = poller.refresh if poller else intake
     new_cases, counts = refresh(state)
@@ -147,7 +147,14 @@ def run_cycle(folder, handler, pool, *, state=None, poller=None):
     def started(stats):
         publish({**stats, "started_at": int(time.time())})
 
-    bulk = (state / "backlog").is_file()
+    backlog = state / "backlog"
+
+    def after_bulk(elapsed, stats):
+        seconds = min(60, elapsed * rest_percent / 100)
+        publish({**stats, "rest_until": int(time.time() + seconds)})
+        return wait_for_request(folder, seconds=seconds, poller=poller, backlog=backlog)
+
+    bulk = backlog.is_file()
     future = pool.submit(
         cycle,
         rows(COMPLETED),
@@ -158,6 +165,7 @@ def run_cycle(folder, handler, pool, *, state=None, poller=None):
         new_cases=new_cases,
         on_start=started,
         refresh_due=poller.ready if poller else None,
+        after_bulk=after_bulk if rest_percent else None,
     )
     # One model job at a time. Keep polling the existing outbox independently
     # while a large drawing runs, without starting another inference on error.
@@ -174,12 +182,20 @@ def run_cycle(folder, handler, pool, *, state=None, poller=None):
     return stats
 
 
-def wait_for_request(folder, *, seconds=120, poller=None):
+def wait_for_request(folder, *, seconds=120, poller=None, backlog=None):
     # Local hint checks do not open a DB connection or touch the file share.
-    for _ in range(seconds):
-        if requested_files(folder) or (poller and poller.ready()):
-            return
-        time.sleep(1)
+    while True:
+        if (
+            requested_files(folder)
+            or (poller and poller.ready())
+            or (backlog is not None and not backlog.is_file())
+        ):
+            return True
+        if seconds <= 0:
+            return False
+        interval = min(1, seconds)
+        time.sleep(interval)
+        seconds -= interval
 
 
 def main():
@@ -187,6 +203,12 @@ def main():
     cli.add_argument("--once", action="store_true")
     cli.add_argument("--check", action="store_true")
     args = cli.parse_args()
+    try:
+        rest_percent = int(os.getenv("WORK_BULK_REST_PERCENT", "0"))
+    except ValueError:
+        rest_percent = -1
+    if not 0 <= rest_percent <= 200:
+        cli.error("WORK_BULK_REST_PERCENT must be between 0 and 200")
     state = Path(os.environ["WORK_AS_BUILT_STATE"])
     folder = Path(os.environ["WORK_AS_BUILT_CACHE"])
     if folder.resolve() == state.resolve() or not (
@@ -222,7 +244,14 @@ def main():
         poller = None if args.once else EventPoller(pool, state)
         while True:
             try:
-                stats = run_cycle(folder, handler, pool, state=state, poller=poller)
+                stats = run_cycle(
+                    folder,
+                    handler,
+                    pool,
+                    state=state,
+                    poller=poller,
+                    rest_percent=0 if args.once else rest_percent,
+                )
                 if args.once:
                     print(json.dumps(stats))
                     return
