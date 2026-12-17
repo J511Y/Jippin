@@ -28,7 +28,9 @@
 import { Button, Group, Loader, Stack, Text } from '@mantine/core';
 import {
   IconAlertCircle,
+  IconBuilding,
   IconCircleCheck,
+  IconMapPin,
   IconPhotoUp,
   IconUpload
 } from '@tabler/icons-react';
@@ -52,6 +54,7 @@ import { WorkFloorplans } from './WorkFloorplans';
 export type FloorplanRequestPayload = {
   reason?: string;
   work_address_revision?: string;
+  address_options?: { road_address: string; apartment_name?: string }[];
   /** 카드 발행 시점에 세션에 이미 선택돼 있던 asset id (서버 스탬프). null=발행
    *  시점에 도면 없음, undefined=스탬프 없는 구 카드(#floorplan-request-prior-asset). */
   prior_asset_id?: string | null;
@@ -340,12 +343,17 @@ export function FloorplanRequestCard({
       icon={
         attached ? (
           <IconCircleCheck size={17} aria-hidden />
+        ) : search && revision === 'needs_address' ? (
+          <IconMapPin size={17} aria-hidden />
+        ) : search && revision.startsWith('unit:') ? (
+          <IconBuilding size={17} aria-hidden />
         ) : (
           <IconPhotoUp size={17} aria-hidden />
         )
       }
       title={attached ? '도면 첨부 완료' : search
-        ? revision === 'needs_address' ? '우리 집 주소 찾기' : revision.startsWith('unit:') ? '동·호수 입력' : '우리 집 준공도면'
+        ? revision === 'needs_address' ? (payload.address_options?.length ? '우리 집 주소 선택' : '우리 집 주소 찾기')
+          : revision.startsWith('unit:') ? '동·호수 입력' : '우리 집 준공도면'
         : '평면도를 올려 주세요'}
       titleId={titleId}
     />
@@ -416,6 +424,7 @@ export function FloorplanRequestCard({
                 key={sessionId + revision}
                 sessionId={sessionId}
                 revision={revision}
+                addressOptions={revision === 'needs_address' ? payload.address_options : undefined}
                 disabled={disabled || !!file}
                 selecting={selecting}
                 onConfirm={handleConfirm}

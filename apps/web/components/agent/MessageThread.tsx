@@ -28,7 +28,7 @@ import { maskStreamingJson } from '@/lib/agent/streaming-text';
 import type { ToolActivityStep } from '@/lib/agent/useAgentStream';
 
 import { ChatMarkdown } from './ChatMarkdown';
-import { CurrentAssistantTurn, hasNoPlanTargets, isSessionSnapshot, useChatActions } from './chat-actions';
+import { CurrentAssistantTurn, PlanUnitDraft, hasNoPlanTargets, isSessionSnapshot, useChatActions } from './chat-actions';
 
 /** 본문만 이동한다. 문서까지 스크롤하면 상단 고정 바 아래에 첫 줄이 숨는다. */
 function revealInChat(target: HTMLElement) {
@@ -181,6 +181,55 @@ function retiredInput(message?: ChatMessage) {
   return message?.role === 'user' && message.replyRetired === true;
 }
 
+const lineReply = /^(0?[1-9]|[1-9]\d)\s*(?:호\s*)?라인(?:인데요?|이에요|이요|입니다|이야|요)?[.!]?$/;
+const findPlan = /^(?:준공\s*)?(?:도면|평면도)(?:을|를)?\s*(?:좀\s*)?찾아\s*(?:줘요?|주세요)[.!]?$/;
+
+function inputPosition(messages: ChatMessage[], index: number) {
+  // Follow an address/unit instruction, but leave the control with the last
+  // relevant answer during unrelated questions or an in-flight turn.
+  let position = index;
+  for (let i = index + 1; i < messages.length; i++) {
+    const message = messages[i];
+    if (message?.role !== 'assistant') continue;
+    const prompt = message.content.replace(/[*_\n]/g, '');
+    const prev = messages[i - 1];
+    const answer = prev?.role === 'user' && !prev.replyRetired ? prev.content.trim() : '';
+    if (/아래.{0,24}(?:카드|주소|입력)|주소.{0,20}(?:선택|골라)|(?:동과 호수|호수나 라인|몇 동).{0,18}(?:알려|입력)/.test(prompt)
+      || lineReply.test(answer) || findPlan.test(answer)) {
+      position = i;
+    }
+  }
+  return position;
+}
+
+/** Only borrow a building and line from the resident's own words before
+ * their first pick of the same apartment. Never infer or submit a unit. */
+function unitDraft(messages: ChatMessage[], index: number, street?: string | null, name?: string | null) {
+  const pick = messages[index - 1];
+  if (!name || !street || pick?.role !== 'user' || pick.replyRetired ||
+      pick.content !== '우리 집 주소예요. ' + street + ' (' + name + ')') return {};
+  const compact = (value: string) => value.replace(/아파트|[^\p{L}\p{N}]/gu, '').toUpperCase();
+  const target = compact(name);
+  if (target.length < 2) return {};
+  let line: string | undefined;
+  for (const turn of messages.slice(Math.max(0, index - 10), index - 1).reverse()) {
+    if (turn.role !== 'user') continue;
+    const answer = turn.content.trim();
+    if (turn.replyRetired || /주소예요|진행할게요|다른|(?:이웃|옆|윗|아랫)\s*집|예시|예를|가령|아니|말고|[?？]/.test(answer)) break;
+    if (findPlan.test(answer)) continue;
+    const found = lineReply.exec(answer);
+    if (found && !line) {
+      line = found[1]?.padStart(2, '0');
+      continue;
+    }
+    const home = /^(.{2,70}?)\s+([0-9]{1,5}|[A-Za-z])\s*동(?:인데요?|이에요|이예요|예요|이요|입니다|이야|임|요)?[.!]?$/.exec(answer);
+    if (!home?.[1] || !home[2] || /\d\s*동/.test(home[1]) ||
+        !home[1].split(/\s+/).some((_, i, parts) => compact(parts.slice(i).join('')) === target)) break;
+    return { dong: home[2], line };
+  }
+  return {};
+}
+
 /** 답변이 제외된 연속 입력만 접는다. 전송 중인 질문과 새 답변은 원래 순서를 유지한다. */
 function PreviousInputs({ messages, start }: { messages: ChatMessage[]; start: number }) {
   if (retiredInput(messages[start - 1])) return null;
@@ -283,6 +332,11 @@ export function MessageThread({
     ? latestPlanRequest(cards)
     : -1;
   const plan = messages[planIndex];
+  const input = cards[planIndex]?.[0];
+  const step = input && requestRevision(input);
+  const moveInput = step === 'needs_address' || step?.startsWith('unit:');
+  const position = moveInput ? inputPosition(messages, planIndex) : planIndex;
+  const currentHome = actions?.session?.address;
   const anchor = prefix + '-plan';
   const recovery = !awaitingSession && actions?.session?.floorplan_needs_refresh && !plan && !streaming;
   const revision = actions?.session?.work_detail_revision;
@@ -294,8 +348,8 @@ export function MessageThread({
 
   return (
     <Stack gap="lg" className="chat-thread">
-      {messages.map((message, index) =>
-        retiredInput(message) ? (
+      {messages.flatMap((message, index) => {
+        const turn = retiredInput(message) ? (
           <PreviousInputs key={message.id} messages={messages} start={index} />
         ) : message.role === 'user' ? (
           <UserBubble key={message.id} message={message} />
@@ -304,16 +358,30 @@ export function MessageThread({
             key={message.id}
             bubbleKey={message.id}
             current={index === messages.length - 1 && message.role === 'assistant'}
-            planAnchor={index === planIndex ? anchor : undefined}
+            planAnchor={!moveInput && index === planIndex ? anchor : undefined}
             resumed={resumedId === message.id}
             activity={message.activity}
             content={message.content}
-            cards={cards[index]}
+            cards={moveInput && index === planIndex ? [] : cards[index]}
           />
-        )
-      )}
+        );
+        if (!moveInput || !input || !plan || index !== position) return [turn];
+        // A stable sibling key moves the very same input, including edited
+        // text, results and focus. Never re-mount a plan search or upload here.
+        return [turn, (
+          <CurrentAssistantTurn.Provider key={'plan-input-' + plan.id} value>
+            <PlanUnitDraft.Provider value={unitDraft(messages, planIndex, currentHome?.road_address, currentHome?.apartment_name)}>
+              <Box className="chat-tools" id={anchor} tabIndex={-1}
+                data-current-tools={index === messages.length - 1 || undefined}
+                ms={{ sm: 'calc(24px + var(--mantine-spacing-sm))' }} mt="calc(-1 * var(--mantine-spacing-sm))">
+                <A2uiSurface component={input.component} />
+              </Box>
+            </PlanUnitDraft.Provider>
+          </CurrentAssistantTurn.Provider>
+        )];
+      })}
 
-      {plan?.role === 'assistant' && planIndex < messages.length - 1 &&
+      {plan?.role === 'assistant' && position < messages.length - 1 &&
         messages.at(-1)?.role === 'assistant' && !showInProgress && !streaming && !error ? (
         <Button
           variant="light"

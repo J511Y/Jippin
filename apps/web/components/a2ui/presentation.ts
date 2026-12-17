@@ -88,17 +88,19 @@ export function presentThreadCards(messages: ChatMessage[], prefix: string): Thr
 
   // 같은 검색을 다시 제안해도 첫 검색창의 단지명·후보와 첨부 대기 파일을 유지한다.
   // 주소가 바뀐 경우에는 이전 폼을 닫는다. 기록 자체와 답변 본문은 보존한다.
-  let pending: { index: number; revision: string } | undefined;
+  let pending: { index: number; revision: string; options?: string } | undefined;
   for (const [index, turn] of rows.entries()) {
     if (!turn.length) continue;
     const revision = planRevision(turn);
+    const spec = revision === 'needs_address' && turn[0] ? toSpec(turn[0].component) : null;
+    const options = spec ? JSON.stringify(spec.elements[spec.root]?.props?.address_options) : undefined;
     if (revision === null) {
       pending = undefined;
-    } else if (pending?.revision === revision) {
+    } else if (pending?.revision === revision && (!options || options === pending.options)) {
       rows[index] = [];
     } else {
       if (pending) rows[pending.index] = [];
-      pending = { index, revision };
+      pending = { index, revision, options };
     }
   }
   return rows;
@@ -112,4 +114,10 @@ export function latestPlanRequest(cards: ThreadCard[][]): number {
     return planRevision(turn) === null ? -1 : index;
   }
   return -1;
+}
+
+/** A new address search can supersede an earlier saved address before the next pick. */
+export function awaitingAddressPick(messages: ChatMessage[]): boolean {
+  const cards = presentThreadCards(messages, 'check');
+  return planRevision(cards[latestPlanRequest(cards)] ?? []) === 'needs_address';
 }

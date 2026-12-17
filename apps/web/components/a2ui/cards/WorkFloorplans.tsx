@@ -33,6 +33,7 @@ const pollSeconds = [5, 10, 15, 15, 15, 15, 15, 15, 15] as const;
 type Props = {
   sessionId: string;
   revision: string;
+  addressOptions?: { road_address: string; apartment_name?: string }[];
   disabled: boolean;
   selecting: boolean;
   onConfirm: (token: string) => Promise<void>;
@@ -67,7 +68,7 @@ function Thumbnail({ image, label, single, disabled, onOpen }: {
 }
 
 /** 서버가 제공한 미리보기끼리 비교한다. 실제 도면은 사용자가 구조를 확인한 뒤에만 연결한다. */
-export function WorkFloorplans({ sessionId, revision, disabled, selecting, onConfirm, onCheckAttachment, onMissing }: Props) {
+export function WorkFloorplans({ sessionId, revision, addressOptions, disabled, selecting, onConfirm, onCheckAttachment, onMissing }: Props) {
   const actions = useChatActions();
   const [changeUnit, setChangeUnit] = useState(false);
   const session = actions?.session;
@@ -88,7 +89,7 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
   const needsAddress = revision === 'needs_address' ||
     (session?.work_can_search === false && !unitRevision);
   const lookup = (
-    <PlanAddressLookup disabled={locked} onPick={(text, choice) => {
+    <PlanAddressLookup initialOptions={addressOptions} disabled={locked} onPick={(text, choice) => {
       void actions?.sendMessage(text, undefined, choice);
     }} />
   );
@@ -138,7 +139,7 @@ export function WorkFloorplans({ sessionId, revision, disabled, selecting, onCon
     setChangeUnit(false);
   }
   const correctUnit = (
-    <UnitDetails key={unitRevision || revision} revision={unitRevision || revision} disabled={locked}
+    <UnitDetails key={session?.work_detail_revision || revision} revision={unitRevision || revision} disabled={locked}
       onUnchanged={changeUnit ? resumeLookup : undefined} />
   );
   if (needsAddress) return lookup;
