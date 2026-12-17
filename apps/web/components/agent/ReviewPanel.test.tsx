@@ -87,6 +87,22 @@ describe('대장 확인과 선택 부위 검토', () => {
     noReport();
   });
 
+  it('동 없는 건물은 라인에서 대장 단계로 넘어가도 정확한 호수만 묻는다', () => {
+    render(panel({status:'unit',message:'호수 확인'},{
+      register_state: null,
+      address:{road_address:'서울 강서구 가상로 10',unit_ho:null,building_identity:{unit_line:'03',dong_absent:true}}
+    }));
+    noReport();
+    expect((screen.getByRole('checkbox', {name:'동 구분이 없어요'}) as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByLabelText('동')).toBeNull();
+    expect(screen.queryByText('라인만 알아요')).toBeNull();
+    expect((screen.getByLabelText('호수') as HTMLInputElement).value).toBe('');
+    fireEvent.change(screen.getByLabelText('호수'),{target:{value:'1203'}});
+    choose('건축물대장 확인');
+    expect(send).toHaveBeenCalledWith('동 구분이 없어요. 1203호예요. 건축물대장도 확인해 주세요.',
+      expect.any(Function),{address_revision:'place',dong_absent:true,unit_ho:'1203'});
+  });
+
   it('라인만 있거나 조회 실패 시 호수 전체를 받아 다시 요청할 수 있다', () => {
     render(panel({status:'unit',message:'동·호수'},{
       register_state:{status:'failed'},

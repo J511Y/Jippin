@@ -313,6 +313,18 @@ def _is_dong_designation(norm: str) -> bool:
     return bool(norm) and _DONG_DESIGNATION_RE.fullmatch(norm) is not None
 
 
+def _unnumbered(dong: str | None, building: str | None = None) -> bool:
+    """Accept an explicitly unnamed title, never an arbitrary building number."""
+    name = re.sub(r"\s+", "", dong or "")
+    if name in {"", "동명칭없음", "동명없음", "동구분없음"}:
+        return True
+    return bool(
+        name == re.sub(r"\s+", "", building or "")
+        and not _is_dong_designation(_norm_unit(name))
+        and not name.endswith("동")
+    )
+
+
 def _collapse_spaces(text: str) -> str:
     """괄호를 공백으로 바꾸고 공백 연속을 한 칸으로 접는다(토큰 경계 보존 비교용)."""
 
@@ -486,6 +498,7 @@ class SeumteoFlow:
         req_ex = BuildingRegisterRequest(
             road_addr=req.road_addr,
             dong=req.dong,
+            dong_absent=req.dong_absent,
             ho=req.ho,
             jibun_addr=req.jibun_addr,
             register_kind="exclusive",
@@ -493,6 +506,7 @@ class SeumteoFlow:
         req_head = BuildingRegisterRequest(
             road_addr=req.road_addr,
             dong=req.dong,
+            dong_absent=req.dong_absent,
             ho=req.ho,
             jibun_addr=req.jibun_addr,
             register_kind="heading",
@@ -522,7 +536,7 @@ class SeumteoFlow:
         t_head: dict | None = None
         heading_failure: BuildingRegisterError | None = None
         if isinstance(t_head_raw, BaseException):
-            if not isinstance(t_head_raw, Exception):
+            if req.dong_absent or not isinstance(t_head_raw, Exception):
                 raise t_head_raw  # CancelledError 등 제어 예외는 삼키지 않는다.
             _log.warning(
                 "flow.bundle_heading_failed",
@@ -874,7 +888,7 @@ class SeumteoFlow:
         }
 
     async def _search_masters(
-        self, page: Page, query: str, fields: list[str]
+        self, page: Page, query: str, fields: list[str], *, limit: int = 20
     ) -> list[dict]:
         """총괄(bldrgstmst) ES 검색 — 총괄PK 단위로 접어(collapse) 점수순 hit 를 돌려준다."""
 
@@ -892,7 +906,7 @@ class SeumteoFlow:
                     }
                 },
                 "collapse": {"field": "mgmUpperBldrgstPk"},
-                "size": 20,
+                "size": limit,
             },
         )
         return (((mst or {}).get("hits") or {}).get("hits")) or []
@@ -913,6 +927,55 @@ class SeumteoFlow:
         )
         return (((title or {}).get("hits") or {}).get("hits")) or []
 
+    async def _single_building(
+        self, page: Page, req: BuildingRegisterRequest
+    ) -> tuple[dict, str, list[dict]]:
+        # Ordinary empty-dong requests have legacy matching rules. A customer who
+        # explicitly chose no dong must never use a best-score or singleton fallback.
+        road = _road_key(req.road_addr)
+        if (
+            req.dong
+            or not road
+            or not re.fullmatch(r"[0-9]{3,5}", req.ho)
+            or int(req.ho) < 101
+            or not int(req.ho) % 100
+        ):
+            raise FlowError("invalid", "도로명주소와 호수를 확인해 주세요.")
+        hits = await self._search_masters(
+            page, req.road_addr.strip(), ["roadAddr^3"], limit=100
+        )
+        exact = [
+            h["_source"]
+            for h in hits
+            if _road_key((h.get("_source") or {}).get("roadAddr")) == road
+        ]
+        if len(hits) >= 100 or len(exact) != 1 or not exact[0].get("mgmUpperBldrgstPk"):
+            raise FlowError(
+                "not_found", "도로명주소로 한 건물을 확인할 수 없어요.", field="address"
+            )
+        master = exact[0]
+        titles = await self._search_titles(page, str(master["mgmUpperBldrgstPk"]))
+        if len(titles) != 1 or not titles[0].get("_id"):
+            raise FlowError(
+                "not_found", "해당 주소의 동을 확인해 주세요.", field="dong"
+            )
+        title = titles[0].get("_source") or {}
+        if (
+            ("dongNm" not in title and not title.get("bldNm"))
+            or (
+                title.get("mgmUpperBldrgstPk")
+                and str(title["mgmUpperBldrgstPk"]) != str(master["mgmUpperBldrgstPk"])
+            )
+            or not _unnumbered(
+                title.get("dongNm"), title.get("bldNm") or master.get("bldNm")
+            )
+            or (title.get("roadAddr") and _road_key(title["roadAddr"]) != road)
+        ):
+            raise FlowError(
+                "not_found", "동 구분이 없는 건물인지 확인해 주세요.", field="dong"
+            )
+        return master, str(titles[0]["_id"]), titles
+
     async def _find_building(
         self, page: Page, req: BuildingRegisterRequest
     ) -> tuple[dict, str, list[dict]]:
@@ -932,6 +995,8 @@ class SeumteoFlow:
         폴백 1위는 다른 건물일 수 있어 후보를 넓히지 않는다(같은 '101동'을 가진 남의 단지 발급 방지).
         """
 
+        if req.dong_absent:
+            return await self._single_building(page, req)
         road_key = _road_key(req.road_addr)
         tried: set[str] = set()
         seen_any = False
@@ -1072,6 +1137,32 @@ class SeumteoFlow:
                 },
             )
             ehits = (((expos or {}).get("hits") or {}).get("hits")) or []
+            if req.dong_absent:
+                same = [
+                    h
+                    for h in ehits
+                    if _norm_unit((h.get("_source") or {}).get("hoNm"))
+                    == _norm_unit(req.ho)
+                ]
+                if len(ehits) >= 5000 or len(same) != 1 or not same[0].get("_id"):
+                    raise FlowError(
+                        "not_found", "입력한 호수를 확인해 주세요.", field="ho"
+                    )
+                unit = same[0]["_source"]
+                if (
+                    (
+                        unit.get("mgmUpperBldrgstPk")
+                        and str(unit["mgmUpperBldrgstPk"]) != str(title_pk)
+                    )
+                    or not _unnumbered(unit.get("dongNm"), unit.get("bldNm"))
+                    or (
+                        unit.get("roadAddr")
+                        and _road_key(unit["roadAddr"]) != _road_key(req.road_addr)
+                    )
+                ):
+                    raise FlowError(
+                        "not_found", "해당 주소의 호수를 확인해 주세요.", field="ho"
+                    )
             expos_pk, recap_pk = self._match_ho(ehits, req.ho)
             if expos_pk is None:
                 raise FlowError("not_found", "입력한 호를 찾지 못했습니다.", field="ho")
@@ -1101,6 +1192,15 @@ class SeumteoFlow:
             if not elist:
                 raise FlowError("not_found", "전유부 정보를 확인하지 못했습니다.")
             e0 = elist[0]
+            if req.dong_absent and (
+                len(elist) != 1
+                or (e0.get("hoNm") and _norm_unit(e0["hoNm"]) != _norm_unit(req.ho))
+                or (
+                    e0.get("roadAddr")
+                    and _road_key(e0["roadAddr"]) != _road_key(req.road_addr)
+                )
+            ):
+                raise FlowError("not_found", "입력한 호수를 확인해 주세요.", field="ho")
             exclusive_area = e0.get("totArea")
             dong_nm = e0.get("dongNm")
             loc = _loc_from(e0)
@@ -1111,11 +1211,31 @@ class SeumteoFlow:
                 self._r01_body(title_pk, unt),
             )
             self._check_cais(r01t)
+            if req.dong_absent and len(r01t.get("jibunAddr") or []) != 1:
+                raise FlowError(
+                    "not_found",
+                    "해당 주소의 표제부를 확인할 수 없어요.",
+                    field="address",
+                )
             trow = (r01t.get("jibunAddr") or [{}])[0]
+            if (
+                req.dong_absent
+                and trow.get("roadAddr")
+                and _road_key(trow["roadAddr"]) != _road_key(req.road_addr)
+            ):
+                raise FlowError(
+                    "not_found", "표제부의 주소를 확인해 주세요.", field="address"
+                )
             dong_nm = trow.get("dongNm")
             main_prpos = trow.get("mainPrposNm")
             loc = _loc_from(trow)
 
+        if req.dong_absent and not _unnumbered(dong_nm, loc.get("bldNm")):
+            raise FlowError(
+                "not_found",
+                "대장에 동 구분이 있어요. 동을 확인해 주세요.",
+                field="dong",
+            )
         return {
             **shared,
             "expos_pk": expos_pk,
@@ -1736,7 +1856,10 @@ class SeumteoFlow:
                 if value:
                     detail_list.append({"resType": label, "resContents": value})
             households = _heading_households(
-                pdf_pages, requested=req.dong, issued=t.get("dong_nm") or t.get("es_dong_nm")
+                pdf_pages,
+                requested=req.dong,
+                issued=t.get("dong_nm") or t.get("es_dong_nm"),
+                single_name=t.get("bld_nm") if req.dong_absent else None,
             )
             if households is not None:
                 detail_list.append({"resType": "표제부동별세대수", "resContents": str(households)})
@@ -2329,12 +2452,27 @@ _HEADING_UNITS = re.compile(
 
 
 def _heading_households(
-    pages: list[str] | None, *, requested: str, issued: str | None
+    pages: list[str] | None,
+    *,
+    requested: str,
+    issued: str | None,
+    single_name: str | None = None,
 ) -> int | None:
     dong = _norm_unit(requested).upper()
-    if not pages or not _is_dong_designation(dong):
+    single = re.sub(r"\s+", "", single_name or "")
+    if not pages:
         return None
-    if issued and _norm_unit(issued).upper() != dong:
+    if single:
+        if (
+            dong
+            or not _unnumbered(issued, single)
+            or _is_dong_designation(_norm_unit(single))
+            or single.endswith("동")
+        ):
+            return None
+    elif not _is_dong_designation(dong) or (
+        issued and _norm_unit(issued).upper() != dong
+    ):
         return None
     title = re.sub(r"\s+", "", "\n".join(pages))
     # 동별 표제부에도 별표 항목 작성 안내에 ‘총괄표제부’가 인쇄된다.
@@ -2350,7 +2488,14 @@ def _heading_households(
             # 명칭 + 동 바로 뒤의 '호수/가구수/세대수'. 동을 다른 쪽 이력에서 빌리지 않는다.
             prefix = re.sub(r"\s+", "", text[max(0, match.start() - 180) : match.start()])
             name = prefix.rpartition("명칭")[2].rstrip(")）")
-            if "명칭" not in prefix or not re.search(
+            if single:
+                # The issued page must name this exact building in the title block.
+                if not is_heading or not any(
+                    prefix.endswith("명칭" + single + suffix)
+                    for suffix in ("", "동명칭없음", "동명없음")
+                ):
+                    return None
+            elif "명칭" not in prefix or not re.search(
                 rf"(?<![0-9A-Z])제?0*{re.escape(dong)}동$", name.upper()
             ):
                 return None

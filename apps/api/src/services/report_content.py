@@ -78,6 +78,8 @@ def address_fingerprint(address: dict[str, Any] | None) -> str:
     이어붙인 문자열로 버전을 가른다.
     """
 
+    from .unit_address import dong_absent
+
     if not isinstance(address, dict):
         return ""
     parts = [
@@ -90,6 +92,8 @@ def address_fingerprint(address: dict[str, Any] | None) -> str:
             "unit_ho",
         )
     ]
+    if dong_absent(address):
+        parts.append("dong_absent")
     return "|".join(parts).strip("|")
 
 

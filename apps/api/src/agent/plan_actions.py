@@ -43,6 +43,7 @@ class PlanAction:
     dong: str | None = None
     ho: str | None = None
     line: str | None = None
+    dong_absent: bool = False
     review: dict[str, Any] | None = None
 
 
@@ -63,14 +64,28 @@ _ASK_PLAN = re.compile(
 _UNKNOWN_UNIT = re.compile(
     r"[.,]?\s*호수(?:는|를)?\s*(?:아직\s*)?(?:몰라요|모릅니다|모르겠어요)[.!]?$"
 )
+_NO_DONG = re.compile(
+    r"(?:(?:저희|우리)\s*(?:집|아파트)(?:은|는)?\s*)?"
+    r"동(?:\s*구분)?(?:이|은)?\s*(?:없어요|없습니다|없고요?|없는데요?|없음|없는\s*아파트(?:예요|입니다))"
+    r"(?:[.,!]\s*|\s+|$)"
+)
 
 
 def _unit_reply(text: str | None, revision: Any) -> PlanAction | None:
     if not isinstance(revision, str) or not re.fullmatch("[a-f0-9]{64}", revision):
         return None
+    return _parse_unit(text, revision=revision)
+
+
+def _parse_unit(text: str | None, *, revision: str | None) -> PlanAction | None:
     message = unit_address.normalize(text)
     if not message or len(message) > 80:
         return None
+    absent = _NO_DONG.match(message)
+    if absent:
+        message = message[absent.end() :].strip()
+        if not message:
+            return PlanAction("unit_reply", revision=revision, dong_absent=True)
     # "04라인이요. 호수는 아직 몰라요." supplies a line and never a unit.
     if "라인" in message:
         message = _UNKNOWN_UNIT.sub("", message)
@@ -86,17 +101,29 @@ def _unit_reply(text: str | None, revision: Any) -> PlanAction | None:
         or (match["line"] and not line)
     ):
         return None
-    return PlanAction("unit_reply", revision=revision, dong=dong, ho=ho, line=line)
+    if absent and (dong or not (ho or line)):
+        return None
+    return PlanAction(
+        "unit_reply",
+        revision=revision,
+        dong=dong,
+        ho=ho,
+        line=line,
+        dong_absent=bool(absent),
+    )
 
 
 def _complete_unit(action: PlanAction, previous: dict[str, Any]) -> PlanAction | None:
     """Typed replies fill blanks for the same home. Use the card to switch homes."""
     dong = unit_address.dong_number(previous.get("building_dong"))
+    absent = unit_address.dong_absent(previous)
     ho = unit_address.unit_number(previous.get("unit_ho"))
     line = unit_address.line(previous)
     given_line = action.ho[-2:] if action.ho else action.line
     if (
         (previous.get("building_dong") and not dong)
+        or (absent and action.dong)
+        or (dong and action.dong_absent)
         or (previous.get("unit_ho") and not ho)
         or (dong and action.dong and action.dong != dong)
         or (ho and action.ho and action.ho != ho)
@@ -106,6 +133,7 @@ def _complete_unit(action: PlanAction, previous: dict[str, Any]) -> PlanAction |
     return replace(
         action,
         dong=action.dong or dong,
+        dong_absent=action.dong_absent or absent,
         ho=action.ho or ho,
         line=None if action.ho or ho else action.line or line,
     )
@@ -116,17 +144,23 @@ def _unit_action(text: str | None, pick: dict[str, Any]) -> PlanAction | None:
     if not isinstance(revision, str) or not re.fullmatch("[a-f0-9]{64}", revision):
         return None
     dong = unit_address.dong_number(pick.get("building_dong"))
-    if not dong or dong != pick.get("building_dong"):
+    absent = pick.get("dong_absent") is True
+    if not absent and (not dong or dong != pick.get("building_dong")):
         return None
     ho = unit_address.unit_number(pick.get("unit_ho"))
     line = unit_address.line_number(pick.get("unit_line"))
-    keys = {"address_revision", "building_dong"}
+    keys = {"address_revision", "dong_absent" if absent else "building_dong"}
+    prefix = "동 구분이 없어요." if absent else f"{dong}동"
     if ho and pick.keys() == keys | {"unit_ho"} and ho == pick["unit_ho"]:
-        if text == f"{dong}동 {ho}호예요. 건축물대장도 확인해 주세요.":
-            return PlanAction("unit", revision=revision, dong=dong, ho=ho)
+        if text == f"{prefix} {ho}호예요. 건축물대장도 확인해 주세요.":
+            return PlanAction(
+                "unit", revision=revision, dong=dong, ho=ho, dong_absent=absent
+            )
     if line and pick.keys() == keys | {"unit_line"} and line == pick["unit_line"]:
-        if text == f"{dong}동 {line}라인의 준공도면을 찾아 주세요.":
-            return PlanAction("unit", revision=revision, dong=dong, line=line)
+        if text == f"{prefix} {line}라인의 준공도면을 찾아 주세요.":
+            return PlanAction(
+                "unit", revision=revision, dong=dong, line=line, dong_absent=absent
+            )
     return None
 
 
@@ -159,6 +193,8 @@ def plan_action(text: str | None, metadata: dict[str, Any] | None) -> PlanAction
         # search hit, issue a register, or attach a sheet on the resident's behalf.
         reply = unit_address.normalize(text)
         if reply and len(reply) <= 80:
+            if _NO_DONG.match(reply) and (draft := _parse_unit(reply, revision=None)):
+                return PlanAction("resume_address", dong_absent=True, line=draft.line)
             match = _UNIT_REPLY.fullmatch(_UNKNOWN_UNIT.sub("", reply))
             if _ASK_PLAN.fullmatch(reply):
                 return PlanAction("resume_address")
@@ -271,12 +307,13 @@ async def handle_plan_action(
             if not completed:
                 return "앞서 입력한 세대와 달라요. 동·호수 입력란에서 수정해 주세요."
             action = completed
-            if not action.dong:
-                missing_unit = "몇 동인지 알려 주세요."
+            if not (action.dong or action.dong_absent):
+                missing_unit = "몇 동인지 알려 주세요. 동이 없으면 ‘동 구분이 없어요’를 선택해 주세요."
             elif not (action.ho or action.line):
                 missing_unit = "호수나 라인을 알려 주세요."
             if (
                 action.dong == unit_address.dong_number(previous.get("building_dong"))
+                and action.dong_absent == unit_address.dong_absent(previous)
                 and action.ho == unit_address.unit_number(previous.get("unit_ho"))
                 and (action.ho or action.line == unit_address.line(previous))
             ):
@@ -284,9 +321,15 @@ async def handle_plan_action(
                     missing_unit
                     or "이미 입력한 세대예요. 수정하려면 동·호수 입력란을 이용해 주세요."
                 )
+        if action.dong_absent and not unit_address.selectable_road(
+            previous.get("road_address")
+        ):
+            return "동 구분이 없으면 주소 변경에서 도로명주소를 선택해 주세요."
         identity = dict(previous.get("building_identity") or {})
-        for key in ("building_dong", "unit_ho", "unit_line"):
+        for key in ("building_dong", "unit_ho", "unit_line", "dong_absent"):
             identity.pop(key, None)
+        if action.dong_absent:
+            identity["dong_absent"] = True
         if action.line:
             identity["unit_line"] = action.line
         unit_fields: dict[str, Any] = {
@@ -314,7 +357,7 @@ async def handle_plan_action(
                 owner_user_id=owner_user_id,
                 owner_is_anonymous=owner_is_anonymous,
                 road_addr=updated["road_address"],
-                dong=updated["building_dong"],
+                dong=updated.get("building_dong") or "",
                 ho=updated["unit_ho"],
                 retry=action.kind == "unit",
             )
@@ -392,9 +435,13 @@ async def handle_plan_action(
     if action.kind == "start":
         return "지역과 아파트 이름으로 우리 집 주소를 선택해 주세요."
     if action.kind == "resume_address":
+        if action.dong_absent:
+            return "주소를 먼저 선택한 뒤 ‘동 구분이 없어요’를 체크해 주세요."
         if action.line:
             return f"{int(action.line)}호 라인으로 찾으려면 주소를 먼저 선택해 주세요."
         return "먼저 우리 집 주소를 선택해 주세요."
     if result.get("unit_required"):
-        return missing_unit or "동과 호수 또는 라인을 입력하면 준공도면을 찾아볼게요."
+        return (
+            missing_unit or "호수 또는 라인을 확인하고 ‘준공도면 찾기’를 눌러 주세요."
+        )
     return "준공도면이 나오면 방 배치와 좌우 방향을 확인해 주세요."

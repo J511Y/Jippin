@@ -75,7 +75,8 @@ export function WorkFloorplans({ sessionId, revision, addressOptions, disabled, 
   const address = session?.address;
   const location = address ? [
     address.apartment_name,
-    address.building_dong?.replace(/동$/, '') && address.building_dong.replace(/동$/, '') + '동',
+    address.building_dong?.replace(/동$/, '') ? address.building_dong.replace(/동$/, '') + '동'
+      : address.building_identity?.dong_absent ? '동 구분 없음' : null,
     address.unit_ho ? address.unit_ho.replace(/호$/, '') + '호'
       : address.building_identity?.unit_line ? address.building_identity.unit_line + '라인' : null
   ].filter(Boolean).join(' ') : null;

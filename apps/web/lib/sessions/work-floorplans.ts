@@ -4,13 +4,18 @@ import { z } from 'zod';
 import { apiClient } from '@/lib/api-client';
 import type { FloorplanAssetResponse } from './api';
 
+type BuildingChoice =
+  | { building_dong: string; dong_absent?: never }
+  | { dong_absent: true; building_dong?: never };
+type UnitChoice = { address_revision: string } & BuildingChoice &
+  ({ unit_ho: string; unit_line?: never } | { unit_line: string; unit_ho?: never });
+
 // Each automatic action must match the choices in the resident's visible message.
 export type WorkAddressChoice =
   | { road_address: string; apartment_name?: string }
   | { reply_to_address: string }
   | { awaiting_address: true }
-  | { address_revision: string; building_dong: string; unit_ho: string }
-  | { address_revision: string; building_dong: string; unit_line: string }
+  | UnitChoice
   | { review: { revision: string; answers: Record<string, string> } };
 
 // 도면 검색 응답은 메모리에서만 쓴다. 미리보기와 선택 토큰은 채팅이나 URL로 보내지 않는다.

@@ -59,6 +59,7 @@ class Address(BaseModel):
     jibun_address: TEXT | None = None
     apartment_name: TEXT | None = None
     building_dong: TEXT | None = None
+    dong_absent: bool = Field(default=False, strict=True)
     unit_ho: TEXT | None = None
     unit_line: TEXT | None = None
 
@@ -186,7 +187,14 @@ def parameters(address: Address) -> dict | None:
     dong = dong_number(address.building_dong)
     ho = unit_number(address.unit_ho)
     line = line_number(address.unit_line)
-    if not dong or (address.unit_ho and not ho) or (address.unit_line and not line):
+    if address.dong_absent:
+        if address.building_dong or not roads or not words[-2].endswith(("로", "길")):
+            return None
+        # Never match an unnumbered building by a shared parcel or name.
+        lots = []
+    elif not dong:
+        return None
+    if (address.unit_ho and not ho) or (address.unit_line and not line):
         return None
     if ho:
         if line and line != ho[-2:]:
@@ -224,6 +232,13 @@ def matches(row: dict, params: dict) -> bool:
     # Also check the returned row. A stale or incompatible bridge cannot
     # promote an apartment-only match, a different building or a different line.
     ho = unit_number(row.get("ho"))
+    if params["dong"] is None and (
+        not params["roads"]
+        or row.get("block_conflict") is not False
+        or normalize(row.get("dong"))
+        or not (normalize(row.get("road_addr")) or normalize(row.get("road1")))
+    ):
+        return False
     if (
         not ho
         or ho[-2:] != params["line"]

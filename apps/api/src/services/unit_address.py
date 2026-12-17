@@ -91,8 +91,26 @@ def has_address(address: dict[str, Any]) -> bool:
     return any(normalize(address.get(k)) for k in ("road_address", "jibun_address"))
 
 
+def dong_absent(address: dict[str, Any]) -> bool:
+    """Only an explicit resident choice can identify a building without a dong."""
+    identity = address.get("building_identity")
+    return (
+        isinstance(identity, dict)
+        and identity.get("dong_absent") is True
+        and address.get("building_dong") in (None, "")
+    )
+
+
+def has_building(address: dict[str, Any]) -> bool:
+    identity = address.get("building_identity")
+    if isinstance(identity, dict) and "dong_absent" in identity:
+        # Do not let a malformed flag turn an empty dong into a wildcard.
+        return dong_absent(address) and selectable_road(address.get("road_address"))
+    return bool(dong_number(address.get("building_dong")))
+
+
 def can_search(address: dict[str, Any]) -> bool:
-    if not has_address(address) or not dong_number(address.get("building_dong")):
+    if not has_address(address) or not has_building(address):
         return False
     if address.get("unit_ho") and not unit_number(address["unit_ho"]):
         return False
@@ -102,6 +120,6 @@ def can_search(address: dict[str, Any]) -> bool:
 def can_issue(address: dict[str, Any]) -> bool:
     return bool(
         normalize(address.get("road_address"))
-        and dong_number(address.get("building_dong"))
+        and has_building(address)
         and unit_number(address.get("unit_ho"))
     )
