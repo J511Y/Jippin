@@ -48,11 +48,17 @@ export interface FloorplanDropInputProps {
   withAsterisk?: boolean;
   /** 빈 상태 안내 문구. */
   prompt?: string;
+  /** 세션에서 별도로 표시한 업로드 실패 안내. */
+  feedbackId?: string;
+  /** 오류 시 같은 사진으로 재시도하는 동작. 파일 고르기와 구분한다. */
+  retryAction?: ReactNode;
   /** 빈 상태 보조 힌트(형식·용량). 기본: 형식 + 용량 상한. */
-  hint?: string;
+  hint?: ReactNode;
   /** 다루는 대상 이름 — 래퍼 label 이 없는 사용처(카드)에서 선택/바꾸기 버튼의 접근성 이름을
    *  "<subject> 선택"/"<subject> 바꾸기" 로 짓는다. label 이 있으면 label 로 이름 짓는다. */
   subject?: string;
+  /** 선택 즉시 전송하는 세션에서만 사용하는 사진 선택/교체 UI. */
+  instant?: boolean;
   /** 시각 밀도 — 카드 안에서는 sm. */
   size?: 'sm' | 'md';
 }
@@ -100,6 +106,9 @@ export function FloorplanDropInput({
   prompt = '평면도 이미지를 여기에 끌어다 놓거나, 눌러서 선택하세요',
   hint,
   subject = '평면도 이미지',
+  instant = false,
+  feedbackId,
+  retryAction,
   size = 'md'
 }: FloorplanDropInputProps) {
   const inputId = useId();
@@ -113,7 +122,7 @@ export function FloorplanDropInput({
   const pickerId = useId();
   const changeId = useId();
   const describedBy =
-    [description != null ? descriptionId : null, error ? errorId : null, value ? null : hintId]
+    [feedbackId, description != null ? descriptionId : null, error ? errorId : null, value ? null : hintId]
       .filter(Boolean)
       .join(' ') || undefined;
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -151,9 +160,15 @@ export function FloorplanDropInput({
 
   function pick(file: File | null | undefined) {
     if (!file) return;
-    const problem = validateFloorplanFile(file, maxBytes);
+    if (disabled) return;
+    const problem = instant && !file.size
+      ? '빈 파일은 올라가지 않아요. 다른 사진을 골라 주세요.'
+      : validateFloorplanFile(file, maxBytes);
     if (problem) {
-      onReject?.(problem);
+      if (instant) inputRef.current?.parentElement?.querySelector('button')?.focus();
+      onReject?.(!instant || !file.size ? problem : !file.type.startsWith('image/')
+        ? '이미지 파일만 첨부할 수 있어요. 이 파일은 올리지 않았으니 JPG나 PNG 사진을 골라 주세요.'
+        : '파일이 커서 올리지 못했어요. ' + formatBytes(maxBytes) + ' 이하로 줄여 다시 골라 주세요.');
       return;
     }
     onChange(file);
@@ -210,11 +225,12 @@ export function FloorplanDropInput({
     <Box
       className="jippin-dropzone"
       data-testid="floorplan-dropzone"
+      data-instant={instant || undefined}
       data-size={size}
       data-dragging={dragging || undefined}
       data-filled={value ? true : undefined}
       data-disabled={disabled || undefined}
-      onClick={openPicker}
+      onClick={(event) => { if (event.target !== inputRef.current) openPicker(); }}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -229,7 +245,30 @@ export function FloorplanDropInput({
         disabled={disabled}
         onChange={handleInputChange}
       />
-      {value ? (
+      {instant && value ? (
+        <Stack gap="sm" className="chat-photo__file">
+          <Group gap="sm" wrap="nowrap">
+            {previewUrl && (
+              // eslint-disable-next-line @next/next/no-img-element -- 로컬 미리보기 URL은 선택이 바뀔 때 해제한다.
+              <img src={previewUrl} alt="" className="jippin-dropzone__thumb" />
+            )}
+            <div>
+              <Text size="sm" fw={600} truncate="end">{value.name}</Text>
+              <Text c="var(--jippin-brand-copy)" size="sm">{formatBytes(value.size)}</Text>
+            </div>
+          </Group>
+          {(retryAction || !disabled) && (
+            <Group gap="sm" className="chat-photo__retry">
+              {retryAction}
+              {!disabled && (
+                <Button variant="outline" type="button" size="md" px="sm" h={48} aria-describedby={describedBy}>
+                  다른 사진으로
+                </Button>
+              )}
+            </Group>
+          )}
+        </Stack>
+      ) : value ? (
         <Group gap="sm" wrap="nowrap" align="center">
           {previewUrl ? (
             // eslint-disable-next-line @next/next/no-img-element -- 로컬 object URL 미리보기(next/image 비대상)
@@ -273,6 +312,14 @@ export function FloorplanDropInput({
             onClick={handleClear}
           />
         </Group>
+      ) : instant ? (
+        <Stack gap="xs" align="center">
+          <IconPhotoUp size={28} aria-hidden />
+          <Button type="button" size="md" mih={48} disabled={disabled} aria-describedby={describedBy}>
+            {dragging ? '여기에 놓기' : '사진 고르기'}
+          </Button>
+          <Text id={hintId} size="xs" ta="center" c="var(--jippin-brand-copy)">{resolvedHint}</Text>
+        </Stack>
       ) : (
         <Stack gap="xs" align="center" className="jippin-dropzone__empty">
           <span className="jippin-dropzone__icon" aria-hidden>

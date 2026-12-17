@@ -10,6 +10,7 @@
  */
 
 import { ActionIcon, Alert, Box, Button, Group, Loader, Stack, Text } from '@mantine/core';
+import { useFocusTrap } from '@mantine/hooks';
 import {
   IconAlertTriangle,
   IconArrowDown,
@@ -23,7 +24,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { awaitingAddressPick } from '@/components/a2ui/presentation';
-import { ChatActionsProvider, isSessionSnapshot } from '@/components/agent/chat-actions';
+import { ChatActionsProvider, isSessionSnapshot, type AnswerDraft, type SelectionDraft } from '@/components/agent/chat-actions';
 import { trackPrecheckSessionStart } from '@/lib/analytics/sessions-funnel';
 import { ensureAnonymousSession } from '@/lib/leads/ensure-anonymous-session';
 import { useAgentStream } from '@/lib/agent/useAgentStream';
@@ -34,7 +35,8 @@ import { USAGE_GUIDE_URLS } from '@/lib/site';
 import { MessageComposer } from './MessageComposer';
 import { MessageThread } from './MessageThread';
 import { PlanAddressLookup } from './PlanAddressLookup';
-import { PlanPanel } from './PlanPanel';
+import { ConversationContext, planLineOf } from './ConversationContext';
+import { FollowUpQuestions } from './FollowUpQuestions';
 import { ReviewPanel } from './ReviewPanel';
 
 const AGENT_ENABLED = process.env.NEXT_PUBLIC_AGENT_ENABLED === 'true';
@@ -45,7 +47,7 @@ type Entry = 'example' | 'typed' | 'address';
 
 const EXAMPLE_QUESTIONS = [
   '발코니를 확장하고 싶어요',
-  '거실 벽을 허물고 싶어요',
+  '거실 벽을 철거하고 싶어요',
   '도면이 없어요. 어떻게 시작하나요?'
 ];
 
@@ -89,11 +91,21 @@ function Conversation({
   pendingFirstMessage?: FirstMessage | null;
   onConsumePending?: () => void;
 }) {
-  const { messages, streamingText, activity, plan, status, error, send, historyState } =
-    useAgentStream(sessionId);
   // undefined = 첫 조회 중, null = 확인 실패. 첨부·리포트·단계는 같은 응답에서만 읽는다.
   const initial = initialSession && isSessionSnapshot(initialSession, sessionId) ? initialSession : undefined;
   const [sessionRow, setSessionRow] = useState<SessionResponse | null | undefined>(initial);
+  const [expandedPlan, showPlan] = useState<string | null>(null);
+  const scrollBeforePlan = useRef<number | null>(null);
+  const [selection, setSelectionDraft] = useState<SelectionDraft | null>(null);
+  const [answer, setAnswerDraft] = useState<AnswerDraft | null>(null);
+  const trap = useFocusTrap(!!expandedPlan);
+  const {
+    messages, streamingText, activity, plan, status, error, send, historyState,
+    stop, stopping, stopNotice
+  } = useAgentStream(sessionId, {
+    planLine: sessionRow?.work_attached ? planLineOf(sessionRow.address) : '',
+    assetId: sessionRow?.selected_floorplan_asset_id
+  });
   const hasAddress = sessionRow ? Boolean(sessionRow.address_id) && sessionRow.work_can_search !== false : undefined;
   const hasConsultation = sessionRow?.status === 'handoff';
   const hasReport = sessionRow?.has_report;
@@ -102,7 +114,6 @@ function Conversation({
   const choosingAddress = useMemo(() => awaitingAddressPick(messages), [messages]);
 
   const busy = status === 'streaming';
-  const hasPlan = plan.length > 0;
   useLayoutEffect(() => {
     if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'instant' });
   }, [sessionId]);
@@ -114,12 +125,28 @@ function Conversation({
   const lastId = useRef<string | undefined>(undefined);
   const [atBottom, setAtBottom] = useState(true);
   const recomputeAtBottom = useCallback(() => {
+    if (scrollBeforePlan.current !== null) return;
     const el = scrollRef.current;
     if (!el) return;
     // 임계값 80px — 거의 바닥이면 버튼을 숨겨 깜빡임을 막는다.
     following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     setAtBottom(following.current);
   }, []);
+  const setExpandedPlan = useCallback((id: string | null) => {
+    if (id) scrollBeforePlan.current = scrollRef.current?.scrollTop ?? null;
+    showPlan(id);
+  }, []);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (expandedPlan) {
+      el.scrollTop = 0;
+    } else if (scrollBeforePlan.current !== null) {
+      el.scrollTop = scrollBeforePlan.current;
+      scrollBeforePlan.current = null;
+      recomputeAtBottom();
+    }
+  }, [expandedPlan, recomputeAtBottom]);
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -132,6 +159,7 @@ function Conversation({
   // 직접 질문을 보내거나 하단에 있을 때만 대화 영역 내부를 따라간다.
   const last = messages.at(-1);
   const followThread = useCallback(() => {
+    if (expandedPlan) return;
     const el = scrollRef.current;
     if (el && following.current) {
       // 긴 도구가 나타날 때 마지막 업로드 버튼까지 따라가면, 정작 맨 위의
@@ -146,7 +174,7 @@ function Conversation({
       }
     }
     recomputeAtBottom();
-  }, [recomputeAtBottom]);
+  }, [recomputeAtBottom, expandedPlan]);
   useLayoutEffect(() => {
     if (last?.role === 'user' && last.id !== lastId.current) following.current = true;
     lastId.current = last?.id;
@@ -231,6 +259,7 @@ function Conversation({
         sessionId,
         session: sessionRow ?? undefined,
         sendMessage: send,
+        expandedPlan, setExpandedPlan, setSelectionDraft, setAnswerDraft,
         busy,
         refreshSession,
         selectedFloorplanAssetId,
@@ -239,7 +268,19 @@ function Conversation({
         floorplanReplaced
       }}
     >
-      <Box className="chat-shell">
+      <Box
+        ref={trap} className="chat-shell"
+        data-full-plan={!!expandedPlan || undefined}
+        role={expandedPlan ? 'dialog' : undefined}
+        aria-modal={expandedPlan ? true : undefined}
+        aria-label={expandedPlan ? '크게 연 도면과 대화' : undefined}
+        onKeyDown={(event) => {
+          if (!expandedPlan || event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          setExpandedPlan(null);
+          event.currentTarget.querySelector<HTMLElement>('[data-close-plan]')?.focus({ preventScroll: true });
+        }}
+      >
         <Box className="chat-main">
           {hasReport === true ? (
             <Box className="chat-report-banner chat-column" role="status" aria-live="polite">
@@ -286,14 +327,6 @@ function Conversation({
                   <Text size="sm" c="dimmed">대화를 불러오고 있어요.</Text>
                 </Group>
               ) : null}
-              {/* 진행 계획은 모바일에서만 접이식으로 노출한다. PC에서는 채팅 폭을
-                  온전히 사용하도록 부모와 PlanPanel 양쪽에서 숨긴다. */}
-              {hasPlan && busy ? (
-                <Box className="plan-mobile-bar">
-                  <PlanPanel plan={plan} />
-                </Box>
-              ) : null}
-
               <MessageThread
                 messages={messages}
                 awaitingSession={!sessionRow || (historyState === 'loading' && messages.length === 0)}
@@ -301,7 +334,8 @@ function Conversation({
                   ? initial.selected_floorplan_asset_id : undefined}
                 streamingText={streamingText}
                 activity={activity}
-                streaming={busy}
+                streaming={busy && !stopping}
+                plan={plan}
                 error={error}
               />
               {sessionRow === null && !busy ? (
@@ -317,14 +351,28 @@ function Conversation({
               ) : sessionRow === undefined && !busy && historyState === 'ready' && messages.length > 0 ? (
                 <Text role="status">검토 상태를 확인하고 있어요.</Text>
               ) : null}
-              <ReviewPanel />
+              <ReviewPanel picking={Boolean(selection && selection.asset === selectedFloorplanAssetId)} />
+              {stopping || stopNotice ? (
+                <Text size="sm" role="status" className="chat-stop-notice">
+                  {stopping ? '답변을 멈추고 있어요.' : stopNotice}
+                </Text>
+              ) : null}
+              {!busy && !error && !stopNotice && !choosingAddress && sessionRow && historyState === 'ready' && (
+                <FollowUpQuestions last={last} session={sessionRow} send={send} />
+              )}
             </Box>
           </Box>
 
           <Box className="chat-dock">
             <Box className="chat-column">
+              {!choosingAddress && sessionRow && (
+                <ConversationContext session={sessionRow} draft={selection} answer={selection ? null : answer} />
+              )}
               <MessageComposer
+                onStop={stop}
+                stopping={stopping}
                 onSend={(text) => {
+                  if (expandedPlan) setExpandedPlan(null);
                   // Keep the resident's words intact. Only the server reads the unit
                   // and checks that this is still the address shown when they replied.
                   const revision = sessionRow?.work_detail_revision;
@@ -354,7 +402,7 @@ function Conversation({
                 <Text size="xs" c="var(--jippin-brand-copy)">
                   시공 전에는 전문가 확인이 필요해요.
                 </Text>
-                {!atBottom && (
+                {!atBottom && !expandedPlan && (
                   <ActionIcon
                     className="chat-scroll-btn"
                     onClick={scrollToBottom}
@@ -448,7 +496,7 @@ function Compose({
                 focusOnMount={mode === 'back' || Boolean(initialQuestion)}
                 busy={starting}
                 variant="compose"
-                placeholder="예) 거실 벽을 허물어도 될까요?"
+                placeholder="예) 거실 벽을 철거해도 될까요?"
                 examples={EXAMPLE_QUESTIONS}
               />
             )}

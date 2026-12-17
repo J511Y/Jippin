@@ -56,7 +56,7 @@ describe('FloorplanRequestCard 재업로드 판정 (#floorplan-request-prior-ass
     );
     // 잠겨도 재제출 탈출구는 항상 있다.
     expect(
-      screen.getByRole('button', { name: '다른 도면으로 다시 올리기' })
+      screen.getByRole('button', { name: '다른 사진으로 바꾸기' })
     ).toBeTruthy();
   });
 
@@ -67,7 +67,7 @@ describe('FloorplanRequestCard 재업로드 판정 (#floorplan-request-prior-ass
     render(<Card payload={{ prior_asset_id: 'asset-1', reason: '다른 도면 필요' }} />);
 
     await waitFor(() => expect(apiMocks.getSession).toHaveBeenCalledTimes(1));
-    expect(screen.getByText('평면도를 올려 주세요')).toBeTruthy();
+    expect(screen.getByText('평면도 사진을 올려 주세요')).toBeTruthy();
     expect(screen.queryByText('도면 첨부 완료')).toBeNull();
     // 세션에 도면이 이미 있으니 "새 도면이 기존 도면을 대체" 안내가 붙는다.
     await waitFor(() =>
@@ -99,18 +99,18 @@ describe('FloorplanRequestCard 재업로드 판정 (#floorplan-request-prior-ass
     );
   });
 
-  it("'다른 도면으로 다시 올리기'를 누르면 업로드 폼이 다시 열린다(재제출)", async () => {
+  it("'다른 사진으로 바꾸기'를 누르면 업로드 폼이 다시 열린다(재제출)", async () => {
     apiMocks.getSession.mockResolvedValueOnce({
       id: 'session-1', selected_floorplan_asset_id: 'asset-1'
     });
     render(<Card payload={{}} />);
 
     const reopen = await screen.findByRole('button', {
-      name: '다른 도면으로 다시 올리기'
+      name: '다른 사진으로 바꾸기'
     });
     fireEvent.click(reopen);
 
-    expect(screen.getByText('평면도를 올려 주세요')).toBeTruthy();
+    expect(screen.getByText('평면도 사진을 올려 주세요')).toBeTruthy();
     expect(
       screen.getByText('새 도면을 올리면 이전 도면 대신 새 도면으로 다시 분석해요.')
     ).toBeTruthy();
@@ -148,7 +148,7 @@ describe('FloorplanRequestCard 형제 카드 동기화 (#floorplan-cards-broadca
         screen.getByText('새 도면을 올리면 이전 도면 대신 새 도면으로 다시 분석해요.')
       ).toBeTruthy()
     );
-    expect(screen.getByText('평면도를 올려 주세요')).toBeTruthy();
+    expect(screen.getByText('평면도 사진을 올려 주세요')).toBeTruthy();
     expect(apiMocks.getSession).not.toHaveBeenCalled();
   });
 
@@ -156,7 +156,7 @@ describe('FloorplanRequestCard 형제 카드 동기화 (#floorplan-cards-broadca
     const view = render(
       <BroadcastCard assetId="asset-1" payload={{ prior_asset_id: 'asset-1' }} />
     );
-    expect(screen.getByText('평면도를 올려 주세요')).toBeTruthy();
+    expect(screen.getByText('평면도 사진을 올려 주세요')).toBeTruthy();
 
     // 다른 카드의 업로드 → refreshSession → 컨텍스트 값이 asset-2 로 갱신.
     view.rerender(
@@ -191,13 +191,13 @@ describe('FloorplanRequestCard 단위세대 평면도 예시 안내', () => {
     );
   }
 
-  it('업로드 폼 상태에서는 예시 도면 2장과 촬영 안내가 함께 보인다', () => {
+  it('고르는 곳과 전체·잘린 예시를 함께 보여 준다', () => {
     render(<GuideCard assetId={null} payload={{ prior_asset_id: null }} />);
 
-    expect(screen.getByText('평면도를 올려 주세요')).toBeTruthy();
+    expect(screen.getByText('평면도 사진을 올려 주세요')).toBeTruthy();
     expect(screen.getByTestId('floorplan-sample-guide')).toBeTruthy();
-    expect(screen.getAllByRole('button', { name: /크게 보기$/ })).toHaveLength(2);
-    expect(screen.getByText('단위세대 평면도 예시')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /크게 보기$/ })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: '사진 고르기' })).toBeTruthy();
   });
 
   it('첨부 완료로 잠긴 카드에는 예시 안내가 없다', async () => {
@@ -240,7 +240,7 @@ describe('FloorplanRequestCard 드래그앤드롭 업로드', () => {
       dataTransfer: { types: ['Files'], files: [file] }
     });
 
-  it('드롭존에 이미지를 놓고 제출하면 업로드 → asset 등록 → 분석 요청으로 이어진다', async () => {
+  it('드롭존에 이미지를 놓으면 별도 제출 없이 업로드 → asset 등록 → 분석 요청으로 이어진다', async () => {
     const sendMessage = vi.fn();
     uploadMocks.uploadSessionFloorplan.mockResolvedValueOnce({
       bucket: 'session-floorplans',
@@ -253,8 +253,7 @@ describe('FloorplanRequestCard 드래그앤드롭 업로드', () => {
     drop(file);
     expect(screen.getByText('plan.png')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: '도면 첨부하고 분석' }));
-    await waitFor(() =>
+        await waitFor(() =>
       expect(sendMessage).toHaveBeenCalledWith('도면을 첨부했어요. 분석해 주세요.', expect.any(Function))
     );
     expect(uploadMocks.uploadSessionFloorplan).toHaveBeenCalledWith('session-1', file);
@@ -265,6 +264,54 @@ describe('FloorplanRequestCard 드래그앤드롭 업로드', () => {
       byte_size: 1
     });
     await waitFor(() => expect(screen.getByText('도면 첨부 완료')).toBeTruthy());
+  });
+
+  it('첫 전송에 실패하면 고른 사진을 그대로 다시 보내고 성공 후에만 분석한다', async () => {
+    const sendMessage = vi.fn();
+    uploadMocks.uploadSessionFloorplan.mockRejectedValueOnce(new Error('private-location'))
+      .mockResolvedValueOnce({ bucket: 'session-floorplans', object_key: 'u/session-1/k.png',
+        content_type: 'image/png', byte_size: 1 });
+    render(<DropCard sendMessage={sendMessage} />);
+    const file = new File(['x'], 'retry.png', { type: 'image/png' });
+    drop(file);
+    expect((await screen.findByRole('alert')).textContent).toContain('고른 사진은 그대로');
+    expect(screen.queryByText(/private-location/)).toBeNull();
+    expect(screen.getByText('retry.png')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '다른 사진으로' })).toBeTruthy();
+    expect(sendMessage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '다시 올리기' }));
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
+    expect(uploadMocks.uploadSessionFloorplan).toHaveBeenLastCalledWith('session-1', file);
+    expect(apiMocks.createFloorplanAsset).toHaveBeenCalledOnce();
+  });
+
+  it('등록 응답을 잃어도 새 첨부가 확인되면 다시 업로드하거나 분석하지 않는다', async () => {
+    const sendMessage = vi.fn();
+    uploadMocks.uploadSessionFloorplan.mockResolvedValueOnce({ bucket: 'session-floorplans',
+      object_key: 'u/session-1/k.png', content_type: 'image/png', byte_size: 1 });
+    apiMocks.createFloorplanAsset.mockRejectedValueOnce(new TypeError('offline'));
+    apiMocks.getSession.mockRejectedValueOnce(new TypeError('offline')).mockResolvedValueOnce({
+      id: 'session-1', selected_floorplan_asset_id: 'registered'
+    });
+    render(<DropCard sendMessage={sendMessage} />);
+    drop(new File(['x'], 'one.png', { type: 'image/png' }));
+    const again = await screen.findByRole('button', { name: '첨부 상태 다시 확인' });
+    expect(screen.queryByRole('button', { name: '다시 올리기' })).toBeNull();
+    fireEvent.click(again);
+    expect(await screen.findByText('도면 첨부 완료')).toBeTruthy();
+    expect(apiMocks.createFloorplanAsset).toHaveBeenCalledOnce();
+    expect(uploadMocks.uploadSessionFloorplan).toHaveBeenCalledOnce();
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('빈 사진은 올리지 않고 새 사진을 고르도록 안내한다', () => {
+    const sendMessage = vi.fn();
+    render(<DropCard sendMessage={sendMessage} />);
+    drop(new File([], 'empty.png', { type: 'image/png' }));
+    expect(screen.getByRole('alert').textContent).toContain('빈 파일');
+    expect(screen.getByRole('button', { name: '사진 고르기' })).toBeTruthy();
+    expect(uploadMocks.uploadSessionFloorplan).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 
   it('이미지가 아닌 파일은 사유를 표시하고 분석·업로드·발화를 모두 막는다', () => {
@@ -298,7 +345,6 @@ describe('FloorplanRequestCard 미리보기 스텁 (simulateUploads)', () => {
     fireEvent.drop(screen.getByTestId('floorplan-dropzone'), {
       dataTransfer: { types: ['Files'], files: [new File(['x'], 'plan.png', { type: 'image/png' })] }
     });
-    fireEvent.click(screen.getByRole('button', { name: '도면 첨부하고 분석' }));
 
     await waitFor(() => expect(screen.getByText('도면 첨부 완료')).toBeTruthy());
     expect(uploadMocks.uploadSessionFloorplan).not.toHaveBeenCalled();

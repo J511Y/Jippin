@@ -14,12 +14,12 @@ export function AttachedWorkPlan({ sessionId, assetId }: Plan) {
   const [attempt, setAttempt] = useState(0);
   return (
     <>
-      <Button
-        variant="light" size="sm" px="sm" mih={44} style={{ flexShrink: 0 }}
+      <button
+        type="button" className="chat-inline-link"
         aria-haspopup="dialog" onClick={() => setOpened(true)}
       >
         도면 보기
-      </Button>
+      </button>
       <Modal
         opened={opened}
         onClose={() => setOpened(false)}

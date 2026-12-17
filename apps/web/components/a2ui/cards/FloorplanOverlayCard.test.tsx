@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from '@/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { nearestPlanTarget } from '@/lib/sessions/plan-selection';
 import { ChatActionsProvider } from '@/components/agent/chat-actions';
 
 const apiMocks = vi.hoisted(() => ({
@@ -92,7 +93,7 @@ describe('실제 도면 로드', () => {
     expect(apiMocks.getFloorplanAssetSignedUrl.mock.calls).toEqual([
       ['session-1', 'asset-1'], ['session-1', 'asset-1']
     ]);
-    expect(view.getByRole('button', { name: /검토 요청을 보냈어요/ })).toBeTruthy();
+    expect(view.getByText('1곳 검토를 요청했어요.')).toBeTruthy();
     expect(apiMocks.updateSelectedWalls).not.toHaveBeenCalled();
   });
 
@@ -107,6 +108,8 @@ describe('실제 도면 로드', () => {
 
   it('카드의 도면이 바뀌면 이전 이미지 로드 완료와 선택을 가져오지 않는다', async () => {
     const view = render(<Card payload={wallPayload} />);
+    await showPlan(view);
+    fireEvent.click(view.getByRole('button', { name: '고른 곳 바꾸기' }));
     await showPlan(view);
     expect(view.container.querySelector('polygon')).toBeTruthy();
     apiMocks.getSession.mockResolvedValueOnce({
@@ -129,6 +132,8 @@ describe('실제 도면 로드', () => {
     const retry = await view.findByRole('button', { name: '도면 다시 불러오기' });
     expect(view.container.querySelector('image')).toBeNull();
     fireEvent.click(retry);
+    await showPlan(view);
+    fireEvent.click(view.getByRole('button', { name: '고른 곳 바꾸기' }));
     await showPlan(view);
     expect(view.container.querySelector('polygon')).toBeTruthy();
   });
@@ -181,10 +186,10 @@ describe('도면의 선택 안내', () => {
     const group = await showPlan(view);
     const wall = view.getByRole('button', { name: /비내력벽 후보, 누르면/ });
     const zoom = view.getByRole('button', { name: '확대' });
-    expect(view.getByText('검토할 벽 선택')).toBeTruthy();
+    expect(view.getByText('철거하고 싶은 벽을 눌러 주세요')).toBeTruthy();
     expect(group.contains(wall)).toBe(true);
     expect(group.contains(zoom)).toBe(false);
-    expect(view.queryByText(/내력벽 후보 · 선택 불가/)).toBeNull();
+    expect(view.queryByText(/고를 수 없어요/)).toBeNull();
     expect(view.queryByText(/바깥 공기/)).toBeNull();
     fireEvent.keyDown(wall, { key: 'Enter' });
     expect(wall.getAttribute('aria-pressed')).toBe('true');
@@ -206,7 +211,7 @@ describe('도면의 선택 안내', () => {
       }]
     }} />);
     await showPlan(view);
-    expect(view.getByText('내력벽 후보 · 선택 불가')).toBeTruthy();
+    expect(view.getByText('고를 수 없어요')).toBeTruthy();
     expect(view.getByText('내력벽 후보만 표시됐어요')).toBeTruthy();
     expect(view.getByText('철거 여부는 전문가 확인이 필요해요.')).toBeTruthy();
     expect(view.queryByText(/다른 도면|올려|업로드/)).toBeNull();
@@ -230,14 +235,14 @@ describe('도면의 선택 안내', () => {
     const view = render(mount('asset-1'));
     await showPlan(view);
     expect(sendMessage).not.toHaveBeenCalled();
-    fireEvent.click(view.getByRole('button', { name: '전문가 상담' }));
+    fireEvent.click(view.getByRole('button', { name: '전문가에게 물어보기' }));
     expect(sendMessage).toHaveBeenCalledWith('전문가 확인을 받고 싶어요.');
     expect(apiMocks.updateSelectedWalls).not.toHaveBeenCalled();
 
     view.rerender(mount('asset-1', true));
-    expect(view.queryByRole('button', { name: '전문가 상담' })).toBeNull();
+    expect(view.queryByRole('button', { name: '전문가에게 물어보기' })).toBeNull();
     view.rerender(mount('new-asset'));
-    expect(view.queryByRole('button', { name: '전문가 상담' })).toBeNull();
+    expect(view.queryByRole('button', { name: '전문가에게 물어보기' })).toBeNull();
   });
 
   it('창호만 보이면 벽을 고르도록 유도하지 않고 창호 선택은 유지한다', async () => {
@@ -250,7 +255,7 @@ describe('도면의 선택 안내', () => {
     }} />);
     await showPlan(view);
     const win = await view.findByRole('button', { name: /창호, 누르면/ });
-    expect(view.getByText('검토할 창호 선택')).toBeTruthy();
+    expect(view.getByText('철거하고 싶은 창호를 눌러 주세요')).toBeTruthy();
     expect(view.getByText(/벽은 전문가 확인이 필요해요/)).toBeTruthy();
     expect(view.queryByText(/다른 도면|올려|업로드/)).toBeNull();
     fireEvent.click(win);
@@ -267,8 +272,8 @@ describe('도면의 선택 안내', () => {
       ]
     }} />);
     await showPlan(view);
-    expect(view.getByText('검토할 벽·창호 선택')).toBeTruthy();
-    expect(view.getByText('미확정 벽 · 추가 확인')).toBeTruthy();
+    expect(view.getByText('철거하고 싶은 곳을 눌러 주세요')).toBeTruthy();
+    expect(view.getByText('미확정 벽').closest('li')?.textContent).toContain('추가 확인');
     expect(view.queryByText(/창호는 점선/)).toBeNull();
     fireEvent.click(view.getByRole('button', { name: /미확정 벽, 누르면/ }));
     fireEvent.click(view.getByRole('button', { name: /창호, 누르면/ }));
@@ -331,7 +336,7 @@ describe('선택 확인과 재시도', () => {
     await showPlan(view);
     const wall = await view.findByRole('button', { name: /비내력벽 후보, 누르면/ });
     fireEvent.click(wall);
-    fireEvent.click(view.getByRole('button', { name: /선택한 1곳/ }));
+    fireEvent.click(view.getByRole('button', { name: /1곳/ }));
     await view.findByRole('alert');
     expect(wall.getAttribute('aria-pressed')).toBe('true');
     expect(sendMessage).not.toHaveBeenCalled();
@@ -350,10 +355,10 @@ describe('선택 확인과 재시도', () => {
     apiMocks.updateSelectedWalls.mockResolvedValueOnce({ selected_walls: ['wall:1'], selected_windows: [] });
     await showPlan(view);
     fireEvent.click(await view.findByRole('button', { name: /비내력벽 후보, 누르면/ }));
-    fireEvent.click(view.getByRole('button', { name: /선택한 1곳/ }));
+    fireEvent.click(view.getByRole('button', { name: /1곳/ }));
     expect((await view.findByRole('alert')).textContent).toContain('검토가 끝나지');
     expect(view.getByRole('button', { name: '다시 시도' }).hasAttribute('disabled')).toBe(false);
-    expect(view.queryByText(/검토 요청을 보냈어요/)).toBeNull();
+    expect(view.queryByText(/곳 검토를 요청했어요/)).toBeNull();
   });
 });
 
@@ -408,7 +413,7 @@ describe('FloorplanOverlayCard 도면 복원', () => {
 
     await waitFor(() =>
       expect(
-        view.getByRole('button', { name: '철거 검토 요청을 보냈어요 · 1곳' })
+        view.getByText('1곳 검토를 요청했어요.')
       ).toBeTruthy()
     );
   });
@@ -429,7 +434,7 @@ describe('FloorplanOverlayCard 도면 교체 감지 (#overlay-asset-fingerprint 
     expect(await view.findByText('이전 도면이에요')).toBeTruthy();
     expect(view.queryByRole('button')).toBeNull();
     expect(
-      view.queryByRole('button', { name: '철거 검토 요청을 보냈어요 · 1곳' })
+      view.queryByText('1곳 검토를 요청했어요.')
     ).toBeNull();
   });
 
@@ -468,13 +473,13 @@ describe('FloorplanOverlayCard 재제공(재선택) 모드 (#overlay-reshow)', (
     await showPlan(view);
 
     expect(view.getByText('거실 날개벽을 골라 주세요')).toBeTruthy();
-    expect(view.getByText('검토할 벽 다시 선택')).toBeTruthy();
+    expect(view.getByText('철거하고 싶은 벽을 다시 눌러 주세요')).toBeTruthy();
     // 이전 선택(wall:1)은 복원되지만 버튼은 '보냈어요'가 아니라 재제출 가능 상태.
     await waitFor(() =>
-      expect(view.getByRole('button', { name: '선택한 1곳 철거 검토하기' })).toBeTruthy()
+      expect(view.getByRole('button', { name: '1곳 철거 검토하기' })).toBeTruthy()
     );
     expect(
-      (view.getByRole('button', { name: '선택한 1곳 철거 검토하기' }) as HTMLButtonElement)
+      (view.getByRole('button', { name: '1곳 철거 검토하기' }) as HTMLButtonElement)
         .disabled
     ).toBe(false);
   });
@@ -487,11 +492,134 @@ describe('FloorplanOverlayCard 재제공(재선택) 모드 (#overlay-reshow)', (
     });
     const view = render(<Card payload={{ ...wallPayload, reason: '   ' }} />);
     await showPlan(view);
-    expect(view.queryByText('검토할 벽 다시 선택')).toBeNull();
+    expect(view.queryByText('철거하고 싶은 벽을 다시 눌러 주세요')).toBeNull();
     await waitFor(() =>
       expect(
-        view.getByRole('button', { name: '철거 검토 요청을 보냈어요 · 1곳' })
+        view.getByText('1곳 검토를 요청했어요.')
       ).toBeTruthy()
     );
+  });
+});
+
+describe('도면 번호와 선택 확인', () => {
+  const payload = {
+    ...wallPayload,
+    regions: [
+      ...(wallPayload.regions ?? []),
+      { region_id: 'wall:2', class_name: 'wall_other', polygon: [30, 10, 40, 10, 40, 20] },
+      { region_id: 'win:1', class_name: 'window', polygon: [30, 30, 44, 30, 44, 40] },
+      { region_id: 'rc', class_name: 'wall_reinforced_concrete', polygon: [20, 50, 20, 70, 25, 70] }
+    ]
+  };
+
+  async function openChoices() {
+    const sendMessage = vi.fn();
+    apiMocks.getSession.mockResolvedValueOnce({
+      id: 'session-1', selected_floorplan_asset_id: 'asset-1', judgment_schema: {}
+    });
+    const view = render(
+      <ChatActionsProvider value={{ sessionId: 'session-1', busy: false, sendMessage }}>
+        <FloorplanOverlayCard payload={payload} />
+      </ChatActionsProvider>
+    );
+    await showPlan(view);
+    return { view, sendMessage };
+  }
+
+  it('빈 선택으로 제출하면 첫 후보에 포커스를 주고 저장하지 않는다', async () => {
+    const { view, sendMessage } = await openChoices();
+    const submit = view.getByRole('button', { name: '철거 검토하기' });
+    expect(submit.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(submit);
+    const alert = view.getByRole('alert');
+    expect(alert.textContent).toContain('고른 곳이 없어요');
+    const first = view.getByRole('button', { name: /비내력벽 후보, 누르면/ });
+    expect(document.activeElement).toBe(first);
+    expect(first.getAttribute('aria-describedby')?.split(' ')).toContain(alert.id);
+    expect(apiMocks.updateSelectedWalls).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+    fireEvent.keyDown(first, { key: 'Enter' });
+    expect(view.queryByRole('alert')).toBeNull();
+    expect(view.getByRole('button', { name: '1곳 철거 검토하기' })).toBeTruthy();
+  });
+
+  it('범례와 같은 네 종류의 선을 그리고 내력벽은 포커스와 누름 보정 모두에서 제외한다', async () => {
+    const { view } = await openChoices();
+    expect(view.getByRole('list', { name: '고를 수 있어요' }).children).toHaveLength(3);
+    expect(view.getByRole('list', { name: '고를 수 없어요' }).children).toHaveLength(1);
+    const svg = view.getByRole('group', { name: '도면 분석 오버레이' });
+    expect(svg.querySelectorAll('.fp-touch[stroke-width="44"]')).toHaveLength(3);
+    const items = svg.querySelectorAll<SVGPolygonElement>('.fp-poly-selectable');
+    expect(items).toHaveLength(3);
+    expect([...items].map((item) => item.tabIndex)).toEqual([0, -1, -1]);
+    fireEvent.keyDown(items[0]!, { key: 'ArrowLeft' });
+    expect(document.activeElement).toBe(items[2]);
+    expect([...items].map((item) => item.tabIndex)).toEqual([-1, -1, 0]);
+    fireEvent.keyDown(items[2]!, { key: 'Home' });
+    expect(document.activeElement).toBe(items[0]);
+    expect(svg.querySelector('.fp-poly:not(.fp-poly-selectable)')?.getAttribute('pointer-events')).toBe('all');
+    // 내력벽과 선택 가능한 벽의 획이 겹치는 경계에서도 내력벽 쪽은 선택되지 않는다.
+    expect(svg.querySelectorAll('.fp-poly').item(3)).toBe(svg.querySelector('.fp-poly:not(.fp-poly-selectable)'));
+    expect(svg.querySelector('[stroke-dasharray="6 4"]')).toBeTruthy();
+    expect(svg.querySelector('[stroke-dasharray="2 3"]')).toBeTruthy();
+    expect(svg.querySelector('[stroke-width="5"] + polygon[stroke-width="1.5"]')).toBeTruthy();
+  });
+
+  it('창호부터 골라도 리포트 순서로 번호를 붙이고 빼기 후 목록, 핀, 실제 저장을 일치시킨다', async () => {
+    const { view, sendMessage } = await openChoices();
+    for (const kind of [/창호, 누르면/, /미확정 벽, 누르면/, /비내력벽 후보, 누르면/]) {
+      fireEvent.click(view.getByRole('button', { name: kind }));
+    }
+    const pins = () => [...view.container.querySelectorAll('.plan-selection__markers .plan-number')]
+      .map((pin) => pin.textContent);
+    expect(pins()).toEqual(['2', '1', '3']);
+    const remove = view.getByRole('button', { name: '2번 비내력벽 후보 빼기' });
+    fireEvent.click(remove);
+    expect(pins()).toEqual(['1', '2']);
+    expect(document.activeElement).toBe(view.getByRole('button', { name: '2번 창호 빼기' }));
+    expect(apiMocks.updateSelectedWalls).not.toHaveBeenCalled();
+    apiMocks.updateSelectedWalls.mockResolvedValueOnce({ selected_walls: ['wall:2'], selected_windows: ['win:1'] });
+    fireEvent.click(view.getByRole('button', { name: '2곳 철거 검토하기' }));
+    await view.findByText('2곳 검토를 요청했어요.');
+    expect(apiMocks.updateSelectedWalls).toHaveBeenCalledWith('session-1', ['wall:2'], ['win:1'], 'asset-1');
+    expect(sendMessage).toHaveBeenCalledOnce();
+    fireEvent.click(view.getByRole('button', { name: '고른 곳 바꾸기' }));
+    await showPlan(view);
+    expect(pins()).toEqual(['1', '2']);
+    expect(apiMocks.updateSelectedWalls).toHaveBeenCalledOnce();
+  });
+
+  it('목록을 다 비우면 도면으로 포커스가 돌아간다', async () => {
+    const { view } = await openChoices();
+    const first = view.getByRole('button', { name: /비내력벽 후보, 누르면/ });
+    fireEvent.click(first);
+    fireEvent.click(view.getByRole('button', { name: '1번 비내력벽 후보 빼기' }));
+    expect(document.activeElement).toBe(first);
+    expect(view.queryByRole('list', { name: '고른 곳' })).toBeNull();
+    expect(first.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('저장된 번호 순서가 바뀌면 대화를 시작하지 않는다', async () => {
+    const { view, sendMessage } = await openChoices();
+    fireEvent.click(view.getByRole('button', { name: /비내력벽 후보, 누르면/ }));
+    fireEvent.click(view.getByRole('button', { name: /미확정 벽, 누르면/ }));
+    apiMocks.updateSelectedWalls.mockResolvedValueOnce({ selected_walls: ['wall:2', 'wall:1'], selected_windows: [] });
+    fireEvent.click(view.getByRole('button', { name: '2곳 철거 검토하기' }));
+    expect((await view.findByRole('alert')).textContent).toContain('번호');
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(view.getByRole('button', { name: '1번 비내력벽 후보 빼기' })).toBeTruthy();
+  });
+
+  it('누름 영역이 겹치면 가장 가까운 곳만 선택하고 모호하거나 먼 곳은 건너뛴다', () => {
+    const regions = [
+      { region_id: 'first', polygon: [0, 0, 2, 0, 2, 100, 0, 100] },
+      { region_id: 'second', polygon: [40, 0, 42, 0, 42, 100, 40, 100] }
+    ];
+    expect(nearestPlanTarget(regions, -22, 50, 1)).toBe('first');
+    expect(nearestPlanTarget(regions, -23, 50, 1)).toBeNull();
+    expect(nearestPlanTarget(regions, -23, 50, 2)).toBe('first');
+    expect(nearestPlanTarget(regions, 21, 50, 1)).toBeNull();
+    expect(nearestPlanTarget(regions, 24, 50, 1)).toBe('second');
+    expect(nearestPlanTarget(regions, 39, 50, 0)).toBeNull();
   });
 });

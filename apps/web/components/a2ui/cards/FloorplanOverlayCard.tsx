@@ -14,16 +14,18 @@
  *   (경계 창호 철거) 검토용 — 외기 접촉 여부 판정은 에이전트(LLM)가 대화·도면 관찰로 내린다.
  *
  * 색·접근성: 클래스 색은 전부 CSS 토큰(`--floorplan-*`). "선택 가능/불가"를 색만이 아니라
- * **선 모양**(선택가능=점선 → 선택=흰 실선)과 **범례 라벨**(선택 가능/불가)로도 인코딩해
+ * **선 모양**(파선·점선·이중선·실선)과 **범례 라벨**(선택 가능/불가), 번호로도 인코딩해
  * 적록색맹·오독을 방지한다(WCAG 1.4.1).
  *
  * 안전 어휘(모델 카드 + BRAND): '후보/추정/검토 필요'만, '철거 가능 확정/내력벽 확정' 금지.
  */
 
 import { ActionIcon, Box, Button, Group, Loader, Stack, Text, VisuallyHidden } from '@mantine/core';
+import { useElementSize } from '@mantine/hooks';
 import {
-  IconCircleCheck,
-  IconHammer,
+  IconX,
+  IconMaximize,
+  IconMinimize,
   IconMinus,
   IconPhotoExclamation,
   IconPlus,
@@ -45,7 +47,9 @@ import {
   updateSelectedWalls
 } from '@/lib/sessions/api';
 
-import { CardHeader, CardRule, CardShell } from './CardShell';
+import { nearestPlanTarget, selectedIdsOf } from '@/lib/sessions/plan-selection';
+
+import { CardHeader, CardShell } from './CardShell';
 
 export type OverlayRegion = {
   region_id: string;
@@ -151,6 +155,71 @@ function centroidOf(poly: number[]): { x: number; y: number } {
 
 type ViewBox = { x: number; y: number; w: number; h: number };
 
+type PinCenter = { x: number; y: number };
+
+/** 화면 픽셀에서 가까운 번호를 벌리고 실제 대상까지 가는 선을 남긴다. */
+function markerCenter(anchor: PinCenter, width: number, height: number, placed: PinCenter[]) {
+  const clamp = (value: number, limit: number) => Math.max(14, Math.min(limit - 14, value));
+  let best: PinCenter = anchor;
+  let bestGap = 0;
+  for (const radius of [0, 30, 45, 60]) {
+    for (let step = 0; step < (radius ? 8 : 1); step++) {
+      const angle = Math.PI * step / 4;
+      const x = clamp(anchor.x + Math.sin(angle) * radius, width);
+      const y = clamp(anchor.y - Math.cos(angle) * radius, height);
+      const gap = Math.min(...placed.map((p) => Math.hypot(x - p.x, y - p.y)));
+      if (gap >= 29) return { x, y };
+      if (gap > bestGap) {
+        bestGap = gap;
+        best = { x, y };
+      }
+    }
+  }
+  return best;
+}
+
+function PlanMarkers({ regions, view, numbers }: {
+  regions: OverlayRegion[];
+  view: ViewBox;
+  numbers: ReadonlyMap<string, number>;
+}) {
+  const { ref, width, height } = useElementSize<HTMLDivElement>();
+  const placed: PinCenter[] = [];
+  const marks = regions.flatMap((region) => {
+    const number = numbers.get(region.region_id);
+    if (!number) return [];
+    const c = centroidOf(region.polygon);
+    const x = (c.x - view.x) / view.w;
+    const y = (c.y - view.y) / view.h;
+    if (x < 0 || x > 1 || y < 0 || y > 1) return [];
+    const anchor = { x: x * width, y: y * height };
+    const point = markerCenter(anchor, width, height, placed);
+    placed.push(point);
+    return [{ id: region.region_id, anchor, point, number }];
+  });
+  return (
+    <div className="plan-selection__markers" aria-hidden ref={ref}>
+      {marks.map(({ id, anchor, point }) => {
+        const dx = point.x - anchor.x;
+        const dy = point.y - anchor.y;
+        const length = Math.hypot(dx, dy);
+        if (length <= 1) return null;
+        return (
+          <i key={id} style={{
+            left: anchor.x, top: anchor.y, width: length,
+            transform: `rotate(${Math.atan2(dy, dx)}rad)`
+          }} />
+        );
+      })}
+      {marks.map(({ id, number, point }) => (
+        <span className="plan-number" key={id} style={{ left: point.x, top: point.y }}>
+          {number}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 8;
 
@@ -159,12 +228,10 @@ export function selectableRegionSignature(regions: readonly OverlayRegion[]): st
   return JSON.stringify(regions.map((region) => region.region_id).sort());
 }
 
-function sameStringSet(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+function sameOrder(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
   if (left.size !== right.size) return false;
-  for (const value of left) {
-    if (!right.has(value)) return false;
-  }
-  return true;
+  const ids = [...right];
+  return [...left].every((id, i) => id === ids[i]);
 }
 
 export function FloorplanOverlayCard({
@@ -194,6 +261,32 @@ export function FloorplanOverlayCard({
   );
 }
 
+type LegendItem = {
+  kind: 'wall' | 'uncertain' | 'window' | 'bearing';
+  label: string;
+  count: number;
+};
+
+function PlanLegend({ title, items }: { title: string; items: LegendItem[] }) {
+  const kinds = items.filter((item) => item.count > 0);
+  if (!kinds.length) return null;
+  return (
+    <div className="plan-selection__key">
+      <Text size="sm" fw={600}>{title}</Text>
+      <ul className="plan-selection__legend" aria-label={title}>
+        {kinds.map(({ kind, label, count }) => (
+          <li key={kind}>
+            <i data-kind={kind} aria-hidden />
+            <span>{label}</span>
+            {kind === 'uncertain' && <span className="wide-detail">· 추가 확인</span>}
+            <b>{count}<VisuallyHidden>곳</VisuallyHidden></b>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function FloorplanSelection({
   payload,
   signature,
@@ -210,6 +303,9 @@ function FloorplanSelection({
   const actions = useChatActions();
   const preview = actions?.simulateUploads === true;
   const titleId = useId();
+  const hintId = useId();
+  const focusFirst = useRef(false);
+  const removeIndex = useRef<number | null>(null);
   const sessionId = actions?.sessionId;
   const assetId = typeof payload.asset_id === 'string' ? payload.asset_id : undefined;
   // 재선택 모드 — 서버가 reason 을 실어 보낸 재제공 카드. 안내 문구·머리말이 바뀌고, 복원된
@@ -331,6 +427,9 @@ function FloorplanSelection({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [previousPick, setPreviousPick] = useState<Set<string> | null>(null);
+  const backToSummary = useRef(false);
+  const editButton = useRef<HTMLButtonElement>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const inFlight = useRef(false);
   const submitArea = useRef<HTMLDivElement>(null);
@@ -344,8 +443,29 @@ function FloorplanSelection({
   // 이전 도면의 분석이다. region id(pred:N)는 도면이 달라도 재사용되므로 제출뿐
   // 아니라 선택 표시도 신뢰할 수 없다(#overlay-asset-fingerprint 의 복원 짝).
   // 도면을 식별할 수 없는 예전 카드도 새 도면의 선택을 복원하지 않는다.
-  const effectiveStale = stale || (!preview && (!sessionId || !assetId || replaced));
+  const effectiveStale = stale || (!preview && (!sessionId || !assetId || replaced || !signature));
   const canUsePlan = imageReady && !imageFailed && !effectiveStale;
+
+  const expand = actions?.setExpandedPlan;
+  const large = actions?.expandedPlan === titleId;
+  const setDraft = actions?.setSelectionDraft;
+  const editing = canUsePlan && (!submitted || submitting);
+  useLayoutEffect(() => {
+    if (!setDraft || !assetId || !editing || !selectableRegions.length) return;
+    setDraft({ asset: assetId, count: selected.size });
+    return () => setDraft(null);
+  }, [setDraft, assetId, editing, selected.size, selectableRegions.length]);
+  useLayoutEffect(() => {
+    if (!large || !expand) return;
+    if (!editing) expand(null);
+    return () => expand(null);
+  }, [expand, large, editing]);
+
+  useLayoutEffect(() => {
+    if (!submitted || !backToSummary.current) return;
+    backToSummary.current = false;
+    editButton.current?.focus();
+  }, [submitted]);
 
   const interactive = actions !== null;
   const streaming = actions?.busy ?? false;
@@ -409,7 +529,7 @@ function FloorplanSelection({
           .filter((id) => selectableIds.has(id));
         const restoredSet = new Set(restored);
         setSelected((current) =>
-          sameStringSet(current, restoredSet) ? current : restoredSet
+          sameOrder(current, restoredSet) ? current : restoredSet
         );
         // 이미 제출된 선택 복원. 재선택 모드에선 잠그지 않는다 — 이 카드의 목적이
         // '더 고르거나 바꿔서 다시 제출'이라 같은 선택 그대로도 재제출을 허용한다.
@@ -454,14 +574,32 @@ function FloorplanSelection({
     }
   }, [effectiveStale, selected]);
 
-  const clearSelection = useCallback(() => {
-    setSubmitError(null);
-    setSubmitted(false);
-    setSelected(new Set());
-  }, []);
+  // 항목을 뺀 뒤에는 다음 빼기 버튼, 마지막 하나를 뺐다면 도면으로 돌아간다.
+  useLayoutEffect(() => {
+    if (!canUsePlan || submitted) return;
+    const root = submitArea.current?.parentElement;
+    if (!root) return;
+    if (removeIndex.current !== null) {
+      const buttons = root.querySelectorAll<HTMLButtonElement>('.plan-selection__list button');
+      const next = buttons[Math.min(buttons.length - 1, removeIndex.current)];
+      removeIndex.current = null;
+      if (next) {
+        next.focus();
+        return;
+      }
+      focusFirst.current = true;
+    }
+    if (focusFirst.current) {
+      focusFirst.current = false;
+      root.querySelector<SVGPolygonElement>('.fp-poly-selectable')?.focus();
+    }
+  }, [canUsePlan, submitted, selected]);
 
-  // 고객이 제출 전에 확인한 종류와 수를 그대로 대화에 전달한다.
-  const picked = [...selected];
+  // 리포트 및 PDF에도 동일한 번호가 나오도록 벽을 먼저, 같은 종류 안에서는 고른 순서대로.
+  const picked = selectedIdsOf({
+    selected_walls: [...selected].filter((id) => !windowIds.has(id)),
+    selected_windows: [...selected].filter((id) => windowIds.has(id))
+  });
   const uncertainCount = picked.filter((id) => uncertainWallIds.has(id)).length;
   const windowCount = picked.filter((id) => windowIds.has(id)).length;
   const candidateCount = picked.length - uncertainCount - windowCount;
@@ -473,7 +611,12 @@ function FloorplanSelection({
 
   // 저장이 확인된 선택만 대화에 보낸다. 실패 시 선택은 남겨 같은 자리에서 재시도한다.
   const submit = useCallback(async () => {
-    if (!actions || !selected.size || inFlight.current || streaming || !canUsePlan) return;
+    if (!actions || inFlight.current || streaming || !canUsePlan) return;
+    if (!selected.size) {
+      setSubmitError('고른 곳이 없어요. 도면에서 검토할 곳을 눌러 주세요.');
+      submitArea.current?.parentElement?.querySelector<SVGPolygonElement>('.fp-poly-selectable')?.focus();
+      return;
+    }
     inFlight.current = true;
     setSubmitting(true);
     setSubmitError(null);
@@ -487,9 +630,9 @@ function FloorplanSelection({
           // 거절한다(#overlay-asset-fingerprint).
           const saved = await updateSelectedWalls(sessionId, wallIds, winIds, assetId);
           const matches = (ids: string[], actual: string[]) =>
-            ids.length === actual.length && ids.every((id) => actual.includes(id));
+            ids.length === actual.length && ids.every((id, index) => actual[index] === id);
           if (!matches(wallIds, saved.selected_walls) || !matches(winIds, saved.selected_windows)) {
-            setSubmitError('저장된 위치가 달라요. 선택을 확인하고 다시 시도해 주세요.');
+            setSubmitError('저장된 위치와 고른 곳이 달라요. 번호를 확인하고 다시 시도해 주세요.');
             return;
           }
         } catch (err) {
@@ -503,14 +646,17 @@ function FloorplanSelection({
             setStale(true);
             return;
           }
-          setSubmitError('선택을 저장했는지 확인하지 못했어요. 다시 시도해 주세요.');
+          setSubmitError('저장 여부를 확인하지 못했어요. 고른 곳은 그대로이니 다시 시도해 주세요.');
           return;
         }
       }
+      // 저장 뒤에는 이전 값으로 표시만 되돌릴 수 없다.
+      setPreviousPick(null);
+      if (large) expand?.(null);
       trackPrecheckWallSelect(selected.size);
       const onFailure = () => {
         setSubmitted(false);
-        setSubmitError('검토가 끝나지 않았어요. 다시 요청해 주세요.');
+        setSubmitError('검토가 끝나지 않았어요. 고른 곳은 그대로이니 다시 요청해 주세요.');
       };
       try {
         setSubmitted(true);
@@ -525,7 +671,7 @@ function FloorplanSelection({
       inFlight.current = false;
       setSubmitting(false);
     }
-  }, [actions, sessionId, assetId, selected, windowIds, selection, canUsePlan, streaming]);
+  }, [actions, sessionId, assetId, selected, windowIds, selection, canUsePlan, streaming, large, expand]);
 
   if (effectiveStale || imageFailed) {
     return (
@@ -536,9 +682,12 @@ function FloorplanSelection({
           titleId={titleId}
         />
         {effectiveStale ? (
-          <Text size="sm">최신 도면에서 위치를 골라 주세요.</Text>
+          <Text size="sm">이전 선택은 적용되지 않아요. 최신 도면에서 다시 골라 주세요.</Text>
         ) : (
-          <Button variant="light" mih={44} onClick={onRetry}>도면 다시 불러오기</Button>
+          <>
+            <Text size="sm">첨부한 도면을 다시 불러와 주세요.</Text>
+            <Button h={48} onClick={onRetry}>도면 다시 불러오기</Button>
+          </>
         )}
       </CardShell>
     );
@@ -546,20 +695,16 @@ function FloorplanSelection({
 
   const hasSelectable = selectableRegions.length > 0;
   const canPickWall = wallRegions.length + uncertainWallRegions.length > 0;
-  const target = canPickWall ? (windowRegions.length ? '벽·창호' : '벽') : '창호';
+  const target = canPickWall ? (windowRegions.length ? '곳을' : '벽을') : '창호를';
   const title = hasSelectable
-    ? `검토할 ${target} ${reselect ? '다시 선택' : '선택'}`
+    ? `철거하고 싶은 ${target} ${reselect ? '다시 ' : ''}눌러 주세요`
     : bearingWallRegions.length
       ? '내력벽 후보만 표시됐어요'
       : '벽과 창호를 구분하기 어려워요';
   // 실물 준공도면을 선택한 고객에게도 보이는 카드다. 재첨부는 요청하지 않는다.
   const guide = !hasSelectable
     ? '철거 여부는 전문가 확인이 필요해요.'
-    : !canPickWall
-      ? '벽은 전문가 확인이 필요해요.'
-      : reselect
-        ? '점선을 누르면 선택을 바꿀 수 있어요.'
-        : 'AI가 표시한 점선에서 골라 주세요.';
+    : !canPickWall ? '벽은 전문가 확인이 필요해요.' : null;
   const session = actions?.session;
   const offerHelp =
     !hasSelectable && actions && !preview &&
@@ -568,58 +713,79 @@ function FloorplanSelection({
     session?.review_form?.status !== 'hold' &&
     session?.register_state?.status !== 'failed' &&
     session?.register_state?.status !== 'needs_input';
-  const submitDisabled =
-    selected.size === 0 || submitting || submitted || streaming || !interactive || !canUsePlan;
   const submitLabel = submitting
-    ? '제출 중…'
-    : submitError
+    ? `${selected.size}곳을 검토하고 있어요…`
+    : submitError && selected.size
       ? '다시 시도'
-      : submitted
-        ? `철거 검토 요청을 보냈어요 · ${selected.size}곳`
-        : selected.size > 0
-          ? <><VisuallyHidden>선택한 {selected.size}곳 </VisuallyHidden>철거 검토하기</>
-          : '검토할 곳을 선택해 주세요';
+      : selected.size ? `${selected.size}곳 철거 검토하기` : '철거 검토하기';
+
+  const kindOf = (id: string) =>
+    windowIds.has(id) ? '창호' : uncertainWallIds.has(id) ? '미확정 벽' : '비내력벽 후보';
+
+  if (imageReady && submitted && !submitting) {
+    return (
+      <div className="plan-selection__done">
+        <Text size="sm" role="status">{selected.size}곳 검토를 요청했어요.</Text>
+        <button ref={editButton} type="button" className="chat-inline-link" disabled={streaming} onClick={() => {
+          setPreviousPick(selected);
+          setLoadedUrl(null);
+          setSubmitted(false);
+          focusFirst.current = true;
+        }}>
+          고른 곳 바꾸기
+        </button>
+      </div>
+    );
+  }
 
   return (
     <CardShell accent="blueprint" labelledBy={titleId}>
-      <CardHeader
-        icon={<IconVectorTriangle size={17} aria-hidden />}
-        title={imageReady ? title : '도면을 불러오고 있어요'}
-        titleId={titleId}
-      />
-      <CardRule />
+      <div className="plan-selection__head">
+        <CardHeader
+          icon={<IconVectorTriangle size={17} aria-hidden />}
+          title={imageReady ? title : '도면을 불러오고 있어요'}
+          titleId={titleId}
+        />
+        {imageReady && expand && (
+          <button
+            type="button" className="chat-inline-link"
+            data-autofocus={large || undefined} data-close-plan={large || undefined}
+            aria-haspopup={large ? undefined : 'dialog'}
+            onClick={() => expand(large ? null : titleId)}
+          >
+            {large ? <IconMinimize size={17} aria-hidden /> : <IconMaximize size={17} aria-hidden />}
+            {large ? '작게 보기' : '크게 열기'}
+          </button>
+        )}
+      </div>
 
-      <div className="plan-selection">
+      <div className="plan-selection" data-empty-error={!!submitError && !selected.size || undefined}>
         {imageReady && (
           <Stack className="plan-selection__guide" gap="xs">
             {reselectReason && <Text fw={600}>{reselectReason}</Text>}
-            <Text size="md" c="var(--jippin-brand-ink)">
-              {guide}
-            </Text>
-            {/* 화면에 있는 종류만 안내한다. 색 외에도 실선·점선으로 선택 가능 여부를 구분. */}
-            <ul className="plan-selection__legend">
-              {wallRegions.length > 0 && (
-                <li><i style={{ borderColor: 'var(--floorplan-wall-nonload)' }} />비내력벽 후보</li>
-              )}
-              {windowRegions.length > 0 && (
-                <li><i style={{ borderColor: 'var(--floorplan-window)' }} />창호</li>
-              )}
-              {uncertainWallRegions.length > 0 && (
-                <li><i style={{ borderColor: 'var(--floorplan-wall-uncertain)' }} />미확정 벽 · 추가 확인</li>
-              )}
-              {bearingWallRegions.length > 0 && (
-                <li><i style={{ borderColor: 'var(--floorplan-wall-load)', borderStyle: 'solid' }} />내력벽 후보 · 선택 불가</li>
-              )}
-            </ul>
-            {windowRegions.length > 0 && (
-              <Text size="sm">바깥 공기와 바로 닿는 창은 철거할 수 없어요.</Text>
-            )}
+            {guide && <Text size="sm">{guide}</Text>}
+            <PlanLegend
+              title="고를 수 있어요"
+              items={[
+                { kind: 'wall', label: '비내력벽 후보', count: wallRegions.length },
+                { kind: 'uncertain', label: '미확정 벽', count: uncertainWallRegions.length },
+                { kind: 'window', label: '창호', count: windowRegions.length }
+              ]}
+            />
+            <PlanLegend
+              title="고를 수 없어요"
+              items={[{ kind: 'bearing', label: '내력벽 후보', count: bearingWallRegions.length }]}
+            />
           </Stack>
         )}
 
         <div
           className="plan-selection__drawing"
-          style={{ maxWidth: `min(100%, ${(frame.w / frame.h) * 48}dvh)` }}
+          style={{
+            maxWidth: large
+              ? `min(100%, calc(${frame.w / frame.h} * max(48dvh, 100cqh - 48px - 44px - var(--mantine-spacing-xl))))`
+              : `min(100%, ${(frame.w / frame.h) * 48}dvh)`
+          }}
         >
           {!imageUrl && !preview ? (
             <div
@@ -638,7 +804,8 @@ function FloorplanSelection({
               imageUrl={imageUrl}
               imageReady={imageReady}
               onImageLoad={() => setLoadedUrl(imageUrl)}
-              selected={selected}
+              picked={picked}
+              hintId={selected.size ? undefined : hintId}
               locked={submitting || !canUsePlan}
               onToggle={toggle}
               onImageError={() => setImageFailed(true)}
@@ -646,60 +813,86 @@ function FloorplanSelection({
           )}
         </div>
 
+        {imageReady && hasSelectable && (
+          <div className="plan-selection__selection">
+            <VisuallyHidden role="status">{selection}</VisuallyHidden>
+            {previousPick && (
+              <button type="button" className="chat-inline-link" disabled={submitting || streaming}
+                onClick={() => {
+                  if (large) expand?.(null);
+                  backToSummary.current = true;
+                  setSelected(previousPick);
+                  setPreviousPick(null);
+                  setSubmitError(null);
+                  setSubmitted(true);
+                }}>
+                바꾸기 취소
+              </button>
+            )}
+            {picked.length > 0 && (
+              <>
+                <Text size="sm" fw={600}>고른 곳 {picked.length}</Text>
+                <ol className="plan-selection__list" aria-label="고른 곳">
+                  {picked.map((id, index) => (
+                    <li key={id}>
+                      <span className="plan-number" aria-hidden>{index + 1}</span>
+                      <span>{kindOf(id)}{kindOf(id) === '미확정 벽' && ' · 추가 확인'}</span>
+                      <ActionIcon
+                        variant="subtle"
+                        c="var(--jippin-brand-copy)"
+                        size={44}
+                        aria-label={`${index + 1}번 ${kindOf(id)} 빼기`}
+                        disabled={submitting}
+                        onClick={() => {
+                          removeIndex.current = index;
+                          toggle(id);
+                        }}
+                      >
+                        <IconX size={17} aria-hidden />
+                      </ActionIcon>
+                    </li>
+                  ))}
+                </ol>
+              </>
+            )}
+          </div>
+        )}
         {imageReady && (
           <Stack ref={submitArea} className="plan-selection__submit" gap="xs">
             {offerHelp && (
               <Button
-                variant="light"
-                mih={44}
+                variant="outline"
+                h={48}
                 disabled={streaming}
                 onClick={() => void actions.sendMessage('전문가 확인을 받고 싶어요.')}
               >
-                전문가 상담
+                전문가에게 물어보기
               </Button>
             )}
-            {selection && !submitted && (
-              <Text size="sm" fw={600} role="status">{selection}</Text>
+            {submitError ? (
+              <Text role="alert" size="sm" id={hintId} c="var(--mantine-color-danger-8)">
+                {submitError}
+              </Text>
+            ) : hasSelectable && !selected.size && (
+              <Text size="sm" id={hintId}>도면에서 표시된 곳을 눌러 주세요.</Text>
             )}
-            {submitError && (
-              <Text role="alert" size="sm" c="var(--mantine-color-danger-8)">{submitError}</Text>
+            {hasSelectable && interactive && (
+              <Button
+                color="jippin"
+                size="md"
+                h={48}
+                fullWidth
+                disabled={submitting || streaming}
+                onClick={submit}
+                leftSection={submitting ? <Loader size={16} color="white" /> : null}
+              >
+                {submitLabel}
+              </Button>
             )}
-            {hasSelectable && (
-              <Group gap="xs">
-                {selected.size > 0 && (
-                  <Button
-                    variant="subtle"
-                    size="sm"
-                    mih={44}
-                    px="xs"
-                    onClick={clearSelection}
-                    disabled={submitting}
-                  >
-                    선택 해제
-                  </Button>
-                )}
-                <Button
-                  color="jippin"
-                  size="md"
-                  px="sm"
-                  radius="md"
-                  mih={44}
-                  style={{ flex: '1 0 auto' }}
-                  disabled={submitDisabled}
-                  onClick={submit}
-                  leftSection={
-                    submitting ? (
-                      <Loader size={16} color="white" />
-                    ) : submitted ? (
-                      <IconCircleCheck size={18} />
-                    ) : selected.size ? null : (
-                      <IconHammer size={18} />
-                    )
-                  }
-                >
-                  {submitLabel}
-                </Button>
-              </Group>
+            {windowRegions.length > 0 && (
+              <Text className="plan-selection__window" size="xs">
+                바깥 공기와 바로 닿는 창은 철거할 수 없어요.
+              </Text>
             )}
           </Stack>
         )}
@@ -721,7 +914,8 @@ function OverlayCanvas({
   imageUrl,
   imageReady,
   onImageLoad,
-  selected,
+  picked,
+  hintId,
   locked,
   onToggle,
   onImageError
@@ -734,7 +928,8 @@ function OverlayCanvas({
   imageUrl: string | null;
   imageReady: boolean;
   onImageLoad: () => void;
-  selected: Set<string>;
+  picked: string[];
+  hintId: string | undefined;
   locked: boolean;
   onToggle: (regionId: string) => void;
   onImageError: () => void;
@@ -746,6 +941,8 @@ function OverlayCanvas({
     [frame]
   );
   const [view, setView] = useState<ViewBox>(full);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const navId = useId();
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const pointers = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -760,6 +957,7 @@ function OverlayCanvas({
   }, []);
 
   const zoom = full.w / view.w;
+  const numbers = new Map(picked.map((id, index) => [id, index + 1]));
 
   const clampView = useCallback(
     (v: ViewBox): ViewBox => {
@@ -889,7 +1087,7 @@ function OverlayCanvas({
           touchAction: 'none',
           cursor: zoom > 1 ? 'grab' : 'default',
           // 캔버스 배경은 흰 표면 — 옛 회색(#f8f9fa)은 격자 캔버스 위에서 회색 섬이 된다.
-          background: '#ffffff'
+          background: 'var(--mantine-color-white)'
         }}
       >
         {imageUrl ? (
@@ -905,29 +1103,39 @@ function OverlayCanvas({
           />
         ) : null}
 
-        {/* 내력벽 후보 — 표시 전용(빨강, 실선). 선택 폴리곤보다 먼저 그려 항상 아래 깔리고,
-            클릭/포커스를 받지 않아 선택 흐름을 방해하지 않는다. 색만이 아니라 **실선 vs
-            점선**으로도 '선택 불가 vs 선택 가능'을 인코딩한다(WCAG 1.4.1). */}
-        {bearingRegions.map((r) => (
+        {/* 44px 누름 영역은 실제 도형 뒤에만 둔다. 내력벽 위에서는 보정하지 않는다. */}
+        {regions.map((r) => (
           <polygon
-            key={r.region_id}
-            className="fp-poly"
+            key={`tap-${r.region_id}`}
+            className="fp-touch"
             points={toPoints(r.polygon)}
+            stroke="transparent"
+            strokeWidth={44}
+            strokeLinejoin="round"
             vectorEffect="non-scaling-stroke"
-            fill="var(--floorplan-wall-load)"
-            fillOpacity={0.2}
-            stroke="var(--floorplan-wall-load)"
-            strokeOpacity={0.85}
-            strokeWidth={1.4}
-            pointerEvents="none"
+            fill="none"
+            pointerEvents="stroke"
             aria-hidden
+            onClick={(event) => {
+              if (locked || panMoved.current) return;
+              const rect = svgRef.current?.getBoundingClientRect();
+              if (!rect?.width || !rect.height) return;
+              const id = nearestPlanTarget(
+                regions,
+                view.x + (event.clientX - rect.left) * view.w / rect.width,
+                view.y + (event.clientY - rect.top) * view.h / rect.height,
+                view.w / rect.width
+              );
+              if (id) onToggle(id);
+            }}
           />
         ))}
 
-        {regions.map((r) => {
+        {regions.map((r, index) => {
           // 부모가 선택 가능 영역(wall_nonbearing 비내력벽 후보 + wall_other/wall_unknown
           // 미확정 벽 + window 창호)만 넘긴다.
-          const isSel = selected.has(r.region_id);
+          const number = numbers.get(r.region_id);
+          const isSel = number !== undefined;
           const isWindow = r.class_name === 'window';
           const isUncertainWall =
             r.class_name === 'wall_other' || r.class_name === 'wall_unknown';
@@ -942,73 +1150,96 @@ function OverlayCanvas({
               ? '미확정 벽'
               : '비내력벽 후보';
           return (
-            <polygon
-              key={r.region_id}
-              className="fp-poly fp-poly-selectable"
-              data-selected={isSel ? '1' : '0'}
-              points={toPoints(r.polygon)}
-              vectorEffect="non-scaling-stroke"
-              fill={color}
-              fillOpacity={isSel ? 0.7 : 0.22}
-              stroke={isSel ? '#ffffff' : color}
-              strokeOpacity={0.95}
-              strokeWidth={isSel ? 3 : 2}
-              strokeLinejoin="round"
-              strokeDasharray={isSel ? undefined : '5 3'}
-              tabIndex={locked ? -1 : 0}
-              role="button"
-              aria-disabled={locked || undefined}
-              aria-pressed={isSel}
-              aria-label={`${kindLabel}, 누르면 철거 검토 대상으로 ${isSel ? '해제' : '선택'}`}
-              onClick={() => {
-                if (locked || panMoved.current) return;
-                onToggle(r.region_id);
-              }}
-              onKeyDown={(e) => {
-                if (!locked && (e.key === 'Enter' || e.key === ' ')) {
-                  e.preventDefault();
+            <g key={r.region_id}>
+              <polygon
+                className="fp-poly fp-poly-selectable"
+                data-selected={isSel ? '1' : '0'}
+                points={toPoints(r.polygon)}
+                vectorEffect="non-scaling-stroke"
+                fill={isSel ? 'var(--jippin-brand-primary)' : color}
+                fillOpacity={isSel ? 0.5 : 0.22}
+                stroke={isSel ? 'var(--jippin-brand-primary)' : color}
+                strokeOpacity={0.95}
+                strokeWidth={isSel ? 3 : isWindow ? 5 : 2}
+                strokeLinejoin="round"
+                strokeDasharray={isSel || isWindow ? undefined : isUncertainWall ? '2 3' : '6 4'}
+                tabIndex={locked || activeIndex !== index ? -1 : 0}
+                role="button"
+                aria-disabled={locked || undefined}
+                aria-pressed={isSel}
+                aria-describedby={[hintId, navId].filter(Boolean).join(' ')}
+                aria-label={`${kindLabel}, 누르면 철거 검토 대상으로 ${isSel ? '해제' : '선택'}${number ? ' · ' + number + '번' : ''}`}
+                onClick={() => {
+                  if (locked || panMoved.current) return;
                   onToggle(r.region_id);
-                }
-              }}
-            >
-              <title>
-                {isSel
-                  ? '철거 검토 대상으로 선택됨 — 누르면 해제'
-                  : `${kindLabel} — 누르면 철거 검토 대상으로 선택`}
-              </title>
-            </polygon>
+                }}
+                onFocus={(e) => {
+                  setActiveIndex(index);
+                  if (!e.currentTarget.matches(':focus-visible') || zoom === 1) return;
+                  // 확대 상태에서 키보드로 다음 후보를 골라도 도면 밖에서 선택하지 않는다.
+                  const center = centroidOf(r.polygon);
+                  setView((v) => clampView({
+                    ...v, x: center.x - v.w / 2, y: center.y - v.h / 2
+                  }));
+                }}
+                onKeyDown={(e) => {
+                  if (locked) return;
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    if (!e.repeat) onToggle(r.region_id);
+                    return;
+                  }
+                  const next = e.key === 'Home' ? 0 : e.key === 'End' ? regions.length - 1
+                    : e.key === 'ArrowRight' || e.key === 'ArrowDown' ? index + 1
+                    : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? index - 1 : null;
+                  if (next === null) return;
+                  e.preventDefault();
+                  const items = svgRef.current?.querySelectorAll<SVGPolygonElement>('.fp-poly-selectable');
+                  items?.[(next + regions.length) % regions.length]?.focus({ preventScroll: true });
+                }}
+              >
+                <title>
+                  {isSel
+                    ? '철거 검토 대상으로 선택됨 — 누르면 해제'
+                    : `${kindLabel} — 누르면 철거 검토 대상으로 선택`}
+                </title>
+              </polygon>
+              {isWindow && !isSel && (
+                <polygon
+                  points={toPoints(r.polygon)}
+                  vectorEffect="non-scaling-stroke"
+                  fill="none"
+                  stroke="var(--mantine-color-white)"
+                  strokeWidth={1.5}
+                  pointerEvents="none"
+                  aria-hidden
+                />
+              )}
+            </g>
           );
         })}
-
-        {/* 선택된 벽에 핀을 꽂아 직관적으로 표시(색 변화만으로는 구분이 어려움).
-            크기를 view.w 비율로 잡아 줌과 무관하게 화면상 일정 크기로 보이게 한다. */}
-        {regions
-          .filter((r) => selected.has(r.region_id))
-          .map((r) => {
-            const c = centroidOf(r.polygon);
-            const r0 = (view.w * 0.045) / 2; // 핀 반지름(user 단위, 화면상 ~일정).
-            return (
-              <g
-                key={`pin-${r.region_id}`}
-                transform={`translate(${c.x} ${c.y})`}
-                pointerEvents="none"
-                aria-hidden
-              >
-                {/* 선택 마커는 Blueprint Navy — coral 은 전환 CTA 전용(마커 사용 금지). */}
-                <path
-                  d={`M 0 0 C ${-r0} ${-r0 * 1.3}, ${-r0} ${-r0 * 2.7}, 0 ${-r0 * 2.7} C ${r0} ${-r0 * 2.7}, ${r0} ${-r0 * 1.3}, 0 0 Z`}
-                  fill="var(--jippin-brand-professional)"
-                  stroke="#ffffff"
-                  strokeWidth={r0 * 0.2}
-                />
-                <circle cx={0} cy={-r0 * 1.75} r={r0 * 0.5} fill="#ffffff" />
-              </g>
-            );
-          })}
+        {/* 내력벽 후보는 선택 대상이 아니다. 배경의 투명 누름 영역으로 탭이 새지 않게 막는다. */}
+        {bearingRegions.map((r) => (
+          <polygon
+            key={r.region_id}
+            className="fp-poly"
+            points={toPoints(r.polygon)}
+            vectorEffect="non-scaling-stroke"
+            fill="var(--floorplan-wall-load)"
+            fillOpacity={0.2}
+            stroke="var(--floorplan-wall-load)"
+            strokeOpacity={0.85}
+            strokeWidth={1.4}
+            pointerEvents="all"
+            aria-hidden
+          />
+        ))}
       </svg>
+      <PlanMarkers regions={regions} view={view} numbers={numbers} />
 
       {imageReady && (
         <Group className="plan-selection__toolbar" gap={0} wrap="nowrap">
+          <VisuallyHidden id={navId}>방향키로 이동하고 Enter나 스페이스로 고르거나 뺄 수 있어요.</VisuallyHidden>
           <Text size="sm" c="var(--jippin-brand-copy)" mr="auto" pl="sm" aria-live="polite">
             {Math.round(zoom * 100)}%
           </Text>

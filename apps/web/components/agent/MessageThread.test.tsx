@@ -8,10 +8,10 @@ import { ChatActionsProvider } from './chat-actions';
 import { MessageThread } from './MessageThread';
 
 vi.mock('@/components/leads/QuickPrecheckConsultForm', () => ({
-  QuickPrecheckConsultForm: ({ onSubmitted }: { onSubmitted: () => void }) => (
+  QuickPrecheckConsultForm: ({ onSubmitted }: { onSubmitted: (value: unknown) => void }) => (
     <>
       <input aria-label="상담 내용" />
-      <button onClick={onSubmitted}>신청하기</button>
+      <button onClick={() => onSubmitted({ phone: '010-****-0000', summary: { targets: [] } })}>신청하기</button>
     </>
   )
 }));
@@ -81,7 +81,7 @@ describe('대화 중 상담 신청', () => {
     fireEvent.click(screen.getByText('신청하기'));
     expect(refresh).toHaveBeenCalledOnce();
     rerender(thread([start, turn('b', form())], true));
-    expect(screen.getByText('상담 신청이 접수되었어요')).toBeTruthy();
+    expect(screen.getByText('상담을 신청했어요')).toBeTruthy();
     expect(screen.queryByLabelText('상담 내용')).toBeNull();
     fireEvent.click(screen.getByText('다른 내용으로 상담 신청하기'));
     expect((screen.getByLabelText('상담 내용') as HTMLInputElement).value).toBe('');

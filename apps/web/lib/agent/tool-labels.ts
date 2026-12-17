@@ -20,7 +20,7 @@ export interface ToolDisplay {
 const TOOL_DISPLAY: Record<string, ToolDisplay> = {
   search_address: {
     label: '주소 검색',
-    active: '주소 후보를 찾고 있어요',
+    active: '입력한 지역에서 주소 후보를 찾고 있어요',
     done: '주소 검색을 마쳤어요'
   },
   confirm_address: {
@@ -33,23 +33,23 @@ const TOOL_DISPLAY: Record<string, ToolDisplay> = {
   // 세션의 활동 이력을 렌더하기 위해 남겨 둔다.
   lookup_floorplan_candidates: {
     label: '보유 도면 확인',
-    active: '내부 보유 도면을 찾고 있어요',
+    active: '주소에 맞는 준공도면을 찾고 있어요',
     done: '보유 도면을 확인했어요'
   },
   check_building_register: {
     label: '건축물대장 조회',
-    active: '건축물대장을 조회하고 있어요',
+    active: '입력한 세대의 건축물대장을 조회하고 있어요',
     done: '건축물대장 조회를 시작했어요'
   },
   segment_floorplan: {
     label: '도면 분석',
-    active: '도면을 분석하고 있어요',
+    active: '도면에서 벽과 창호를 찾고 있어요',
     done: '도면 분석을 마쳤어요'
   },
   evaluate_rules: {
-    label: '리모델링 가능성 평가',
-    active: '리모델링 규정을 확인하고 있어요',
-    done: '리모델링 가능성을 평가했어요'
+    label: '사전검토',
+    active: '고른 곳에 적용되는 철거 기준을 확인하고 있어요',
+    done: '선택한 곳의 사전검토를 마쳤어요'
   },
   emit_ui_component: {
     label: '결과 정리',
@@ -62,7 +62,7 @@ const TOOL_DISPLAY: Record<string, ToolDisplay> = {
   emit_judgment_summary: { label: '', active: '', done: '', hidden: true },
   // 순수 내부 결정 단계 — 사용자에게 노출할 의미가 없어 숨긴다.
   set_completion_decision: { label: '', active: '', done: '', hidden: true },
-  // deepagents 내장 계획 도구 — 이제 PlanPanel 로 계획을 보여 주므로 활동 타임라인엔
+  // deepagents 내장 계획 도구 — 할 일은 활동 목록에 따로 보여 주므로 활동 타임라인엔
   // 중복 노출하지 않는다(hidden). label/문구는 폴백/접근성용으로 남겨 둔다.
   write_todos: {
     label: '작업 계획',
@@ -86,7 +86,7 @@ const FALLBACK: ToolDisplay = {
 };
 
 export function toolDisplay(toolName: string): ToolDisplay {
-  return TOOL_DISPLAY[toolName] ?? FALLBACK;
+  return Object.hasOwn(TOOL_DISPLAY, toolName) ? TOOL_DISPLAY[toolName]! : FALLBACK;
 }
 
 export type ToolStepStatus = 'started' | 'succeeded' | 'failed';
@@ -98,14 +98,18 @@ export type ToolStepStatus = 'started' | 'succeeded' | 'failed';
 export function toolStepText(
   toolName: string,
   status: ToolStepStatus,
-  summary?: string | null
+  summary?: string | null,
+  planLine?: string
 ): string {
   const display = toolDisplay(toolName);
   if (status === 'failed') {
-    return summary?.trim() || `${display.label || '처리'}에 실패했어요`;
+    if (toolName === 'check_building_register') return '건축물대장을 아직 확인하지 못했어요';
+    if (toolName === 'segment_floorplan') return '첨부한 도면의 분석을 마치지 못했어요';
+    return `${display.label || '처리'} 단계를 마치지 못했어요`;
   }
-  if (status === 'succeeded') {
-    return summary?.trim() || display.done;
-  }
-  return summary?.trim() || display.active;
+  const detail = typeof summary === 'string' ? summary.trim() : '';
+  if (display !== FALLBACK && detail && !/[_{}]|https?:/i.test(detail)) return detail;
+  if (status === 'succeeded') return display.done;
+  return toolName === 'segment_floorplan' && planLine
+    ? `${planLine} ${display.active}` : display.active;
 }

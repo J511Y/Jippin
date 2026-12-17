@@ -59,7 +59,7 @@ const reply = (id: string, content: string, runId: string) =>
 type Call = { method: string; url: string; body: string | null };
 
 /** URL+메서드별 호출 횟수(n, 1부터)를 넘겨 응답을 고르는 fetch 스텁. */
-function installFetch(handler: (method: string, url: string, n: number) => Response) {
+function installFetch(handler: (method: string, url: string, n: number) => Response | Promise<Response>) {
   const calls: Call[] = [];
   const counts = new Map<string, number>();
   vi.stubGlobal(
@@ -104,6 +104,175 @@ it('실제 답변이 제외된 기록만 이전 도면 입력으로 복원한다
   expect(result.current.messages.filter((m) => m.replyRetired).map((m) => m.id)).toEqual(['old']);
 });
 
+describe('내 답변 멈추기', () => {
+  it('토큰을 기다리는 중 멈추면 늦은 인증으로도 질문을 보내지 않는다', async () => {
+    const calls = installFetch((method, url) => {
+      if (url.startsWith(BASE + '/messages')) return json({ messages: [] });
+      if (url === BASE + '/runs/active') return notActive();
+      return unexpected(method, url);
+    });
+    const { result } = renderHook(() => useAgentStream('s1'));
+    await waitFor(() => expect(result.current.historyState).toBe('ready'));
+    let resolve!: (value: Awaited<ReturnType<typeof auth.getSession>>) => void;
+    auth.getSession.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    await act(async () => {
+      const task = result.current.send('멈출 요청');
+      result.current.stop();
+      await task;
+    });
+    expect(result.current.status).toBe('idle');
+    expect(result.current.stopNotice).toBe('이번 요청을 멈췄어요.');
+    await act(async () => { resolve({ data: { session: { access_token: 'tok' } } }); });
+    expect(calls.every((c) => c.method === 'GET')).toBe(true);
+  });
+
+  it('복원 중 응답하지 않는 상태 조회도 멈추며 다른 탭의 실행은 취소하지 않는다', async () => {
+    let polling: AbortSignal | null = null;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      expect(init.method ?? 'GET').toBe('GET');
+      if (url === BASE + '/runs/active') return json({ id: 'active-run', status: 'running' });
+      if (url.startsWith(BASE + '/messages')) return json({ messages: [] });
+      if (url === BASE + '/runs/active-run') {
+        polling = init.signal!;
+        return new Promise<Response>((_, reject) => {
+          init.signal!.addEventListener('abort', () => reject(new Error('stopped')), { once: true });
+        });
+      }
+      throw Error('unexpected');
+    }));
+    const { result } = renderHook(() => useAgentStream('s1', {activeRunPollMs:1}));
+    await waitFor(() => expect(polling).toBeInstanceOf(AbortSignal));
+    act(() => result.current.stop());
+    await waitFor(() => expect(result.current.status).toBe('idle'));
+    expect(polling!.aborted).toBe(true);
+    expect(result.current.activity).toEqual([]);
+    expect(result.current.historyState).toBe('ready');
+    expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+  });
+
+  it('새 질문에는 이전 계획이나 확인하지 못한 분석 완료를 표시하지 않는다', async () => {
+    installFetch((method, url, n) => {
+      if (url.startsWith(BASE + '/messages')) return json({ messages: [] });
+      if (url === BASE + '/runs/active') return notActive();
+      if (url === BASE + '/runs') return n === 1 ? sse([
+        { type:'tool_step', seq:1, tool_name:'write_todos', status:'started',
+          todos:[{content:'주소 확인', status:'pending'}]},
+        { type:'tool_step', seq:2, tool_name:'segment_floorplan', status:'started' },
+        { type:'done', seq:3, run_status:'cancelled' }
+      ],'first') : reply('reply', '새 답변', 'second');
+      return unexpected(method, url);
+    });
+    const { result } = renderHook(() => useAgentStream('s1'));
+    await waitFor(() => expect(result.current.historyState).toBe('ready'));
+    await act(() => result.current.send('첫 질문'));
+    expect(result.current.activity[0]?.status).toBe('failed');
+    await act(() => result.current.send('새 질문'));
+    expect(result.current.plan).toEqual([]);
+    expect(result.current.activity).toEqual([]);
+  });
+
+  function pending(runId: string, start = true) {
+    const bytes = new TextEncoder();
+    return new Response(new ReadableStream({
+      start(controller) {
+        if (start) controller.enqueue(bytes.encode(
+          'event: token\ndata: {"type":"token","seq":1,"delta":"먼저 도착한 글"}\n\n'
+        ));
+      }
+    }), { headers: { 'X-Agent-Run-Id': runId, 'Content-Type': 'text/event-stream' } });
+  }
+
+  it('이번 요청을 한 번만 중지하고 늦은 토큰을 버리며 다음 질문은 새 실행으로 보낸다', async () => {
+    const calls = installFetch((method, url, n) => {
+      if (url.startsWith(BASE + '/messages')) return json({ messages: [] });
+      if (url === BASE + '/runs/active') return notActive();
+      if (url === BASE + '/runs') return n === 1 ? pending('mine') : reply('answer', '새 답변', 'next');
+      if (url === BASE + '/runs/mine/interrupt') return json({ id: 'mine', status: 'cancelled' });
+      return unexpected(method, url);
+    });
+    const { result } = renderHook(() => useAgentStream('s1'));
+    await waitFor(() => expect(result.current.historyState).toBe('ready'));
+    let sending!: Promise<void>;
+    const releaseCard = vi.fn();
+    act(() => { sending = result.current.send('첫 요청', releaseCard); });
+    await waitFor(() => expect(result.current.streamingText).toBe('먼저 도착한 글'));
+    await act(async () => {
+      result.current.stop();
+      result.current.stop();
+      await sending;
+    });
+    expect(result.current.status).toBe('idle');
+    expect(result.current.stopping).toBe(false);
+    expect(result.current.streamingText).toBe('');
+    expect(result.current.stopNotice).toBe('답변을 멈췄어요.');
+    expect(result.current.error).toBeNull();
+    expect(releaseCard).toHaveBeenCalledTimes(1);
+    expect(calls.filter(({ url }) => url.endsWith('/interrupt'))).toEqual([
+      { method: 'POST', url: BASE + '/runs/mine/interrupt', body: null }
+    ]);
+    expect(sessionStorage.getItem('jippin:agent-resume:s1')).toBeNull();
+    await act(async () => result.current.send('다음 질문'));
+    expect(result.current.messages.at(-1)?.content).toBe('새 답변');
+    expect(result.current.stopNotice).toBeNull();
+  });
+
+  it('응답 헤더 직전에 멈추면 그 요청의 id만 보내고 확인이 안 된 중단은 확정하지 않는다', async () => {
+    let release!: (res: Response) => void;
+    const waiting = new Promise<Response>((resolve) => { release = resolve; });
+    const calls = installFetch((method, url) => {
+      if (url.startsWith(BASE + '/messages')) return json({ messages: [] });
+      if (url === BASE + '/runs/active') return notActive();
+      if (url === BASE + '/runs') return waiting;
+      if (url === BASE + '/runs/mine/interrupt') return json({ id: 'other', status: 'cancelled' });
+      return unexpected(method, url);
+    });
+    const { result } = renderHook(() => useAgentStream('s1'));
+    await waitFor(() => expect(result.current.historyState).toBe('ready'));
+    let sending!: Promise<void>;
+    act(() => { sending = result.current.send('테스트'); });
+    await waitFor(() => expect(calls.at(-1)?.method).toBe('POST'));
+    act(() => result.current.stop());
+    expect(result.current.stopping).toBe(true);
+    await act(async () => {
+      release(reply('late', '늦은 답변', 'mine'));
+      await sending;
+    });
+    expect(result.current.stopNotice).toContain('답변 표시를 멈췄어요');
+    expect(result.current.messages).toHaveLength(1);
+    expect(calls.at(-1)?.url).toBe(BASE + '/runs/mine/interrupt');
+  });
+
+  it.each(['running', 'awaiting_input', 'conflict'])('다른 탭 실행에는 중단을 요청하지 않는다 (%s)', async (status) => {
+    const calls = installFetch((method, url) => {
+      if (url.startsWith(BASE + '/messages')) return json({ messages: [] });
+      if (url === BASE + '/runs/active') return status === 'conflict' ? notActive() : json({ id: 'theirs', status });
+      if (url === BASE + '/runs/theirs') return json({ id: 'theirs', status: 'running' });
+      if (url === BASE + '/runs/theirs/resume') return pending('theirs', false);
+      if (url === BASE + '/runs') {
+        return json({ detail: { active_run_id: 'theirs', status: 'running' } }, 409);
+      }
+      return unexpected(method, url);
+    });
+    const { result } = renderHook(() => useAgentStream('s1', { activeRunPollMs: 50 }));
+    await waitFor(() => expect(result.current.historyState).toBe('ready'));
+    let send: Promise<void> | undefined;
+    if (status !== 'running') act(() => { send = result.current.send('요청'); });
+    if (status === 'awaiting_input') {
+      await waitFor(() => expect(calls.some(({ url }) => url.endsWith('/resume'))).toBe(true));
+    } else {
+      await waitFor(() => expect(result.current.activity).toHaveLength(1));
+    }
+    await act(async () => {
+      result.current.stop();
+      await send;
+    });
+    await waitFor(() => expect(result.current.status).toBe('idle'));
+    expect(calls.filter(({ url }) => url.endsWith('/interrupt'))).toHaveLength(0);
+    expect(result.current.activity).toHaveLength(0);
+    expect(result.current.error).toBeNull();
+  });
+});
+
 describe('대화 연결 실패', () => {
   it('인증 갱신에 실패하면 질문을 남기고 다음 전송을 허용한다', async () => {
     installFetch((method, url) => {
@@ -118,10 +287,10 @@ describe('대화 연결 실패', () => {
     auth.getSession.mockRejectedValueOnce(new Error('session failed'));
     vi.mocked(ensureAnonymousSession).mockRejectedValueOnce(new Error('token failed'));
     const failed = vi.fn();
-    await act(async () => result.current.send('거실 벽을 허물고 싶어요', failed));
+    await act(async () => result.current.send('거실 벽을 철거하고 싶어요', failed));
     expect(failed).toHaveBeenCalledTimes(1);
     expect(result.current.status).toBe('error');
-    expect(result.current.messages.at(-1)?.content).toBe('거실 벽을 허물고 싶어요');
+    expect(result.current.messages.at(-1)?.content).toBe('거실 벽을 철거하고 싶어요');
     expect(result.current.error).not.toContain('token failed');
     await act(async () => result.current.send('다시 질문'));
     expect(result.current.status).toBe('done');
