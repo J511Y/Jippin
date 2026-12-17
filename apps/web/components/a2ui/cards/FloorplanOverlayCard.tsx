@@ -452,7 +452,7 @@ function FloorplanSelection({
   const expand = actions?.setExpandedPlan;
   const large = actions?.expandedPlan === titleId;
   const setDraft = actions?.setSelectionDraft;
-  const editing = canUsePlan && (!submitted || submitting);
+  const editing = previousPick !== null || (canUsePlan && (!submitted || submitting));
   useLayoutEffect(() => {
     if (!setDraft || !assetId || !editing || !selectableRegions.length) return;
     setDraft({ asset: assetId, count: selected.size });

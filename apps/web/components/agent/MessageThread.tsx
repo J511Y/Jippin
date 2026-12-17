@@ -22,7 +22,7 @@ import {
 import { AttachedWorkPlan } from '@/components/a2ui/cards/AttachedWorkPlan';
 import { FloorplanOverlayCard } from '@/components/a2ui/cards/FloorplanOverlayCard';
 import { FloorplanRequestCard } from '@/components/a2ui/cards/FloorplanRequestCard';
-import { hasOverlay, latestPlanRequest, presentThreadCards, requestRevision, type ThreadCard } from '@/components/a2ui/presentation';
+import { a2uiRootType, hasOverlay, latestPlanRequest, presentThreadCards, requestRevision, type ThreadCard } from '@/components/a2ui/presentation';
 import { overlayKey, savedWorkOverlay } from '@/components/a2ui/work-overlay';
 import { ConsultationForms } from '@/components/leads/ConsultationForms';
 import { maskStreamingJson } from '@/lib/agent/streaming-text';
@@ -330,6 +330,9 @@ function CurrentWorkPlan({ cards, restoredWorkId, lastActivity }: {
 // 발급은 대화가 끝난 뒤에도 진행된다. 현재 상태는 ReviewPanel에서만 갱신하고
 // 지난 요청에는 다른 주소의 결과를 연결하지 않는다. 추가 안내와 카드는 그대로 둔다.
 function assistantText(message: ChatMessage, current: boolean, registerVisible: boolean) {
+  if (message.role === 'assistant' && message.content.trim() === '준공도면이 나오면 방 배치와 좌우 방향을 확인해 주세요.') {
+    return '입력한 동·라인으로 준공도면 조회를 요청했어요.';
+  }
   if (message.role !== 'assistant' || message.content.trim() !== '건축물대장을 조회하고 있어요.') {
     return message.content;
   }
@@ -339,6 +342,7 @@ function assistantText(message: ChatMessage, current: boolean, registerVisible: 
 type Props = {
   messages: ChatMessage[];
   awaitingSession?: boolean;
+  blockReview?: boolean;
   restoredWorkId?: string | null;
   streamingText: string;
   /** 진행 중 턴의 임시 활동(아직 메시지에 귀속되기 전). */
@@ -349,7 +353,7 @@ type Props = {
 };
 
 export function MessageThread({
-  messages, awaitingSession, restoredWorkId, streamingText, activity, streaming, error, plan: todos
+  messages, awaitingSession, blockReview = false, restoredWorkId, streamingText, activity, streaming, error, plan: todos
 }: Props) {
   // 스트리밍 프리뷰는 JSON 덤프(내부 LLM 누수/모델 오동작)를 가린 표시용 텍스트를 쓴다 —
   // 카드는 완료 message 의 ui_components 채널로만 렌더한다(#raw-json-mask).
@@ -383,6 +387,9 @@ export function MessageThread({
       <Stack gap="lg" className="chat-thread">
         {messages.flatMap((message, index) => {
           const current = index === messages.length - 1 && message.role === 'assistant';
+          const turnCards = cards[index];
+          const hasJudgment = turnCards?.some(card => a2uiRootType(card.component) === 'JudgmentSummary');
+          const hideJudgment = blockReview && hasJudgment;
           const turn = retiredInput(message) ? (
             <PreviousInputs key={message.id} messages={messages} start={index} />
           ) : message.role === 'user' ? (
@@ -395,8 +402,8 @@ export function MessageThread({
               planAnchor={!moveInput && index === planIndex ? anchor : undefined}
               resumed={resumedId === message.id}
               activity={message.activity}
-              content={assistantText(message, current, registerVisible)}
-              cards={moveInput && index === planIndex ? [] : cards[index]}
+              content={hideJudgment || (blockReview && message.content.trim() === '리포트가 준비됐어요.') ? undefined : assistantText(message, current, registerVisible)}
+              cards={moveInput && index === planIndex ? [] : hideJudgment ? turnCards?.filter(card => a2uiRootType(card.component) !== 'JudgmentSummary') : turnCards}
             />
           );
           if (!moveInput || !input || !plan || index !== position) return [turn];
@@ -453,7 +460,7 @@ export function MessageThread({
             streaming={streaming}
             current
             activity={activity}
-            content={displayText || undefined}
+            content={blockReview && '리포트가 준비됐어요.'.startsWith(displayText.trim()) ? undefined : displayText || undefined}
             typing={showTyping}
           />
         ) : null}
