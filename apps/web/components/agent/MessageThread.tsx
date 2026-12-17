@@ -306,6 +306,15 @@ function CurrentWorkPlan({ cards, restoredWorkId }: { cards: ThreadCard[][]; res
   );
 }
 
+// 발급은 대화가 끝난 뒤에도 진행된다. 현재 상태는 ReviewPanel에서만 갱신하고
+// 지난 요청에는 다른 주소의 결과를 연결하지 않는다. 추가 안내와 카드는 그대로 둔다.
+function assistantText(message: ChatMessage, current: boolean, registerVisible: boolean) {
+  if (message.role !== 'assistant' || message.content.trim() !== '건축물대장을 조회하고 있어요.') {
+    return message.content;
+  }
+  return current && registerVisible ? undefined : '건축물대장 조회를 요청했어요.';
+}
+
 type Props = {
   messages: ChatMessage[];
   awaitingSession?: boolean;
@@ -327,6 +336,7 @@ export function MessageThread({
   // 대화 본문은 바로 보여 주되, 이전 도면·결과 카드는 세션을 한 번 확인한 뒤에만 복원한다.
   const cards = awaitingSession ? [] : presentThreadCards(messages, prefix);
   const actions = useChatActions();
+  const registerVisible = !!actions?.session?.register_state && !actions.session.has_report;
   const [resumedId, setResumedId] = useState<string>();
   const planIndex = actions?.selectedFloorplanAssetId === null && !actions.simulateUploads
     ? latestPlanRequest(cards)
@@ -349,6 +359,7 @@ export function MessageThread({
   return (
     <Stack gap="lg" className="chat-thread">
       {messages.flatMap((message, index) => {
+        const current = index === messages.length - 1 && message.role === 'assistant';
         const turn = retiredInput(message) ? (
           <PreviousInputs key={message.id} messages={messages} start={index} />
         ) : message.role === 'user' ? (
@@ -357,11 +368,11 @@ export function MessageThread({
           <AssistantTurn
             key={message.id}
             bubbleKey={message.id}
-            current={index === messages.length - 1 && message.role === 'assistant'}
+            current={current}
             planAnchor={!moveInput && index === planIndex ? anchor : undefined}
             resumed={resumedId === message.id}
             activity={message.activity}
-            content={message.content}
+            content={assistantText(message, current, registerVisible)}
             cards={moveInput && index === planIndex ? [] : cards[index]}
           />
         );

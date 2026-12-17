@@ -47,6 +47,52 @@ const input = () => screen.getByRole('textbox', { name: '메시지 입력' }) as
 const submit = () => fireEvent.click(screen.getByRole('button', { name: '메시지 보내기' }));
 
 describe('사전검토 대화', () => {
+  const querying = '건축물대장을 조회하고 있어요.';
+  const unit = {
+    id: 's', address_id: 'a', selected_floorplan_asset_id: 'drawing', has_report: false,
+    work_detail_revision: 'home',
+    address: { road_address: '가상로 10', unit_ho: '1203', building_identity: { dong_absent: true } }
+  };
+
+  it.each([
+    ['querying', /건축물대장 확인 중/],
+    ['completed', /전유부 확인 · 12층 · 표제부 기준 179세대/],
+    ['failed', /대장을 조회하지 못했어요/],
+    ['needs_input', /주소와 세대 정보를 확인해 주세요/]
+  ] as const)('대장 상태는 현재 세대 패널에 한 번만 표시한다 (%s)', (status, label) => {
+    const initial = {
+      ...unit, register_state: status === 'completed'
+        ? { status, verified: true, unit_floor: '12', dong_households: 179 } : { status }
+    } as SessionResponse;
+    mocks.history.mockReturnValue([
+      { id: 'unit', role: 'user', content: '1203호예요.' },
+      { id: 'reply', role: 'assistant', content: querying }
+    ]);
+    const { container } = render(<SessionChat sessionId="s" initialSession={initial} />);
+    expect(screen.getByText(label)).toBeTruthy();
+    expect(screen.queryByText(querying)).toBeNull();
+    expect(container.querySelector('.chat-assistant')).toBeNull();
+    expect(screen.getByText('1203호예요.')).toBeTruthy();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it('지난 조회는 요청 이력으로 남기고 고객 원문과 설명이 포함된 답변은 보존한다', () => {
+    const initial = { ...unit, has_report: true } as SessionResponse;
+    const explanation = querying + ' 주소가 바뀌면 알려 주세요.';
+    mocks.history.mockReturnValue([
+      { id: 'reply', role: 'assistant', content: querying },
+      { id: 'user', role: 'user', content: querying },
+      { id: 'detail', role: 'assistant', content: explanation },
+      { id: 'last', role: 'assistant', content: querying }
+    ]);
+    render(<SessionChat sessionId="s" initialSession={initial} />);
+    expect(screen.getAllByText('건축물대장 조회를 요청했어요.')).toHaveLength(2);
+    expect(screen.getByText(querying)).toBeTruthy();
+    expect(screen.getByText(explanation)).toBeTruthy();
+    expect(screen.getByRole('link', { name: '리포트 보기' })).toBeTruthy();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
   it('직접 쓴 세대 답변에는 보이는 주소의 확인값만 더하고 본문을 그대로 보낸다', () => {
     const initial = {
       id: 's', selected_floorplan_asset_id: null, has_report: false, address_id: 'a',
