@@ -6,6 +6,16 @@ import re
 import unicodedata
 from typing import Any
 
+_ROAD = re.compile(
+    r"[가-힣]{2,12}(?: [가-힣A-Za-z0-9·.ㆍ-]{1,40}){0,4}"
+    r" [가-힣A-Za-z0-9·.ㆍ-]{1,48}(?:로|길) [0-9]{1,6}(?:-[0-9]{1,6})?"
+)
+
+
+def selectable_road(road: object) -> bool:
+    """The picker and the server accept the same complete road address."""
+    return isinstance(road, str) and len(road) <= 200 and bool(_ROAD.fullmatch(road))
+
 
 def normalize(value: str | None) -> str:
     return unicodedata.normalize("NFC", value).strip() if isinstance(value, str) else ""

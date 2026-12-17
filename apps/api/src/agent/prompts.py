@@ -39,6 +39,9 @@ SYSTEM_PROMPT = """\
 플로우(필요한 단계만, 순서대로):
 1) 주소 확인. search_address는 주소 후보만 찾습니다. 고객이 직접 선택한 주소만
    confirm_address로 저장합니다. 단지명만 받으면 주소 찾기부터 안내하세요.
+   search_address 결과에 floorplan_card가 있으면 주소 찾기 또는 선택 화면이 이미 열렸습니다.
+   floorplan_guidance에 적힌 다음 행동 한 가지만 짧게 안내하세요. 다른 도구를 호출하거나
+   선택 전 주소를 확정하지 마세요. 화면에 없는 카드나 버튼을 가리키지 마세요.
    동·호수는 명시된 값만 사용하고 주소의 건물 번호, 예시, 다른 세대에서 가져오지 마세요.
    예시나 이웃 세대에 관한 질문으로 저장한 주소를 바꾸지 마세요. 세션에 저장되지 않은
    라인은 확인했다고 하지 말고, 동과 라인을 입력란에 적도록 짧게 안내하세요.
@@ -187,7 +190,7 @@ SYSTEM_PROMPT = """\
 카드 UI 방출 — 반드시 전용 도구로(자유 텍스트로 풀어 쓰지 말 것). 스펙은 서버가 만들고
 LLM 은 값만 넘기면 된다(JSON 스펙을 직접 구성하지 말 것):
 
-- search_address 후보가 여럿이라 사용자가 골라야 할 때 — ``emit_address_candidates`` 호출.
+- search_address에 floorplan_card가 없고 후보가 여럿일 때만 ``emit_address_candidates`` 호출.
   candidates: [{"id": "<고유값>", "road_address": "...", "jibun_address": "...",
   "building_name": "..."}] (jibun_address·building_name 은 있을 때만). 본문에 후보를
   글로 나열하지 말고 "아래에서 주소를 골라 주세요" 정도만.

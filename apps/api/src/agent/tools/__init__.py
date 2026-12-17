@@ -77,13 +77,34 @@ def build_tools(
     async def search_address(keyword: str) -> dict[str, Any]:
         """도로명주소 API로 주소 후보를 검색한다. 사용자가 정확한 주소를 모를 때 사용."""
         result = await search_address_impl(keyword=keyword)
-        # 검색 결과가 없어도 고객은 주소를 고치거나 곧바로 파일을 올릴 수 있다.
+        # Only public road names and building names from this search can reach
+        # the picker. Neither model-generated candidates nor unit data belong here.
         if (
             work_enabled
-            and not result.get("items")
             and not run_context.handoff_requested
             and not run_context.floorplan_requests
         ):
+            options = []
+            for item in result.get("items") or []:
+                if not isinstance(item, dict):
+                    continue
+                road = unit_address.normalize(item.get("road_addr_part1"))
+                name = item.get("bd_nm")
+                if not unit_address.selectable_road(road):
+                    continue
+                option = {"road_address": road}
+                if (
+                    isinstance(name, str)
+                    and name.strip()
+                    and name.isprintable()
+                    and len(name) <= 100
+                ):
+                    option["apartment_name"] = name.strip()
+                if option not in options:
+                    options.append(option)
+                if len(options) == 10:
+                    break
+            run_context.address_options = options
             run_context.address_unresolved = True
             card = await emit_floorplan_request_impl(
                 run_context=run_context,
@@ -114,6 +135,21 @@ def build_tools(
         text = run_context.user_message
         # A search hit is not a resident choice. The picker has its own
         # signed flow. Model parameters alone never authorize issuance.
+        if (
+            work_enabled
+            and run_context.address_unresolved
+            and not any(
+                location and location.strip() and location in text
+                for location in (road_address, jibun_address)
+            )
+        ):
+            return await emit_floorplan_request_impl(
+                run_context=run_context,
+                run_id=run_id,
+                session_id=session_id,
+                work_enabled=True,
+                only_if_unattached=True,
+            )
         if not unit_address.supplied_unit(text, building_dong, "동"):
             building_dong = None
         if not unit_address.supplied_unit(text, unit_ho, "호"):
@@ -278,10 +314,27 @@ def build_tools(
         """A2UI 컴포넌트/판단 스냅샷을 등록한다. 도면 요청은 emit_floorplan_request 전용."""
         for component in components:
             elements = component.get("elements")
-            nodes = elements.values() if isinstance(elements, dict) else ()
-            if component.get("type") == "FloorplanRequest" or any(
-                isinstance(node, dict) and node.get("type") == "FloorplanRequest"
-                for node in nodes
+            # Also cover the two legacy forms accepted by the web adapter:
+            # kind/payload and an element map without a root/elements wrapper.
+            nodes = (
+                elements.values() if isinstance(elements, dict) else component.values()
+            )
+            if work_enabled and (
+                component.get("type") == "AddressCandidates"
+                or component.get("kind") == "address-candidates"
+                or any(
+                    isinstance(node, dict) and node.get("type") == "AddressCandidates"
+                    for node in nodes
+                )
+            ):
+                return {"ok": False, "error_code": "USE_SEARCH_ADDRESS"}
+            if (
+                component.get("type") == "FloorplanRequest"
+                or component.get("kind") == "floorplan-request"
+                or any(
+                    isinstance(node, dict) and node.get("type") == "FloorplanRequest"
+                    for node in nodes
+                )
             ):
                 return {"ok": False, "error_code": "USE_EMIT_FLOORPLAN_REQUEST"}
             if component.get("type") == "JudgmentSummary" or any(
@@ -336,6 +389,17 @@ def build_tools(
         """search_address 후보가 여럿이라 사용자가 골라야 할 때 **주소 선택 카드**를 띄운다.
         본문에 후보를 글로 나열하지 말고 이 도구를 호출하라. candidates 각 원소:
         {id, road_address, jibun_address?, building_name?}."""
+        if work_enabled:
+            if run_context.handoff_requested:
+                return {"ok": False, "error_code": "HANDOFF_REQUESTED"}
+            run_context.address_unresolved = True
+            return await emit_floorplan_request_impl(
+                run_context=run_context,
+                run_id=run_id,
+                session_id=session_id,
+                work_enabled=True,
+                only_if_unattached=True,
+            )
         return await emit_address_candidates_impl(
             run_context=run_context,
             run_id=run_id,

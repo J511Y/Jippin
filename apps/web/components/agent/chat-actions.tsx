@@ -74,6 +74,10 @@ export const ChatActionsProvider = ChatActionsContext.Provider;
 /** 새 요청, 이미 열어 둔 최신 검색, 고객이 명시적으로 재개한 검색만 활성화한다. */
 export const CurrentAssistantTurn = createContext(false);
 
+// A draft only pre-fills the visible form. Submission always uses the current
+// server revision, and the resident can edit or discard either value.
+export const PlanUnitDraft = createContext<{ dong?: string; line?: string }>({});
+
 /** 채팅 컨텍스트 밖에서 호출되면 액션이 없으므로 null 을 돌려준다(카드가 안전 처리). */
 export function useChatActions(): ChatActions | null {
   return useContext(ChatActionsContext);

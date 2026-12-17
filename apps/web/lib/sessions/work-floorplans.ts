@@ -8,6 +8,7 @@ import type { FloorplanAssetResponse } from './api';
 export type WorkAddressChoice =
   | { road_address: string; apartment_name?: string }
   | { reply_to_address: string }
+  | { awaiting_address: true }
   | { address_revision: string; building_dong: string; unit_ho: string }
   | { address_revision: string; building_dong: string; unit_line: string }
   | { review: { revision: string; answers: Record<string, string> } };

@@ -74,6 +74,26 @@ describe('사전검토 대화', () => {
     expect(mocks.send).toHaveBeenCalledWith('106동 04라인이에요.');
   });
 
+  it.each([undefined, 'a'.repeat(64)])('주소를 고르는 중에는 이전 주소에 세대 정보를 보내지 않는다 (%s)', (revision) => {
+    const initial = {
+      id: 's', selected_floorplan_asset_id: null, has_report: false, address_id: revision ? 'a' : null,
+      work_enabled: true, work_can_search: !!revision, work_detail_revision: revision
+    } as SessionResponse;
+    mocks.history.mockReturnValue([{
+      id: 'pick', role: 'assistant', content: '주소를 선택해 주세요.',
+      dynamics: [{ type: 'FloorplanRequest', props: { prior_asset_id: null, work_address_revision: 'needs_address' } }]
+    }]);
+    render(<SessionChat sessionId="s" initialSession={initial} />);
+    for (const message of ['2호 라인인데요', '도면 찾아줘요']) {
+      fireEvent.change(input(), { target: { value: message } });
+      submit();
+      expect(mocks.send).toHaveBeenLastCalledWith(message, undefined, { awaiting_address: true });
+    }
+    fireEvent.change(input(), { target: { value: '비용이 궁금해요.' } });
+    submit();
+    expect(mocks.send).toHaveBeenLastCalledWith('비용이 궁금해요.');
+  });
+
   it('소개 화면에서 고른 질문은 직접 편집해 보낼 때까지 초안으로 남는다', async () => {
     mocks.createSession.mockResolvedValue({ id: 's' });
     mocks.getSession.mockResolvedValue({ id: 's', selected_floorplan_asset_id: null, address_id: null, has_report: false });

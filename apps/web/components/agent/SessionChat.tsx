@@ -20,8 +20,9 @@ import {
   IconReportAnalytics
 } from '@tabler/icons-react';
 import Link from 'next/link';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
+import { awaitingAddressPick } from '@/components/a2ui/presentation';
 import { ChatActionsProvider, isSessionSnapshot } from '@/components/agent/chat-actions';
 import { trackPrecheckSessionStart } from '@/lib/analytics/sessions-funnel';
 import { ensureAnonymousSession } from '@/lib/leads/ensure-anonymous-session';
@@ -98,6 +99,7 @@ function Conversation({
   const hasReport = sessionRow?.has_report;
   const floorplanReplaced = sessionRow ? sessionRow.floorplan_replaced === true : undefined;
   const selectedFloorplanAssetId = sessionRow?.selected_floorplan_asset_id;
+  const choosingAddress = useMemo(() => awaitingAddressPick(messages), [messages]);
 
   const busy = status === 'streaming';
   const hasPlan = plan.length > 0;
@@ -326,6 +328,11 @@ function Conversation({
                   // Keep the resident's words intact. Only the server reads the unit
                   // and checks that this is still the address shown when they replied.
                   const revision = sessionRow?.work_detail_revision;
+                  if (sessionRow?.work_enabled && !selectedFloorplanAssetId && !hasConsultation && !hasReport &&
+                      /[0-9A-Za-z]\s*동|[0-9]\s*(?:호|라인)|(?:도면|평면도)(?:을|를)?\s*(?:좀\s*)?찾아/.test(text) &&
+                      choosingAddress) {
+                    return send(text, undefined, { awaiting_address: true });
+                  }
                   if (sessionRow?.work_enabled && revision && /[0-9A-Za-z]\s*동|[0-9]\s*(?:호|라인)/.test(text)) {
                     return send(text, undefined, { reply_to_address: revision });
                   }
@@ -338,7 +345,7 @@ function Conversation({
                 placeholder={
                   busy
                     ? '다음 질문을 미리 적어 두세요'
-                    : hasAddress === false && !sessionRow?.work_detail_revision
+                    : !choosingAddress && hasAddress === false && !sessionRow?.work_detail_revision
                       ? '주소나 아파트 이름을 적어 주세요'
                       : '궁금한 점을 적어 주세요'
                 }
