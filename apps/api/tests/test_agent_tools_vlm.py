@@ -265,7 +265,7 @@ async def test_interpret_no_key_returns_none() -> None:
 
 def test_normalize_assessments_kind_vocab_and_dedupe() -> None:
     # kind 는 서버가 id 출처로 정하고, kind 별 어휘 밖 assessment 는 UNCERTAIN 으로 강등.
-    # 유효 id 밖·중복·위치 없는 항목은 드롭한다.
+    # 유효 id 밖·중복은 드롭하며 위치가 없는 벽의 판단 보류는 보존한다.
     out = vlm._normalize_assessments(
         [
             {
@@ -292,7 +292,7 @@ def test_normalize_assessments_kind_vocab_and_dedupe() -> None:
         wall_ids={"pred:3", "pred:4"},
         window_ids={"pred:7", "pred:8"},
     )
-    assert [a["region_id"] for a in out] == ["pred:3", "pred:7", "pred:8"]
+    assert [a["region_id"] for a in out] == ["pred:3", "pred:7", "pred:8", "pred:4"]
     assert out[0] == {
         "region_id": "pred:3",
         "kind": "wall",
@@ -304,6 +304,8 @@ def test_normalize_assessments_kind_vocab_and_dedupe() -> None:
     assert out[1]["assessment"] == "BALCONY_BOUNDARY"
     assert out[1]["reason"] == ""
     assert out[2]["assessment"] == "UNCERTAIN"
+    assert out[3]["location"] == vlm.UNKNOWN_LOCATION
+    assert out[3]["assessment"] == "UNCERTAIN"
 
 
 def test_normalize_assessments_non_list() -> None:
@@ -461,10 +463,11 @@ def test_remap_region_assessments_aggregates_conservatively() -> None:
         a["region_id"]: a for a in vlm.remap_region_assessments(assessments, regions)
     }
     assert out["vlm-merged:1"]["assessment"] == "LOAD_BEARING"
-    assert out["vlm-merged:1"]["location"] == "A"
+    assert out["vlm-merged:1"]["location"] == vlm.UNKNOWN_LOCATION
     assert out["vlm-merged:1"]["reason"] == "r1 / r2"
     assert out["vlm-merged:2"]["assessment"] == "UNCERTAIN"
     assert out["vlm-merged:3"]["assessment"] == "EXTERIOR"
+    assert out["vlm-merged:3"]["location"] == vlm.UNKNOWN_LOCATION
 
 
 def test_has_trusted_confidence_requires_valid_number_at_threshold() -> None:
@@ -474,4 +477,43 @@ def test_has_trusted_confidence_requires_valid_number_at_threshold() -> None:
     assert vlm.has_trusted_confidence({"confidence": None}) is False
     assert vlm.has_trusted_confidence({}) is False
     assert vlm.has_trusted_confidence({"confidence": True}) is False
+    assert vlm.has_trusted_confidence({"confidence": 1.1}) is False
+    assert vlm.has_trusted_confidence({"confidence": float("inf")}) is False
     assert vlm.has_trusted_confidence(None) is False
+
+
+def test_missing_room_names_do_not_erase_conflicts_or_promote_windows() -> None:
+    from src.agent.review import derive_wall_type, vlm_window_boundary
+
+    output = vlm._normalize_supplement(
+        {
+            "confidence": True,
+            "region_assessments": [
+                {"region_id": "w", "assessment": "LOAD_BEARING"},
+                {
+                    "region_id": "p",
+                    "location": vlm.UNKNOWN_LOCATION,
+                    "assessment": "BALCONY_BOUNDARY",
+                },
+            ],
+        },
+        model="test",
+        valid_ids={"w"},
+        window_ids={"p"},
+    )
+    assert output["confidence"] is None
+    assert output["region_assessments"][0]["assessment"] == "LOAD_BEARING"
+    js = {
+        "wall_objects": [{"id": "w", "wall_type": "NON_LOAD_BEARING"}],
+        "selected_walls": ["w"],
+        "selected_windows": ["p"],
+        "vlm_supplement": {**output, "confidence": 0.95},
+    }
+    assert derive_wall_type(js) is None
+    assert vlm_window_boundary(js) is None
+    warning = vlm._normalize_assessments(
+        [{"region_id": "p", "assessment": "exterior"}],
+        wall_ids=set(),
+        window_ids={"p"},
+    )
+    assert warning[0]["assessment"] == "EXTERIOR"

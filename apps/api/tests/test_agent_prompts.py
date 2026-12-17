@@ -102,6 +102,16 @@ def test_prompt_forbids_parroting_selection() -> None:
     assert "어디에 있는 벽인지" in SYSTEM_PROMPT
 
 
+def test_location_question_uses_only_the_selected_region() -> None:
+    prompt = system_prompt(work_enabled=True)
+    assert "선택 핀 위치만 있으면 도면 전체를 기준으로" in prompt
+    assert "방 이름, 연결될 공간, 창호 경계나 벽 구조를 추측하지" in prompt
+    assert "도면 카드를 다시 열거나 다시 고르라고 하지" in prompt
+    assert "과거 허가 이력으로 지금 고른 벽의 구조나 철거 가능성을 판단하지" in prompt
+    assert "철거 시 어떤 공간이 합쳐지는지" not in prompt
+    assert "같은 부위 철거 전례" not in prompt
+
+
 def test_prompt_requires_explicit_review_before_report() -> None:
     assert "선택만으로 확장 공사를 가정하지" in SYSTEM_PROMPT
     assert "리포트 만들기" in SYSTEM_PROMPT

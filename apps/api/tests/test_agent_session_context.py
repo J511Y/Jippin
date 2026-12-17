@@ -6,6 +6,8 @@ build_session_state_context 가 '이미 확보된 사실'만 한국어 블록으
 
 from __future__ import annotations
 
+import pytest
+
 from src.agent.session_context import build_session_state_context
 
 
@@ -421,3 +423,172 @@ def test_selected_windows_low_confidence_asks_user() -> None:
     assert ctx is not None
     assert "분석 신뢰도가 낮아" in ctx
     assert "BALCONY_BOUNDARY 를 자동 반영" not in ctx
+    assert "pred:7 위치" not in ctx and "발코니-실내 사이" not in ctx
+
+
+def _work_selection() -> dict:
+    from src.agent.tools.segmentation import build_judgment_objects
+
+    # 좌우로 긴 벽의 경계 상자 중점은 가운데지만 실제 카드의 꼭짓점 평균은 왼쪽이다.
+    walls, spaces, windows = build_judgment_objects(
+        [
+            {
+                "region_id": "w1",
+                "class_name": "wall_nonbearing",
+                "polygon": [60, 25, 750, 25, 60, 75],
+            },
+            {
+                "region_id": "w2",
+                "class_name": "wall_other",
+                "polygon": [550, 255, 650, 255, 650, 375],
+            },
+            {
+                "region_id": "p1",
+                "class_name": "window",
+                "polygon": [1070, 524, 1200, 524, 1200, 600, 1070, 600],
+            },
+        ]
+    )
+    return {
+        "selected_floorplan_asset_id": "active-asset",
+        "work_attached": True,
+        "work_plan_size": (1200, 600),
+        "judgment_schema": {
+            "wall_objects": walls,
+            "space_objects": spaces,
+            "window_objects": windows,
+            "selected_walls": ["w1"],
+            "selected_windows": ["p1"],
+        },
+    }
+
+
+def test_selected_pins_follow_the_card_without_room_masks() -> None:
+    session = _work_selection()
+    assert not session["judgment_schema"]["space_objects"]
+    ctx = build_session_state_context(session, None)
+    assert ctx and ctx.count("선택 핀") == 2
+    assert "w1 — 분석 분류: 비내력벽 후보 / 선택 핀(도면 전체 기준): 왼쪽 위" in ctx
+    assert "p1 — 분석 분류: 창호 / 선택 핀(도면 전체 기준): 오른쪽 아래" in ctx
+    assert "중앙" not in ctx and "w2" not in ctx and "1070" not in ctx
+    assert "전문가 확인 필요" in ctx
+    session["judgment_schema"]["selected_walls"] = ["w2"]
+    ctx = build_session_state_context(session, None)
+    assert ctx and "미확정 벽 / 선택 핀(도면 전체 기준): 중앙" in ctx
+    assert "왼쪽 위" not in ctx and "단정 금지" in ctx
+
+
+@pytest.mark.parametrize("confidence", [None, 0.2, True, 0.9])
+def test_pin_never_promotes_a_weak_observation_or_hides_a_conflict(confidence) -> None:
+    session = _work_selection()
+    session["judgment_schema"]["vlm_supplement"] = {
+        **_vlm(
+            [
+                {
+                    "region_id": "w1",
+                    "kind": "wall",
+                    "location": "주방 옆",
+                    "reason": "해칭",
+                    "assessment": "LOAD_BEARING",
+                }
+            ]
+        ),
+        "notes": ["방 전체 관찰"],
+        "confidence": confidence,
+    }
+    ctx = build_session_state_context(session, None)
+    assert ctx and "어긋나는 벽이 있다" in ctx
+    assert "오른쪽 아래" in ctx
+    if confidence == 0.9:
+        assert "VLM 위치: «주방 옆»" in ctx and "왼쪽 위" not in ctx
+        assert "«방 전체 관찰»" in ctx and "내력 추정(주의)" in ctx
+    else:
+        assert "왼쪽 위" in ctx and "전문가 확인" in ctx
+        assert all(value not in ctx for value in ("주방 옆", "해칭", "방 전체 관찰"))
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"work_attached": False},
+        {"selected_floorplan_asset_id": None},
+        {"floorplan_needs_refresh": True},
+        {"work_plan_size": None},
+        {"work_plan_size": (1200, 0)},
+        {"work_plan_size": (1200,)},
+        {"work_plan_size": (1200, True)},
+        {"work_plan_size": ("1200", 600)},
+    ],
+)
+def test_pins_require_an_active_work_image_and_its_dimensions(changes) -> None:
+    ctx = build_session_state_context({**_work_selection(), **changes}, None)
+    assert ctx and "선택 핀" not in ctx
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        [],
+        None,
+        ["wrong"],
+        [(0, 0), (50, 50)],
+        [(0, 0), (20, 20), (40, 40)],
+        [(0, 0), (1, 0), (1, 1)],
+        [(10, 50), (100, 50), (1201, 55)],
+        [(10, 50), (100, 50), (70, -1)],
+        [(10, 50), (100, 50), (True, 70)],
+        [(10, 50), (100, 50), ("40", 70)],
+        [(10, 50), (100, 50), (float("nan"), 70)],
+        [(10, 50), (100, 50), (40, float("inf"))],
+    ],
+)
+def test_invalid_geometry_skips_only_the_affected_pin(bad) -> None:
+    session = _work_selection()
+    if bad and isinstance(bad[0], tuple):
+        bad = [{"x": x, "y": y} for x, y in bad]
+    session["judgment_schema"]["wall_objects"][0]["coords"] = bad
+    ctx = build_session_state_context(session, None)
+    assert ctx and ctx.count("선택 핀") == 1 and "오른쪽 아래" in ctx
+
+
+def test_stale_mixed_and_unselectable_ids_have_no_pin() -> None:
+    session = _work_selection()
+    j = session["judgment_schema"]
+    j["selected_walls"] = ["missing", "w1", "w2", "p1"]
+    j["wall_objects"][0]["wall_type"] = "LOAD_BEARING"
+    j["window_objects"].append({**j["window_objects"][0], "id": "w2"})
+    j["vlm_supplement"] = _vlm(
+        [{"region_id": "w2", "kind": "wall", "location": "현관"}]
+    )
+    ctx = build_session_state_context(session, None)
+    assert ctx and "선택 핀" not in ctx and "현관" not in ctx
+
+
+def test_merged_wall_has_no_arbitrary_room_name_but_retains_warning() -> None:
+    from src.agent.tools.vlm import remap_region_assessments
+
+    session = _work_selection()
+    parts = [
+        {
+            "region_id": "a",
+            "kind": "wall",
+            "location": "주방",
+            "assessment": "NON_LOAD_BEARING",
+            "reason": "주방 옆",
+        },
+        {
+            "region_id": "b",
+            "kind": "wall",
+            "location": "현관",
+            "assessment": "LOAD_BEARING",
+            "reason": "현관 옆",
+        },
+    ]
+    merged = remap_region_assessments(
+        parts, [{"region_id": "w1", "member_ids": ["a", "b"]}]
+    )
+    session["judgment_schema"]["vlm_supplement"] = _vlm(merged)
+    ctx = build_session_state_context(session, None)
+    assert ctx and "주방" not in ctx and "현관" not in ctx
+    assert "왼쪽 위" in ctx and "어긋나는 벽이 있다" in ctx
+    assert "내력 추정(주의)" in ctx
