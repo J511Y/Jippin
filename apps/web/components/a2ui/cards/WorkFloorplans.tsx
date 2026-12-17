@@ -1,11 +1,11 @@
 'use client';
 
-import { ActionIcon, Alert, Button, Center, Group, Loader, Modal, Stack, Text, VisuallyHidden } from '@mantine/core';
-import { IconAlertCircle, IconChevronLeft, IconChevronRight, IconPhotoOff, IconZoomIn, IconZoomOut } from '@tabler/icons-react';
-import { useEffect, useRef, useState } from 'react';
+import { Button, Group, Loader, Stack, Text } from '@mantine/core';
+import { useEffect, useState } from 'react';
 import { useChatActions } from '@/components/agent/chat-actions';
 import { PlanAddressLookup } from '@/components/agent/PlanAddressLookup';
 import { UnitDetails } from '@/components/agent/UnitDetails';
+import { WorkPlanChoices } from './WorkPlanChoices';
 
 import {
   isStaleFloorplan,
@@ -41,32 +41,6 @@ type Props = {
   onMissing?: (revision: string | null) => void;
 };
 
-function Thumbnail({ image, label, single, disabled, onOpen }: {
-  image: string; label: string; single: boolean; disabled: boolean; onOpen: () => void;
-}) {
-  const [failed, setFailed] = useState(false);
-  return (
-    <button type="button" className="a2ui-sample" aria-haspopup="dialog" disabled={disabled} onClick={onOpen}>
-      <span className="a2ui-sample__frame" aria-hidden>
-        {failed ? (
-          <Center component="span" h="100%"><IconPhotoOff size={24} /></Center>
-        ) : (
-          <>
-            {/* eslint-disable-next-line @next/next/no-img-element -- 세션 전용 인라인 JPEG */}
-            <img className="a2ui-sample__img" style={{ objectFit: 'contain' }} alt=""
-              src={`data:image/jpeg;base64,${image}`} onError={() => setFailed(true)} />
-            {!single && <span className="a2ui-sample__zoom"><IconZoomIn size={14} /></span>}
-          </>
-        )}
-      </span>
-      <Text component="span" size="sm" fw={600} className={single ? 'chat-plan__enlarge' : undefined}>
-        {single && !failed && <IconZoomIn size={18} aria-hidden />}
-        {failed ? label + ' 다시 확인' : single ? '도면 크게 보기' : label + ' 비교하기'}
-      </Text>
-    </button>
-  );
-}
-
 /** 서버가 제공한 미리보기끼리 비교한다. 실제 도면은 사용자가 구조를 확인한 뒤에만 연결한다. */
 export function WorkFloorplans({ sessionId, revision, addressOptions, disabled, selecting, onConfirm, onCheckAttachment, onMissing }: Props) {
   const actions = useChatActions();
@@ -100,11 +74,6 @@ export function WorkFloorplans({ sessionId, revision, addressOptions, disabled, 
     status: SearchStatus;
     candidates: WorkSearchResult['candidates'];
   } | null>(null);
-  const [index, setIndex] = useState<number | null>(null);
-  const [zoom, setZoom] = useState(false);
-  const [help, setHelp] = useState(false);
-  const dialogTitle = useRef<HTMLSpanElement>(null);
-  const [imageState, setImageState] = useState<'loading' | 'ready' | 'error'>('loading');
 
   useEffect(() => {
     if (needsAddress || needsUnit || changeUnit) return;
@@ -169,17 +138,14 @@ export function WorkFloorplans({ sessionId, revision, addressOptions, disabled, 
       ? correctUnit : lookup;
   }
   function editUnit() {
-    setIndex(null);
     setChangeUnit(true);
     onMissing?.(null);
   }
   function requestHelp() {
-    setIndex(null);
     void actions?.sendMessage('전문가 확인을 받고 싶어요.');
   }
   const changeAddress = (
-    <Button variant={status === 'found' && candidates.length === 1 ? 'outline' : 'subtle'}
-      size="sm" px="xs" mih={44} style={{ flexShrink: 0 }}
+    <Button variant="subtle" size="sm" px="xs" mih={44} style={{ flexShrink: 0 }}
       disabled={locked} onClick={editUnit}>동·호수 수정</Button>
   );
   const addressRow = (
@@ -189,7 +155,6 @@ export function WorkFloorplans({ sessionId, revision, addressOptions, disabled, 
     </Group>
   );
   function retrySearch() {
-    setIndex(null);
     setResult(null);
     setAttempt((a) => a + 1);
   }
@@ -244,162 +209,23 @@ export function WorkFloorplans({ sessionId, revision, addressOptions, disabled, 
     );
   }
 
-  const current = index === null ? undefined : candidates[index];
-  const compare = candidates.length > 1;
-  const label = (i: number) => `준공도면 ${i + 1}`;
-  // 양쪽 화면의 버튼 순서가 다르다. 전환 전에 초점을 옮겨 다음 버튼이 대신 눌리지 않게 한다.
-  function switchHelp(show: boolean) {
-    dialogTitle.current?.focus();
-    setHelp(show);
-  }
-  function openPreview(i: number) {
-    if (locked) return;
-    if (help) switchHelp(false);
-    setZoom(false);
-    setImageState('loading');
-    setIndex(i);
-  }
-  async function confirm() {
-    if (!current || help || imageState !== 'ready' || locked) return;
-    try {
-      await onConfirm(current.token);
-    } catch (error) {
-      setIndex(null);
-      // 선택 요청은 쓰기 동작이므로 응답을 놓쳐도 자동 재전송하지 않는다.
-      setResult({ status: isStaleFloorplan(error) ? 'expired' : 'failed', candidates: [] });
-    }
-  }
-
-  const previews = (
-    <div className="chat-plan__previews">
-      {candidates.map((item, i) => (
-        <Thumbnail key={i} image={item.preview_base64} label={label(i)} single={!compare}
-          disabled={locked} onOpen={() => openPreview(i)} />
-      ))}
-    </div>
-  );
-  const street = address?.road_address || address?.jibun_address;
   return (
-    <Stack gap="xs">
-      {compare ? (
-        <>
-          {addressRow}
-          <Text role="status">준공도면 {candidates.length}장을 찾았어요.</Text>
-          {previews}
-        </>
-      ) : (
-        <div className="chat-plan__match">
-          <VisuallyHidden role="status">준공도면 1장을 찾았어요.</VisuallyHidden>
-          <div className="chat-plan__identity">
-            <div>
-              <Text className="chat-plan__home" fw={600}>{location || '입력한 주소'}</Text>
-              {street && <Text size="sm" c="var(--jippin-brand-copy)">{street}</Text>}
-            </div>
-            {changeAddress}
-          </div>
-          {previews}
-        </div>
-      )}
-      <Modal
-        opened={!!current}
-        onClose={() => { if (!selecting) setIndex(null); }}
-        title={<span ref={dialogTitle} tabIndex={-1} aria-live="polite" aria-atomic="true">
-          {help ? '우리 집 주소 확인' : index === null ? '' : label(index) + (compare ? ' / ' + candidates.length : '')}
-        </span>}
-        size="xl"
-        classNames={{ title: 'chat-plan-dialog__title', body: 'chat-plan-dialog__body' }}
-        centered
-        transitionProps={{ duration: 0, exitDuration: 0 }}
-        closeButtonProps={{ 'aria-label': '닫기', disabled: selecting, size: 44 }}
-      >
-        {current && index !== null && (help ? (
-          <Stack key="help" gap="sm">
-            <Text fw={600}>{location || '입력한 주소'}</Text>
-            {(address?.road_address || address?.jibun_address) && (
-              <Text size="sm" c="var(--jippin-brand-copy)">{address.road_address || address.jibun_address}</Text>
-            )}
-            <Text>주소가 맞으면 전문가와 확인해 보세요.</Text>
-            <div className="chat-plan-dialog__actions">
-              <Button variant="light" size="md" mih={44} disabled={locked} onClick={editUnit}>동·호수 수정</Button>
-              <Button variant="light" size="md" mih={44} disabled={locked} onClick={requestHelp}>전문가 상담</Button>
-              <Button variant="subtle" size="md" mih={44} disabled={locked} onClick={() => openPreview(index)}>
-                도면 다시 보기
-              </Button>
-            </div>
-          </Stack>
-        ) : (
-          <Stack key="preview" gap="sm">
-            {imageState !== 'error' && <Text style={{ wordBreak: 'keep-all' }}>
-              현관·방·발코니 배치와 좌우 방향을 확인하세요.
-            </Text>}
-            {imageState === 'error' ? (
-              <Alert color="danger" icon={<IconAlertCircle size={18} aria-hidden />}>
-                미리보기를 열지 못했어요.
-              </Alert>
-            ) : (
-              <div
-                key={index}
-                style={{ overflow: 'auto', maxHeight: '44dvh', height: compare ? 'min(44dvh, 74vw)' : undefined }}
-                tabIndex={zoom ? 0 : undefined}
-                role="region"
-                aria-label="평면도 미리보기"
-              >
-                {/* eslint-disable-next-line @next/next/no-img-element -- 원격 이미지 최적화·캐시를 사용하지 않는다 */}
-                <img
-                  style={{
-                    display: 'block', width: zoom ? '200%' : '100%', maxWidth: 'none',
-                    height: compare && !zoom ? '100%' : undefined,
-                    maxHeight: zoom ? undefined : '44dvh', objectFit: 'contain'
-                  }}
-                  src={`data:image/jpeg;base64,${current.preview_base64}`}
-                  alt={`${label(index)} 미리보기`}
-                  onLoad={() => setImageState('ready')}
-                  onError={() => setImageState('error')}
-                />
-              </div>
-            )}
-            <Group justify={compare ? 'space-between' : 'center'} gap={0} wrap="nowrap">
-              {compare && (
-                <ActionIcon size={44} variant="subtle" aria-label="이전 도면" disabled={locked}
-                  onClick={() => openPreview((index + candidates.length - 1) % candidates.length)}>
-                  <IconChevronLeft size={20} />
-                </ActionIcon>
-              )}
-              {imageState !== 'error' && (
-                <Button
-                  size="sm"
-                  mih={44}
-                  px="xs"
-                  disabled={locked}
-                  variant="subtle"
-                  leftSection={zoom ? <IconZoomOut size={18} /> : <IconZoomIn size={18} />}
-                  onClick={() => setZoom(!zoom)}
-                >
-                  {zoom ? '한눈에 보기' : '확대해서 보기'}
-                </Button>
-              )}
-              {compare && (
-                <ActionIcon size={44} variant="subtle" aria-label="다음 도면" disabled={locked}
-                  onClick={() => openPreview((index + 1) % candidates.length)}>
-                  <IconChevronRight size={20} />
-                </ActionIcon>
-              )}
-            </Group>
-            <div className="chat-plan-dialog__actions">
-              {imageState === 'error' ? (
-                <Button key="retry" size="md" mih={44} disabled={locked} onClick={retrySearch}>다시 찾기</Button>
-              ) : (
-                <Button key="confirm" size="md" mih={44} disabled={locked || imageState !== 'ready'} onClick={confirm}>
-                  {selecting ? '도면을 연결하고 있어요' : '같은 구조예요. 분석하기'}
-                </Button>
-              )}
-              <Button variant="light" size="md" mih={44} disabled={locked} onClick={() => switchHelp(true)}>
-                {imageState === 'error' ? '주소 확인 및 상담' : '다르거나 흐려요'}
-              </Button>
-            </div>
-          </Stack>
-        ))}
-      </Modal>
-    </Stack>
+    <WorkPlanChoices
+      candidates={candidates}
+      location={location || address?.road_address || address?.jibun_address || '입력한 주소'}
+      locked={locked}
+      selecting={selecting}
+      onEdit={editUnit}
+      onHelp={requestHelp}
+      onRetry={retrySearch}
+      onConfirm={async (token) => {
+        try {
+          await onConfirm(token);
+        } catch (error) {
+          // 저장됐을 수도 있으므로 첨부를 자동으로 반복하지 않는다.
+          setResult({ status: isStaleFloorplan(error) ? 'expired' : 'failed', candidates: [] });
+        }
+      }}
+    />
   );
 }
