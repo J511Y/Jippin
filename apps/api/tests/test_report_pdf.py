@@ -489,7 +489,11 @@ def test_build_context_appends_register_notes() -> None:
             "register_supplement": {
                 "is_violation": False,
                 "permit_entries": [
-                    {"date": "2009-03-17", "reason": "행위허가:비내력벽 철거"}
+                    {
+                        "date": "2009-03-17",
+                        "reason": "행위허가:비내력벽 철거",
+                        "source": "전유부",
+                    }
                 ],
             }
         },

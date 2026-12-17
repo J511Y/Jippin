@@ -483,3 +483,55 @@ def test_history_filter_accepts_old_cards_with_non_mapping_elements():
     )
     assert main_flow._is_floorplan_request({"kind": "floorplan-request"})
     assert not main_flow._is_floorplan_request(None)
+
+
+async def test_legacy_review_note_opens_editable_consultation_without_a_verdict(
+    monkeypatch,
+):
+    db, args, sid, _, _, _ = await staged(monkeypatch)
+    memo = "창호 실내와 발코니 사이 · 허가 이력 같은 부위인지 모르겠어요"
+    _, replies = await submit(args, memo + "\n이전 답변으로 상담을 이어가고 싶어요.")
+    props = replies[0]["ui_components"][0]["elements"]["ch"]["props"]
+    assert props["prefill_message"] == memo
+    assert props["from_session"] == str(sid)
+    assert not db.sessions[sid].get("rule_eval_result")
+
+
+def test_unit_history_excludes_heading_before_cleaning_and_reports_inspection():
+    row = {
+        "change_list": [
+            {"source": "heading", "reason": "행위허가 발코니 확장 사용검사 완료"},
+            {"source": "heading", "reason": "행위허가 다른 세대"},
+            {"source": "exclusive", "reason": "발코니 확장 행위허가"},
+            {"source": "exclusive", "reason": "사용검사 신청"},
+        ]
+    }
+    req = {"home_check_id": "job", "address_fingerprint": "a"}
+    detail = session_register._supplement(row, req)
+    assert detail["permit_count"] == 2
+    assert detail["inspection_record"] == "mentioned"
+    assert all(e["source"] == "전유부" for e in detail["permit_entries"])
+    row["change_list"].append(
+        {"source": "exclusive", "reason": "발코니 확장 사용검사 완료"}
+    )
+    assert (
+        session_register._supplement(row, req)["inspection_record"] == "completed_entry"
+    )
+    row["change_list"] = row["change_list"][:2]
+    detail = session_register._supplement(row, req)
+    assert detail["permit_count"] == 0 and detail["inspection_record"] == "no_entry"
+
+
+async def test_written_resident_answer_selects_only_explicit_meaning():
+    from src.agent.written_answers import resolve
+
+    q = {
+        "key": "boundary",
+        "title": "창의 위치",
+        "options": [
+            {"value": "inner", "label": "실내와 발코니 사이"},
+            {"value": "outer", "label": "외부와 직접 닿는 창 포함"},
+        ],
+    }
+    assert await resolve(q, "둘 다 실내와 발코니 사이") == "inner"
+    assert await resolve(q, "한 곳은 모르겠어요") is None

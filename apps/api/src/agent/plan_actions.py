@@ -45,6 +45,7 @@ class PlanAction:
     line: str | None = None
     dong_absent: bool = False
     review: dict[str, Any] | None = None
+    consult_message: str | None = None
 
 
 # Match the entire answer, never numbers embedded in a comparison
@@ -167,8 +168,14 @@ def _unit_action(text: str | None, pick: dict[str, Any]) -> PlanAction | None:
 def plan_action(text: str | None, metadata: dict[str, Any] | None) -> PlanAction | None:
     """Keep typed answers separate from buttons with explicit structured choices."""
 
+    if text == "선택한 위치를 도면에서 확인해 주세요.":
+        return PlanAction("selection")
     if text == START:
         return PlanAction("start")
+    if text and text.endswith("\n이전 답변으로 상담을 이어가고 싶어요."):
+        memo = text.rsplit("\n", 1)[0].strip()
+        if memo and len(memo) <= 2000:
+            return PlanAction("consult", consult_message=memo)
     if text == CONSULT:
         return PlanAction("consult")
     if text == "전문가 확인을 받고 싶어요.":
@@ -253,7 +260,32 @@ async def handle_plan_action(
         js = session.get("judgment_schema") or {}
         if not attached or not (js.get("selected_walls") or js.get("selected_windows")):
             return "도면에서 검토할 위치를 다시 선택해 주세요."
-        return "위치를 저장했어요. 검토에 필요한 항목을 확인해 주세요."
+        from .selected_regions import complete_selected_regions
+
+        await complete_selected_regions(
+            session, session_id, owner_user_id, owner_is_anonymous
+        )
+        return "위치를 저장했어요. 아래에서 검토를 이어가세요."
+    consult_message = action.consult_message
+    if (
+        action.kind == "review"
+        and action.review
+        and str(action.review.get("message", "")).endswith(
+            "이 항목을 전문가와 확인하고 싶어요."
+        )
+    ):
+        from . import review
+
+        address = await main_flow.get_session_address(session_id)
+        form = review.form(
+            session_id,
+            session.get("selected_floorplan_asset_id"),
+            session.get("judgment_schema") or {},
+            address,
+        )
+        if review.required_followup(form, action.review):
+            consult_message = action.review["message"].rsplit("\n", 1)[0]
+            action = PlanAction("consult")
     if action.kind == "review":
         run_context.review_submission = action.review
         result = await evaluate_rules_impl(
@@ -380,6 +412,7 @@ async def handle_plan_action(
             run_context=run_context,
             completion_decision="HOLD_OR_HANDOFF",
             reason="신청 내용을 확인해 주세요.",
+            prefill_message=consult_message,
         )
         if not result.get("handoff_emitted"):
             raise RuntimeError("handoff unavailable")

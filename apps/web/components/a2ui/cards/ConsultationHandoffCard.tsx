@@ -29,6 +29,7 @@ import { selectionKeyOf } from './JudgmentSummaryCard';
 export type ConsultationHandoffPayload = {
   reason?: string;
   prefill_address?: string;
+  prefill_message?: string;
   from_session?: string;
 };
 
@@ -99,6 +100,7 @@ export function ConsultationHandoffCard({
               {reason && !['신청 내용을 확인해 주세요.', '도면과 함께 전문가에게 물어볼 수 있어요.'].includes(reason)
                 && <Text size="sm">{reason}</Text>}
               <QuickPrecheckConsultForm
+                prefillMessage={payload.prefill_message}
                 prefillAddress={currentAddress ?? address}
                 fromSession={linked}
                 expectedFloorplanAssetId={asset}

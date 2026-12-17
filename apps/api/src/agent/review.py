@@ -248,6 +248,11 @@ def form(
             "status": "hold",
             "message": "전유부 정보를 확인할 수 없어 전문가 확인이 필요해요.",
         }
+    if detail.get("permit_scope_unverified"):
+        return {
+            "status": "hold",
+            "message": "이 세대 전유부의 공사 이력을 확인해야 해요. 전문가에게 확인을 요청해 주세요.",
+        }
     if detail.get("is_violation"):
         return {
             "status": "hold",
@@ -270,7 +275,9 @@ def form(
             "message": "방화구획에 해당하는지 전문가 확인이 필요해요.",
         }
     questions = []
-    if windows:
+    boundary = vlm_window_boundary(js) if windows else None
+    expansion = {}
+    if windows and not boundary:
         questions.append(
             _question(
                 "boundary",
@@ -282,7 +289,7 @@ def form(
             )
         )
         expansion = {"boundary": "inner"}
-    else:
+    elif not windows:
         questions.append(
             _question(
                 "scope",
@@ -330,20 +337,32 @@ def form(
             stairs="one",
         )
     )
+    if boundary == "EXTERIOR":
+        questions.clear()  # The outer window already determines the window rule.
     if detail.get("permit_count"):
         questions.append(
             _question(
                 "history",
-                "대장의 행위허가 이력과 같은 부위인가요?",
+                "이 세대 전유부에 적힌 공사와 같은 부위인가요?",
                 [("different", "다른 부위예요"), ("same", "같은 부위예요")],
             )
         )
+    assessments = _region_assessments_by_id(js)
     return {
         "status": "questions",
         "questions": questions,
         "revision": _revision(session_id, asset_id, address, js),
         "floor": floor,
-        "extrinsic_window": vlm_window_boundary(js) == "EXTERIOR",
+        "extrinsic_window": boundary == "EXTERIOR",
+        "drawing_boundary": boundary,
+        "unread_window_ids": [rid for rid in (windows or []) if rid not in assessments]
+        if not boundary
+        else [],
+        "uncertain_window_ids": [
+            rid for rid in (windows or []) if assessments.get(rid) != "BALCONY_BOUNDARY"
+        ]
+        if not boundary
+        else [],
         "history": [
             str(e.get("reason") or "")[:100]
             for e in (detail.get("permit_entries") or [])[-2:]
@@ -381,10 +400,25 @@ def _checked_choices(
     """The resident's visible reply must match the exact choices, never model-supplied answers."""
     if not form_data or form_data.get("status") != "questions" or not submission:
         return None
+    if not form_data["questions"] and form_data.get("drawing_boundary") != "EXTERIOR":
+        return None
     answers = submission.get("answers")
     if (
         not isinstance(answers, dict)
         or submission.get("revision") != form_data["revision"]
+    ):
+        return None
+    written = submission.get("written", {})
+    if (
+        not isinstance(written, dict)
+        or written.keys() - answers.keys()
+        or any(
+            not isinstance(v, str)
+            or not v.strip()
+            or len(v) > 160
+            or not v.isprintable()
+            for v in written.values()
+        )
     ):
         return None
     choices: dict[str, str] = {}
@@ -410,7 +444,8 @@ def _checked_choices(
             if option is None:
                 return None
             label = option["label"]
-        parts.append(f"{_LABELS[key]} {label}")
+        original = f" (직접 입력: {written[key]})" if key in written else ""
+        parts.append(f"{_LABELS[key]} {label}{original}")
         choices[key] = value
     blocked = any(
         key not in _CONSERVATIVE_QUESTIONS and _unconfirmed_label(value)
@@ -421,7 +456,11 @@ def _checked_choices(
         if blocked
         else "\n이 내용으로 리포트를 만들어 주세요."
     )
-    if answers != choices or submission.get("message") != " · ".join(parts) + suffix:
+    message = submission.get("message")
+    valid_messages = {(" · ".join(parts) + suffix).strip()}
+    if blocked:
+        valid_messages.add(" · ".join(parts) + "\n이 항목을 전문가와 확인하고 싶어요.")
+    if answers != choices or message not in valid_messages:
         return None
     return {"choices": choices, "floor": floor}
 
@@ -458,12 +497,16 @@ def checked_answers(
     choices = {k: v for k, v in choices.items() if _unconfirmed_label(v) is None}
     # Fields that do not apply are never supplied as resident facts.
     values: dict[str, Any] = {"permit_history_known": True}
-    if "boundary" in choices:
+    boundary = form_data.get("drawing_boundary")
+    if boundary in ("BALCONY_BOUNDARY", "EXTERIOR"):
+        values["window_demolition_boundary"] = boundary
+    elif "boundary" in choices:
         values["window_demolition_boundary"] = (
             "BALCONY_BOUNDARY" if choices["boundary"] == "inner" else "EXTERIOR"
         )
     values["balcony_attached"] = (
-        choices.get("scope") == "expand" or choices.get("boundary") == "inner"
+        choices.get("scope") == "expand"
+        or values.get("window_demolition_boundary") == "BALCONY_BOUNDARY"
     )
     if floor is not None:
         values["floor_count"] = floor
