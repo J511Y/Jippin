@@ -322,7 +322,15 @@ function Conversation({
           <Box className="chat-dock">
             <Box className="chat-column">
               <MessageComposer
-                onSend={send}
+                onSend={(text) => {
+                  // Keep the resident's words intact. Only the server reads the unit
+                  // and checks that this is still the address shown when they replied.
+                  const revision = sessionRow?.work_detail_revision;
+                  if (sessionRow?.work_enabled && revision && /[0-9A-Za-z]\s*동|[0-9]\s*(?:호|라인)/.test(text)) {
+                    return send(text, undefined, { reply_to_address: revision });
+                  }
+                  return send(text);
+                }}
                 busy={busy}
                 variant="dock"
                 initialValue={pendingFirstMessage?.draft}
