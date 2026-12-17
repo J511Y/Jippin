@@ -96,6 +96,24 @@ def test_linework_and_full_resolution_protected():
     assert before.getpixel((321, 455))[0] < 40
 
 
+def test_original_is_released_before_any_ocr_and_crop_stays_usable(monkeypatch):
+    sheet = Image.new("RGB", (1200, 900), "white")
+    monkeypatch.setattr(asbuilt, "source_image", lambda _: sheet)
+    monkeypatch.setattr(asbuilt, "locate", lambda *_: [100, 90, 1100, 810])
+    checked = []
+
+    def scan(crop):
+        with pytest.raises(ValueError):
+            sheet.getpixel((0, 0))
+        assert crop.getpixel((0, 0)) == (255, 255, 255)
+        checked.append(crop.size)
+        raise OSError("stop")
+
+    with pytest.raises(OSError, match="stop"):
+        asbuilt.prepare_original(None, b"input", reader=scan)
+    assert checked == [(1000, 720)]
+
+
 def _busy_scan():
     # A deterministic synthetic scan. At quality 94 even a 2048px version
     # exceeds the relay budget. Faint paper texture must not cost wall detail.
