@@ -56,7 +56,7 @@ describe('사전검토 대화', () => {
 
   it.each([
     ['querying', /건축물대장 확인 중/],
-    ['completed', /전유부 확인 · 12층 · 표제부 기준 179세대/],
+    ['completed', /건축물대장을 확인했어요/],
     ['failed', /대장을 조회하지 못했어요/],
     ['needs_input', /주소와 세대 정보를 확인해 주세요/]
   ] as const)('대장 상태는 현재 세대 패널에 한 번만 표시한다 (%s)', (status, label) => {
@@ -70,6 +70,11 @@ describe('사전검토 대화', () => {
     ]);
     const { container } = render(<SessionChat sessionId="s" initialSession={initial} />);
     expect(screen.getByText(label)).toBeTruthy();
+    if (status === 'completed') {
+      fireEvent.click(screen.getByRole('button', { name: label }));
+      expect(screen.getByText('12층')).toBeTruthy();
+      expect(screen.getByText('179세대 (표제부 기준)')).toBeTruthy();
+    }
     expect(screen.queryByText(querying)).toBeNull();
     expect(container.querySelector('.chat-assistant')).toBeNull();
     expect(screen.getByText('1203호예요.')).toBeTruthy();

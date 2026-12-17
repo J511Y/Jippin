@@ -1017,9 +1017,174 @@ a[data-faq-row]:focus-visible {
   word-break: keep-all;
 }
 
-.chat-review > .mantine-Group-root:first-child > svg {
-  color: var(--jippin-brand-professional);
+.chat-review__register-head,
+.chat-review__status,
+.chat-review__expand,
+.chat-review__position,
+.chat-review__targets,
+.plan-target {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+}
+
+.chat-review__status,
+.chat-review__expand {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 600;
+  color: var(--jippin-brand-ink);
+  text-align: left;
+  background: none;
+}
+
+.chat-review__expand {
+  cursor: pointer;
+  min-height: 44px;
+}
+
+.chat-review__register-head svg {
   flex: none;
+}
+
+.chat-review__register-head small {
+  font-size: var(--mantine-font-size-sm);
+  color: var(--jippin-brand-copy);
+  font-weight: 400;
+  white-space: nowrap;
+  display: inline-block;
+  padding-inline-end: var(--mantine-spacing-xs);
+}
+
+.chat-review__register-head > :is(.chat-review__status, .chat-review__expand) > span {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--mantine-spacing-sm);
+}
+
+.chat-review__register-head .chat-inline-link {
+  flex: none;
+}
+
+.chat-review__facts {
+  margin: var(--mantine-spacing-xs) 0;
+  font-size: var(--mantine-font-size-sm);
+}
+
+.chat-review__facts > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+  gap: var(--mantine-spacing-xs);
+  padding-block: var(--mantine-spacing-xs);
+  border-top: 1px solid var(--jippin-brand-border);
+}
+
+.chat-review__facts dt {
+  color: var(--jippin-brand-copy);
+}
+
+.chat-review__facts dd {
+  margin: 0;
+  text-align: right;
+  font-weight: 600;
+}
+
+.chat-review .chat-review__questions {
+  display: grid;
+  gap: var(--mantine-spacing-sm);
+  padding-top: 0;
+}
+
+.chat-review__questions form,
+.chat-review__choices {
+  display: grid;
+  gap: var(--mantine-spacing-xs);
+}
+
+.chat-review__position {
+  justify-content: space-between;
+}
+
+.chat-review__questions progress {
+  appearance: none;
+  accent-color: var(--jippin-brand-primary);
+  background: var(--jippin-brand-border);
+  border: 0;
+  border-radius: 999px;
+  height: 4px;
+  width: 100%;
+  overflow: clip;
+  margin-top: calc(-1 * var(--mantine-spacing-xs));
+}
+
+.chat-review__questions progress::-webkit-progress-bar {
+  background: var(--jippin-brand-border);
+}
+
+.chat-review__questions progress::-webkit-progress-value {
+  background: var(--jippin-brand-primary);
+}
+
+.chat-review__questions progress::-moz-progress-bar {
+  background: var(--jippin-brand-primary);
+}
+
+.chat-review__questions h3 {
+  font-size: var(--mantine-font-size-lg);
+  line-height: var(--mantine-line-height-md);
+  font-weight: 700;
+  margin: 0;
+  scroll-margin-block: var(--mantine-spacing-sm);
+}
+
+.chat-review__targets {
+  flex-wrap: wrap;
+}
+
+.plan-target {
+  color: var(--jippin-brand-ink);
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 600;
+}
+
+.chat-review__choices label {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-sm);
+  min-height: 48px;
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-md);
+  border: 1px solid var(--jippin-brand-border);
+  border-radius: var(--mantine-radius-md);
+  cursor: pointer;
+  color: var(--jippin-brand-ink);
+}
+
+.chat-review__choices label:has(input:checked) {
+  border-color: var(--jippin-brand-primary);
+  background: var(--mantine-color-jippin-0);
+}
+
+.chat-review__choices label > span {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--mantine-spacing-md);
+}
+
+.chat-review__choices span[id] {
+  color: var(--jippin-brand-copy);
+}
+
+.chat-review__choices input[type='radio'] {
+  margin: 0;
+  flex: none;
+  width: 1.25em;
+  height: 1.25em;
+  accent-color: var(--jippin-brand-primary);
 }
 
 .chat-review__body,
@@ -1194,7 +1359,7 @@ a[data-faq-row]:focus-visible {
 }
 
 .chat-unit__fields input,
-.chat-review input:not([type='checkbox']) {
+.chat-review input:not([type='checkbox'], [type='radio']) {
   min-height: 48px;
   color: var(--jippin-brand-ink);
   border-color: var(--jippin-brand-copy);
@@ -1281,7 +1446,7 @@ a[data-faq-row]:focus-visible {
     grid-template-columns: minmax(4em, 30%) minmax(0, 1fr) auto;
     gap: var(--mantine-spacing-xs);
   }
-  .chat-review__questions [role='group'] > button {
+  .chat-review__questions .mantine-Button-root {
     flex: 1 0 auto;
     max-width: 100%;
   }
