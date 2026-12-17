@@ -45,10 +45,10 @@ const reply: ChatMessage = {
 };
 const resume = '평면도 찾기 이어가기';
 
-function conversation(messages: ChatMessage[], busy = false, asset: string | null = null) {
+function conversation(messages: ChatMessage[], busy = false, asset: string | null = null, session?: SessionResponse) {
   return (
     <ChatActionsProvider value={{
-      sessionId: 'session', sendMessage: send, busy, selectedFloorplanAssetId: asset
+      sessionId: 'session', sendMessage: send, busy, selectedFloorplanAssetId: asset, session
     }}>
       <MessageThread
         messages={messages} streaming={busy} streamingText="" activity={[]} error={null}
@@ -234,6 +234,96 @@ describe('현재 워크 첨부와 대화 복원', () => {
     expect(screen.queryByRole('button', { name: '전문가 상담' })).toBeNull();
     expect(search).not.toHaveBeenCalled();
   });
+});
+
+describe('주소를 고르기 전 대화', () => {
+  const home = { road_address: '서울특별시 시험구 가상로 10', apartment_name: '가상·구름아파트' };
+  const options = Array.from({ length: 5 }, (_, i) => ({ ...home, road_address: home.road_address + i }));
+  const card = (hits: typeof options, id = 'pick'): ChatMessage => ({
+    ...request('needs_address', id), content: '주소를 골라 주세요.',
+    dynamics: [{ root: 'fp', elements: { fp: { type: 'FloorplanRequest', props: {
+      prior_asset_id: null, work_address_revision: 'needs_address', address_options: hits
+    } } } }]
+  });
+  const info = { ...ask, id: 'info', content: '시험구 가상 구름 224동인데요' };
+  const line = { ...ask, id: 'line', content: '2호 라인인데요' };
+  const find = { ...ask, id: 'find', content: '도면 찾아줘요' };
+  const prompt = { ...reply, content: '아래 카드에서 주소를 선택해 주세요.' };
+  const row = { ...request('needs_address', 'followup'), content: '먼저 우리 집 주소를 선택해 주세요.' };
+  const selected = { ...ask, content: '우리 집 주소예요. ' + home.road_address + ' (' + home.apartment_name + ')' };
+  const session = {
+    id: 'session', selected_floorplan_asset_id: null, work_detail_revision: 'confirmed',
+    work_enabled: true, work_can_search: false, address: home
+  } as unknown as SessionResponse;
+
+  it('주소 후보가 대화 아래로 함께 이동하며 한 번만 선택할 수 있다', () => {
+    const first = card(options);
+    const view = render(conversation([info, first]));
+    const list = screen.getByRole('list', { name: '주소 검색 결과' });
+    expect(list.children).toHaveLength(3);
+    fireEvent.click(screen.getByText('주소 2곳 더 보기'));
+    const turns = [info, first, line, row, find, prompt];
+    view.rerender(conversation(turns));
+    expect(screen.getByRole('list', { name: '주소 검색 결과' })).toBe(list);
+    expect(list.children).toHaveLength(5);
+    expect(screen.getByText(prompt.content).compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(list.closest('[data-current-tools]')).toBeTruthy();
+    expect(screen.queryByText(resume)).toBeNull();
+    expect(screen.queryByLabelText('지역과 아파트 이름')).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText(options[4]!.road_address));
+    expect(send).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledWith('우리 집 주소예요. 서울특별시 시험구 가상로 104 (가상·구름아파트)', undefined, options[4]);
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('예전 대화에 주소 후보가 없어도 최신 안내 바로 아래에 입력창을 둔다', () => {
+    const first = request();
+    const view = render(conversation([first]));
+    const input = screen.getByLabelText('지역과 아파트 이름') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '가상 구름' } });
+    view.rerender(conversation([first, line, row, find, prompt]));
+    expect(screen.getByLabelText('지역과 아파트 이름')).toBe(input);
+    expect(input.value).toBe('가상 구름');
+    expect(screen.getByText(prompt.content).compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText(resume)).toBeNull();
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('다른 주소를 검색한 결과가 없으면 종전 후보를 없앤다', () => {
+    const view = render(conversation([card(options)]));
+    fireEvent.click(screen.getByText('다른 주소 찾기'));
+    expect(screen.getByLabelText('지역과 아파트 이름')).toBeTruthy();
+    view.rerender(conversation([card(options), ask, card([home], 'new')]));
+    expect(screen.getByText(home.road_address)).toBeTruthy();
+    view.rerender(conversation([card([home], 'new'), ask, card([], 'empty')]));
+    expect(screen.queryByText(home.road_address)).toBeNull();
+    expect(screen.getByLabelText('지역과 아파트 이름')).toBeTruthy();
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('확인한 같은 단지의 고객 발화만 동과 라인에 미리 채우고 고객 확인을 기다린다', () => {
+    const turns = [info, card([home]), line, row, find, prompt, selected, request('unit:confirmed', 'units')];
+    const view = render(conversation(turns));
+    view.rerender(conversation(turns, false, null, session));
+    expect((screen.getByLabelText('동') as HTMLInputElement).value).toBe('224');
+    expect((screen.getByLabelText('라인') as HTMLInputElement).value).toBe('02');
+    expect(screen.queryByLabelText('호수')).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+    expect(search).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('준공도면 찾기'));
+    expect(send).toHaveBeenCalledWith('224동 02라인의 준공도면을 찾아 주세요.', expect.any(Function),
+      { address_revision: 'confirmed', building_dong: '224', unit_line: '02' });
+  });
+
+  it.each(['다른단지 224동', '이웃집 가상 구름 224동', '가상 구름 224동 225동', '가상 구름 224동인가요?'])(
+    '다른 단지나 이웃집, 예시의 동과 라인은 가져오지 않는다 (%s)', (content) => {
+      render(conversation([{ ...info, content }, card([home]), line, row, selected, request('unit:confirmed')], false, null, session));
+      expect((screen.getByLabelText('동') as HTMLInputElement).value).toBe('');
+      expect((screen.getByLabelText('호수') as HTMLInputElement).value).toBe('');
+      expect(send).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('평면도를 찾다가 다른 질문을 하면', () => {

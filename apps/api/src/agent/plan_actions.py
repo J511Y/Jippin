@@ -22,16 +22,13 @@ from .tools.domain import (
 # 카드에서 고른 항목과 주소를 확인한 뒤 직접 입력한 세대 답변을 처리한다.
 START = "도면이 없어요. 어떻게 시작하나요?"
 CONSULT = "직접 올릴 평면도가 없어요. 도면 없이 상담하는 방법을 알려 주세요."
-_ROAD = re.compile(
-    r"[가-힣]{2,12}(?: [가-힣A-Za-z0-9·.ㆍ-]{1,40}){0,4}"
-    r" [가-힣A-Za-z0-9·.ㆍ-]{1,48}(?:로|길) [0-9]{1,6}(?:-[0-9]{1,6})?"
-)
 
 
 @dataclass(frozen=True)
 class PlanAction:
     kind: Literal[
         "start",
+        "resume_address",
         "address",
         "unit",
         "unit_reply",
@@ -54,10 +51,14 @@ class PlanAction:
 _UNIT_REPLY = re.compile(
     r"(?:(?:저희|우리)\s*집(?:은|이)?\s*)?"
     r"(?:(?P<dong>제?\s*[0-9]{1,5}[A-Za-z]?|[A-Za-z][0-9]{0,4})\s*동)?"
-    r"(?:\s*(?:(?P<ho>[0-9]{3,5})\s*호|(?P<line>[0-9]{1,2})\s*라인))?"
-    r"(?:\s*(?:이에요|이예요|예요|이요|요|입니다|이야|야|"
+    r"(?:\s*(?:(?P<ho>[0-9]{3,5})\s*호|(?P<line>[0-9]{1,2})\s*(?:호\s*)?라인))?"
+    r"(?:\s*(?:이에요|이예요|예요|이요|요|입니다|인데요?|이야|야|"
     r"(?:(?:으)?로\s*)?(?:(?:준공)?도면(?:을)?\s*)?찾아\s*"
-    r"(?:줘|주세요|주실\s*수\s*있나요[?？]?|줄래요?[?？]?)))?[.!]?"
+    r"(?:줘요?|주세요|주실\s*수\s*있나요[?？]?|줄래요?[?？]?)))?[.!]?"
+)
+_ASK_PLAN = re.compile(
+    r"(?:준공\s*)?(?:도면|평면도)(?:을|를)?\s*(?:좀\s*)?찾아\s*"
+    r"(?:줘요?|주세요|주실\s*수\s*있나요[?？]?|줄래요?[?？]?)[.!]?"
 )
 _UNKNOWN_UNIT = re.compile(
     r"[.,]?\s*호수(?:는|를)?\s*(?:아직\s*)?(?:몰라요|모릅니다|모르겠어요)[.!]?$"
@@ -151,6 +152,22 @@ def plan_action(text: str | None, metadata: dict[str, Any] | None) -> PlanAction
     if not isinstance(pick, dict):
         return None
     if (
+        metadata == {"work_address": {"awaiting_address": True}}
+        and pick.get("awaiting_address") is True
+    ):
+        # A line in an address-selection turn is only a draft. Do not choose a
+        # search hit, issue a register, or attach a sheet on the resident's behalf.
+        reply = unit_address.normalize(text)
+        if reply and len(reply) <= 80:
+            match = _UNIT_REPLY.fullmatch(_UNKNOWN_UNIT.sub("", reply))
+            if _ASK_PLAN.fullmatch(reply):
+                return PlanAction("resume_address")
+            if match and any(match.groups()):
+                return PlanAction(
+                    "resume_address", line=unit_address.line_number(match["line"])
+                )
+        return None
+    if (
         pick.keys() == {"reply_to_address"}
         and metadata
         and metadata.keys() == {"work_address"}
@@ -161,7 +178,7 @@ def plan_action(text: str | None, metadata: dict[str, Any] | None) -> PlanAction
     if pick.keys() - {"road_address", "apartment_name"}:
         return None
     road, apartment = pick.get("road_address"), pick.get("apartment_name")
-    if not isinstance(road, str) or len(road) > 200 or not _ROAD.fullmatch(road):
+    if not unit_address.selectable_road(road):
         return None
     if apartment is not None and (
         not isinstance(apartment, str)
@@ -237,7 +254,7 @@ async def handle_plan_action(
             run_id=run_id,
         )
         return "리포트가 준비됐어요."
-    if attached and action.kind in ("address", "start"):
+    if attached and action.kind in ("address", "start", "resume_address"):
         return "이미 도면이 연결되어 있어요. 동·호수는 건축물대장 확인에서 수정할 수 있어요."
     missing_unit = None
     if action.kind in ("unit", "unit_reply"):
@@ -361,6 +378,8 @@ async def handle_plan_action(
         if attached and (await main_flow.get_session_inputs(session_id) or (None,))[0]:
             return "건축물대장을 확인할 동·호수를 입력해 주세요."
 
+    if action.kind == "resume_address":
+        run_context.address_unresolved = True
     result = await emit_floorplan_request_impl(
         session_id=session_id,
         run_id=run_id,
@@ -372,6 +391,10 @@ async def handle_plan_action(
         return "도면이 바뀌었어요. 대화를 다시 열어 확인해 주세요."
     if action.kind == "start":
         return "지역과 아파트 이름으로 우리 집 주소를 선택해 주세요."
+    if action.kind == "resume_address":
+        if action.line:
+            return f"{int(action.line)}호 라인으로 찾으려면 주소를 먼저 선택해 주세요."
+        return "먼저 우리 집 주소를 선택해 주세요."
     if result.get("unit_required"):
         return missing_unit or "동과 호수 또는 라인을 입력하면 준공도면을 찾아볼게요."
     return "준공도면이 나오면 방 배치와 좌우 방향을 확인해 주세요."

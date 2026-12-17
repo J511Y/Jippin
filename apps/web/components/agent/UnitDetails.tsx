@@ -1,8 +1,8 @@
 'use client';
 
 import { Button, Group, Stack, Text, TextInput } from '@mantine/core';
-import { useState } from 'react';
-import { useChatActions } from './chat-actions';
+import { useContext, useState } from 'react';
+import { PlanUnitDraft, useChatActions } from './chat-actions';
 import { PlanAddressLookup } from './PlanAddressLookup';
 
 function building(value: string) {
@@ -21,9 +21,11 @@ export function UnitDetails({ revision, disabled, register = false, onUnchanged 
 }) {
   const actions = useChatActions();
   const address = actions?.session?.address;
-  const [dong, setDong] = useState(() => building(address?.building_dong ?? ''));
+  const draft = useContext(PlanUnitDraft);
+  const canFill = !register && !onUnchanged && !address?.building_dong && !address?.unit_ho && !address?.building_identity?.unit_line;
+  const [dong, setDong] = useState(() => building(address?.building_dong ?? (canFill ? draft.dong ?? '' : '')));
   const [unit, setUnit] = useState(() => address?.unit_ho?.replace(/호$/, '') ?? '');
-  const [line, setLine] = useState(() => address?.building_identity?.unit_line ?? '');
+  const [line, setLine] = useState(() => address?.building_identity?.unit_line ?? (canFill ? draft.line ?? '' : ''));
   const [lineOnly, setLineOnly] = useState(() => !register && !unit && Boolean(line));
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState('');
@@ -91,7 +93,8 @@ export function UnitDetails({ revision, disabled, register = false, onUnchanged 
           {!register && (
             <Group gap="xs" justify="space-between" className="chat-unit__help">
               <Text size="sm" c="var(--jippin-brand-copy)">
-                {lineOnly ? '1203호는 03라인이에요. 대장 확인은 호수가 필요해요.' : '호수를 입력하면 건축물대장도 확인해요.'}
+                {lineOnly ? (line.trim() ? '대장 확인에는 호수가 필요해요.' : '예를 들어 1203호는 03라인이에요.')
+                  : '호수를 입력하면 건축물대장도 확인해요.'}
               </Text>
               <Button type="button" variant="subtle" size="sm" px="xs" mih={44}
                 onClick={() => { setLineOnly(!lineOnly); setError(''); }} disabled={locked}>
