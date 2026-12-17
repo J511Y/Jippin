@@ -222,6 +222,56 @@ def test_connector_health_is_aggregate_only(monkeypatch, tmp_path):
         assert record["at"] > 0
 
 
+def test_connector_warns_on_outage_and_reports_recovery_without_payloads(
+    monkeypatch, capsys
+):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    import connector
+    import httpx
+
+    clock = [0]
+    health = []
+    replies = iter([503] * 32 + [204, 200, 401, 204])
+
+    def post(url, **_):
+        code = next(replies, None)
+        if code is None:
+            raise KeyboardInterrupt
+        return httpx.Response(
+            code,
+            request=httpx.Request(
+                "POST", url, headers={"authorization": "private-test"}
+            ),
+            content=b"response-secret" if code >= 400 else b"",
+        )
+
+    def wait(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setenv("WORK_FLOORPLANS_TOKEN", "private-test")
+    monkeypatch.setenv("JIPPIN_API_ORIGIN", "https://hidden.invalid")
+    monkeypatch.delenv("WORK_CONNECTOR_KEY_FILE", raising=False)
+    monkeypatch.setattr(connector, "heartbeat", health.append)
+    monkeypatch.setattr(connector.time, "sleep", wait)
+    monkeypatch.setattr(connector.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        httpx, "Client", lambda **_: nullcontext(SimpleNamespace(post=post))
+    )
+    with pytest.raises(KeyboardInterrupt):
+        connector.main()
+    out = capsys.readouterr().out
+    assert not any(s in out for s in ("hidden", "private-test", "response-secret"))
+    logs = [json.loads(line) for line in out.splitlines()]
+    assert [x["failures"] for x in logs] == [1, 31, 32, 1, 1]
+    assert [x.get("status") for x in logs] == [503, 503, None, 401, None]
+    assert [x.get("stage") for x in logs] == ["poll", "poll", None, "poll", None]
+    assert all(x["at"] for x in logs)
+    assert all(logs[i]["event"] == "work_connector_recovered" for i in (2, 4))
+    assert health == [False] * 32 + [True, True, False, True]
+
+
 def test_worker_spreads_coverage_and_avoids_repeating_held_redaction(
     tmp_path, monkeypatch
 ):
@@ -747,6 +797,108 @@ def test_backlog_yields_to_refresh_after_current_item(tmp_path, monkeypatch):
     )
     assert seen == [rows[0]]
     assert stats["queued"] == 3 and stats["held"] == 1
+
+
+def test_only_historical_sheets_rest_after_a_durable_result(tmp_path, monkeypatch):
+    rows = synthetic_rows(5)
+    fresh, live = rows[-2:]
+    bridge.prioritize(tmp_path, str(live["file_id"]))
+    order, rests = [], []
+
+    def prepare(row, folder, handler):
+        order.append(row)
+        if row == rows[0]:
+            raise processor.DrawingHeld("privacy")
+        return {
+            "case": str(row["case_id"]),
+            "version": processor.version(row),
+            "sha": str(row["file_id"]),
+        }
+
+    def rest(elapsed, stats):
+        assert elapsed >= 0 and stats["processing"] == 0
+        assert stats["held"] == 1 and stats["queued"] == len(rows) - len(order)
+        assert len(processor.read(tmp_path / "deferred.json")) == 1
+        assert len(processor.read(tmp_path / "ready.json")) == stats["available"]
+        assert str(rows[0]["file_id"]) not in str(stats)
+        rests.append(order[-1])
+        return len(rests) == 2
+
+    monkeypatch.setattr(processor, "prepare_drawing", prepare)
+    stats = processor.cycle(
+        rows,
+        tmp_path,
+        None,
+        bulk=True,
+        limit=5,
+        new_cases={str(fresh["case_id"])},
+        after_bulk=rest,
+    )
+    assert order == [live, fresh, *rows[:2]]
+    assert rests == rows[:2] and stats["queued"] == 1
+
+
+@pytest.mark.parametrize("wake", ["priority", "intake", "pause", "timeout"])
+def test_rest_is_interruptible_without_touching_db(tmp_path, monkeypatch, wake):
+    from types import SimpleNamespace
+
+    marker = tmp_path / "backlog"
+    marker.touch()
+    clock = [0.0]
+
+    def advance(seconds):
+        assert 0 < seconds <= 1
+        clock[0] += seconds
+        if wake == "priority":
+            bridge.prioritize(tmp_path, str(uuid4()))
+        if wake == "pause":
+            marker.unlink()
+
+    monkeypatch.setattr(watch.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(watch.time, "sleep", advance)
+    poller = SimpleNamespace(ready=lambda: wake == "intake" and clock[0] >= 1)
+    interrupt = watch.wait_for_request(
+        tmp_path, seconds=12.5, poller=poller, backlog=marker
+    )
+    assert interrupt is (wake != "timeout")
+    assert clock[0] == (12.5 if wake == "timeout" else 1)
+
+
+@pytest.mark.parametrize("percent,seconds", [(0, 0), (50, 15), (200, 60)])
+def test_rest_tracks_actual_work_without_delaying_last_job(
+    tmp_path, monkeypatch, percent, seconds
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    rows = synthetic_rows(2)
+    (tmp_path / "backlog").touch()
+    clock = [100.0]
+    pauses = []
+
+    def verify(row, folder, handler):
+        clock[0] += 30
+        raise processor.DrawingHeld("bounds")
+
+    def rest(folder, *, seconds, backlog, **kwargs):
+        stats = processor.read(tmp_path / "status.json")
+        assert stats["queued"] == 1 and stats["processing"] == 0
+        assert stats["held"] == 1 and "started_at" not in stats
+        assert 0 <= stats["rest_until"] - stats["at"] <= 60
+        assert folder == tmp_path and backlog.is_file()
+        pauses.append(seconds)
+        return False
+
+    monkeypatch.setattr(processor, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(watch, "intake", lambda _: (set(), {}))
+    monkeypatch.setattr(watch, "rows", lambda _: rows)
+    monkeypatch.setattr(watch, "wait_for_request", rest)
+    monkeypatch.setattr(processor, "prepare_drawing", verify)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        stats = watch.run_cycle(tmp_path, None, pool, rest_percent=percent)
+    assert pauses == ([seconds] if seconds else [])
+    assert stats["held"] == 2 and stats["queued"] == 0
+    assert "rest_until" not in processor.read(tmp_path / "status.json")
 
 
 def test_indexing_started_mid_sync_preserves_checkpoint_and_pauses(
