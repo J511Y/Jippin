@@ -10,6 +10,7 @@ import pytest
 
 from src.agent import review
 from src.agent.plan_actions import plan_action
+from src.agent.session_context import build_session_state_context
 from src.agent.tools import domain
 from src.errors import ZippinException
 from src.routers import sessions
@@ -113,6 +114,8 @@ async def test_two_windows_do_not_bypass_unit_register_and_explicit_answers(
     saved = await main_flow.get_session_address(sid)
     assert unit_address.line(saved) == "03" and not saved["unit_ho"]
     assert unit_address.can_search(saved) and not unit_address.can_issue(saved)
+    context = build_session_state_context(db.sessions[sid], saved)
+    assert context and "101동 03라인" in context and "정확한 호수 필요" in context
     home_check.create_home_check.assert_not_called()
     assert answers[0]["ui_components"][0]["elements"]["fp"]["props"][
         "work_address_revision"
@@ -139,6 +142,14 @@ async def test_two_windows_do_not_bypass_unit_register_and_explicit_answers(
     assert "저장" in answers[0]["content"]
     view = await sessions.get_session(sid, owner)
     assert view.review_form["status"] == "pending" and not view.has_report
+    context = build_session_state_context(
+        db.sessions[sid], await main_flow.get_session_address(sid)
+    )
+    assert (
+        context and "101동 1203호 03라인" in context and "대장 조회 진행 중" in context
+    )
+    assert "정확한 호수 필요" not in context and "다시 조회" not in context
+    home_check.create_home_check.assert_awaited_once()
     for fields in (
         {},
         {"wall_type": "NON_LOAD_BEARING", "has_sprinkler": True, "floor_count": 1},
