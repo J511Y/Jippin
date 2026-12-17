@@ -223,7 +223,7 @@ function verdictInfo(
     ? readable(result.required_facilities.map((entry) => isPlainObject(entry) ? entry.label : null))
     : [];
   return {
-    criteria: [...new Set(criteria)],
+    criteria: [...new Set([...readable(result.reasons), ...criteria])],
     reason: typeof result.user_message === 'string' && result.user_message.includes('확인되지 않아')
       ? result.user_message : null,
     checks: [...readable(result.additional_checks), ...facilities.map((name) => `필요 시설 · ${name}`)]
@@ -337,7 +337,7 @@ function Judgment({ payload }: { payload: JudgmentSummaryPayload }) {
         if (!payload.rule_backed || !payload.asset_id || !row.has_report || row.id !== sessionIdForKey ||
             row.selected_floorplan_asset_id !== payload.asset_id || selectionChanged ||
             typeof revision !== 'number' || !Number.isFinite(revision)) return;
-        const targets = selectedTargetsOf(row.judgment_schema);
+        const targets = selectedTargetsOf(row.judgment_schema, row.selected_region_evidence);
         if (!targets.length) return;
         setVerified({ targets, info: null });
         const report = await getSessionReport(sessionIdForKey);
@@ -497,10 +497,10 @@ function Judgment({ payload }: { payload: JudgmentSummaryPayload }) {
       <div className="verdict-content">
         {current && (
           <ol className="verdict-targets" aria-label="검토한 곳">
-            {current.targets.map(({ label, number }) => (
+            {current.targets.map(({ label, number, detail }) => (
               <li key={number} className="plan-target">
                 <span className="plan-number">{number}</span>
-                {label}
+                {label}{detail && <small>{detail}</small>}
               </li>
             ))}
           </ol>

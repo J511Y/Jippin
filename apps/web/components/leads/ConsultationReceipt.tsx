@@ -15,6 +15,7 @@ export type ConsultationSummary = {
 };
 
 export type Receipt = {
+  attachments?: { id: string; file_name: string | null }[];
   phone: string;
   summary: ConsultationSummary;
 };
@@ -61,7 +62,12 @@ export function ConsultationReceipt({ receipt, titleId }: { receipt: Receipt; ti
       </Text>
       <Text size="sm">영업일 기준 1일 안에 전화드려요.</Text>
       {receipt.phone && <Text size="sm" fw={600}>연락처 · {receipt.phone}</Text>}
-      <ConsultationDetails summary={receipt.summary} />
+      <ConsultationDetails summary={{ ...receipt.summary, plan: false }} />
+      {receipt.attachments && (receipt.attachments.length ? (
+        <ul aria-label="함께 전달한 파일">{receipt.attachments.map((file, index) => (
+          <li key={file.id}>{file.file_name || `첨부 ${index + 1}`}</li>
+        ))}</ul>
+      ) : <Text size="sm">함께 전달한 파일이 없어요.</Text>)}
     </div>
   );
 }

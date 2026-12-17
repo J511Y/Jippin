@@ -39,7 +39,7 @@ logger = get_logger("zippin.floorplans")
 router = APIRouter(prefix="/sessions", tags=["floorplans"])
 
 
-@router.post("/{session_id}/work-floorplans/search")
+@router.post("/{session_id}/work-floorplans/search", response_model_exclude_none=True)
 async def search_work_floorplans(
     payload: work_floorplans.SearchRequest,
     response: Response,

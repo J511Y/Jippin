@@ -47,11 +47,12 @@ async def exchange(settings, action, payload):
     cipher = _fernet(settings.work_floorplan_token)
     frame = cipher.encrypt(json.dumps([nonce, action, payload]).encode())
     async with _client(settings) as client:
-        if (
-            not await client.exists(_channel(settings, ONLINE))
-            or await client.llen(_channel(settings, QUEUE)) >= 16
-        ):
-            raise ValueError("connector offline or busy")
+        from ..services.work_floorplans import LookupDelay
+
+        if not await client.exists(_channel(settings, ONLINE)):
+            raise LookupDelay("connector_offline")
+        if await client.llen(_channel(settings, QUEUE)) >= 16:
+            raise LookupDelay("connector_busy")
         async with client.pipeline() as tx:
             tx.rpush(_channel(settings, QUEUE), frame)
             tx.expire(_channel(settings, QUEUE), 20)

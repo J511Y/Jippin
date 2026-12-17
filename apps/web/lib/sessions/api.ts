@@ -61,6 +61,7 @@ export interface RegisterState {
 }
 
 export interface ReviewQuestion {
+  allow_unconfirmed?: boolean;
   key: string;
   label: string;
   title: string;
@@ -80,6 +81,7 @@ export type ReviewForm =
     };
 
 export interface SessionResponse {
+  selected_region_evidence?: Record<string, { model_score?: number; model_location?: string }>;
   id: string;
   user_id: string;
   status: SessionStatus;

@@ -20,9 +20,15 @@ export type WorkAddressChoice =
 
 // 도면 검색 응답은 메모리에서만 쓴다. 미리보기와 선택 토큰은 채팅이나 URL로 보내지 않는다.
 const searchResult = z.object({
+  delay_reason: z.enum(['preparing', 'rate_limited', 'timeout', 'connector_offline', 'connector_busy']).nullish(),
+  typical_wait_seconds: z.number().int().positive().nullish(),
+  wait_sample_count: z.number().int().positive().nullish(),
+  retry_after_seconds: z.number().int().nonnegative().nullish(),
   status: z.enum(['disabled', 'preparing', 'found', 'no_match', 'not_indexed', 'unverified', 'needs_address', 'unavailable']),
   candidates: z.array(z.object({
     kind: z.literal('as_built'),
+    exclusive_area_m2: z.number().positive().nullish(),
+    size_type: z.string().nullish(),
     token: z.string().min(1),
     preview_base64: z.string().min(1)
   })).max(4)
@@ -49,7 +55,7 @@ export async function searchWorkFloorplans(
     // 보유 도면과 미보유 신호가 충돌하면 업로드를 열지 않는다.
     throw new Error('Inconsistent work search result');
   }
-  if (result.status !== 'found') return { status: result.status, candidates: [] };
+  if (result.status !== 'found') return result;
 
   // 서버의 원본 중복 제거에 더해 완전히 같은 미리보기·토큰은 한 번만 노출한다.
   const candidates = result.candidates.filter((candidate, i, all) =>

@@ -8,6 +8,8 @@ import hashlib
 import hmac
 import io
 import json
+import statistics
+import time
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -63,6 +65,10 @@ class SelectRequest(BaseModel):
 
 
 class _Preview(BaseModel):
+    exclusive_area_m2: float | None = Field(
+        default=None, gt=0, le=2000, allow_inf_nan=False
+    )
+    size_type: str | None = Field(default=None, pattern=r"^[0-9A-Za-z가-힣 .-]{1,24}$")
     kind: Kind
     preview_base64: str = Field(max_length=4 * ((_MAX_PREVIEW + 2) // 3))
 
@@ -80,7 +86,31 @@ class Candidate(_Preview):
     token: str
 
 
+class LookupDelay(ValueError):
+    def __init__(
+        self,
+        reason: Literal["connector_offline", "connector_busy", "rate_limited"],
+        retry_after: int | None = None,
+    ):
+        super().__init__(reason)
+        self.reason = reason
+        self.retry_after = retry_after
+
+
 class SearchResult(BaseModel):
+    delay_reason: (
+        Literal[
+            "connector_offline",
+            "connector_busy",
+            "rate_limited",
+            "timeout",
+            "preparing",
+        ]
+        | None
+    ) = None
+    retry_after_seconds: int | None = None
+    typical_wait_seconds: int | None = None
+    wait_sample_count: int | None = None
     status: Status | Literal["disabled"]
     candidates: list[Candidate] = Field(default_factory=list)
 
@@ -130,8 +160,11 @@ async def _budget(settings: Settings, user: RequestUser) -> bool:
         async with client.pipeline() as tx:
             tx.incr(key)
             tx.expire(key, 60, nx=True)
-            count, _ = await tx.execute()
-    return count <= 20
+            tx.ttl(key)
+            count, _, ttl = await tx.execute()
+    if count > 20:
+        raise LookupDelay("rate_limited", ttl if ttl >= 0 else None)
+    return True
 
 
 async def _call(
@@ -212,6 +245,42 @@ _FAILURES = (
 )
 
 
+async def _observe_wait(
+    settings: Settings, revision: str, result: SearchResult
+) -> None:
+    # Time from the first preparing response to a found response, including the
+    # polling interval. Only keep recent observations. Never store address data.
+    if result.status not in {"preparing", "found"}:
+        return
+    key = "work:wait:" + revision
+    samples = "work:wait-samples"
+    now = int(time.time())
+    try:
+        async with Redis.from_url(
+            settings.redis_url, socket_timeout=0.3, socket_connect_timeout=0.3
+        ) as client:
+            if result.status == "found":
+                start = await client.getdel(key)
+                if start and 0 < now - int(start) <= 600:
+                    async with client.pipeline() as tx:
+                        tx.zadd(samples, {f"{revision}:{now - int(start)}": now})
+                        tx.zremrangebyscore(samples, "-inf", now - 86400)
+                        tx.zremrangebyrank(samples, 0, -101)
+                        tx.expire(samples, 86400)
+                        await tx.execute()
+            else:
+                async with client.pipeline() as tx:
+                    tx.set(key, now, nx=True, ex=600)
+                    tx.zrangebyscore(samples, now - 86400, now)
+                    _, recent = await tx.execute()
+                if len(recent) >= 5:
+                    durations = [int(item.rsplit(b":", 1)[1]) for item in recent]
+                    result.typical_wait_seconds = round(statistics.median(durations))
+                    result.wait_sample_count = len(durations)
+    except (RedisError, OSError, ValueError, IndexError):
+        pass  # Telemetry is optional. It must never turn a match into a miss.
+
+
 async def search(
     session_id: uuid.UUID, user: RequestUser, revision: str
 ) -> SearchResult:
@@ -230,7 +299,10 @@ async def search(
         matches = _Matches.model_validate_json(await _call(settings, user, address))
         if bool(matches.candidates) != (matches.status == "found"):
             raise ValueError("inconsistent match status")
-        result = SearchResult(status=matches.status)
+        result = SearchResult(
+            status=matches.status,
+            delay_reason="preparing" if matches.status == "preparing" else None,
+        )
         seen: set[str] = set()
         cipher = _cipher(settings)
         for match in matches.candidates:
@@ -247,19 +319,27 @@ async def search(
             result.candidates.append(
                 Candidate(
                     kind=match.kind,
+                    exclusive_area_m2=match.exclusive_area_m2,
+                    size_type=match.size_type,
                     preview_base64=match.preview_base64,
                     token=token.decode(),
                 )
             )
     except _FAILURES as exc:
         logger.warning("work_search_unavailable", reason=type(exc).__name__)
-        return SearchResult(status="unavailable")
+        result = SearchResult(status="unavailable")
+        if isinstance(exc, LookupDelay):
+            result.delay_reason = exc.reason
+            result.retry_after_seconds = exc.retry_after
+        elif isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+            result.delay_reason = "timeout"
     # Do not display a response for an address edited during the bridge call.
     if (
         address_revision(await main_flow.get_session_address(session_id) or {})
         != revision
     ):
         raise main_flow.stale_work_floorplan()
+    await _observe_wait(settings, revision, result)
     return result
 
 

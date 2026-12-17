@@ -76,6 +76,21 @@ async function showPlan(view: ReturnType<typeof render>) {
 }
 
 describe('실제 도면 로드', () => {
+  it('현재 도면에서 동일한 벽이 세 번 저장돼도 한 곳으로 선택한다', async () => {
+    const region = wallPayload.regions![0]!;
+    const wall = { id: region.region_id, wall_type: 'NON_LOAD_BEARING', coords: [{x:10,y:10},{x:20,y:10},{x:20,y:20}] };
+    apiMocks.getSession.mockResolvedValueOnce({
+      id: 'session-1', selected_floorplan_asset_id: 'asset-1', work_attached: true, work_plan_size: [100,100],
+      judgment_schema: { wall_objects: [wall, wall, wall], window_objects: [], selected_walls: [] }
+    });
+    const view = render(<Card payload={{ ...wallPayload, regions: [region, region, region] }} />);
+    const group = await showPlan(view);
+    const polygons = group.querySelectorAll('polygon[role="button"]');
+    expect(polygons.length).toBe(1);
+    fireEvent.click(polygons[0]!);
+    expect(view.getByRole('button', { name: /1곳.*검토/ })).toBeTruthy();
+  });
+
   it('서명 URL만 받아서는 이미지를 대신하는 선이나 검토 버튼을 표시하지 않는다', async () => {
     const view = render(<Card payload={wallPayload} />);
     const group = await view.findByRole('group', { name: '도면 분석 오버레이' });
