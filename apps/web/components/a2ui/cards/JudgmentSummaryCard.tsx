@@ -37,6 +37,7 @@ import {
 
 import { LEGAL_NOTICE_TEXT } from '@/components/LegalNotice';
 import { useChatActions } from '@/components/agent/chat-actions';
+import { ConsultationReceipt, type Receipt } from '@/components/leads/ConsultationReceipt';
 import { QuickPrecheckConsultForm } from '@/components/leads/QuickPrecheckConsultForm';
 import { getSession, getSessionReport, type SessionReportResponse } from '@/lib/sessions/api';
 import { selectedTargetsOf, type PlanTarget } from '@/lib/sessions/plan-selection';
@@ -262,7 +263,7 @@ function Judgment({ payload }: { payload: JudgmentSummaryPayload }) {
   const router = useRouter();
   const titleId = useId();
   const [showConsult, setShowConsult] = useState(false);
-  const [consultSubmitted, setConsultSubmitted] = useState(false);
+  const [receipt, setReceipt] = useState<Receipt | null>(null);
   const prefillAddress =
     typeof payload.prefill_address === 'string' ? payload.prefill_address : undefined;
   // 도면 교체 감지 — 이 결과가 유래한 asset(서버 스탬프)과 현재 선택 asset(컨텍스트
@@ -509,7 +510,8 @@ function Judgment({ payload }: { payload: JudgmentSummaryPayload }) {
           </Text>
         ) : (
           <div className="verdict-actions">
-            {reportHref && (
+            {receipt && <ConsultationReceipt receipt={receipt} />}
+            {reportHref && (!showConsult || receipt) && (
               <Button
                 component={Link}
                 href={reportHref}
@@ -524,11 +526,7 @@ function Judgment({ payload }: { payload: JudgmentSummaryPayload }) {
                 자세한 리포트 보기
               </Button>
             )}
-            {consultSubmitted ? (
-              <Text size="sm" role="status">
-                상담이 접수됐어요. 영업일 기준 1일 안에 연락드릴게요.
-              </Text>
-            ) : showConsult ? (
+            {!receipt && (showConsult ? (
               <Stack gap="xs">
                 <Text fw={600}>어디로 연락드릴까요?</Text>
                 <QuickPrecheckConsultForm
@@ -541,7 +539,11 @@ function Judgment({ payload }: { payload: JudgmentSummaryPayload }) {
                   }
                   expectedSelectionKey={stampedSelectionKey}
                   ctaId="precheck_report"
-                  onSubmitted={() => setConsultSubmitted(true)}
+                  context={current ? { targets: current.targets, verdict: style.label } : undefined}
+                  onSubmitted={(result) => {
+                    setReceipt(result);
+                    void actions?.refreshSession?.();
+                  }}
                 />
               </Stack>
             ) : (
@@ -556,7 +558,7 @@ function Judgment({ payload }: { payload: JudgmentSummaryPayload }) {
               >
                 전문가에게 물어보기
               </Button>
-            )}
+            ))}
           </div>
         )}
         <Text className="a2ui-legal">{LEGAL_NOTICE_TEXT}</Text>

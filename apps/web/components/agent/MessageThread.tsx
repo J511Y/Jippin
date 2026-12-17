@@ -24,6 +24,7 @@ import { FloorplanOverlayCard } from '@/components/a2ui/cards/FloorplanOverlayCa
 import { FloorplanRequestCard } from '@/components/a2ui/cards/FloorplanRequestCard';
 import { hasOverlay, latestPlanRequest, presentThreadCards, requestRevision, type ThreadCard } from '@/components/a2ui/presentation';
 import { overlayKey, savedWorkOverlay } from '@/components/a2ui/work-overlay';
+import { ConsultationForms } from '@/components/leads/ConsultationForms';
 import { maskStreamingJson } from '@/lib/agent/streaming-text';
 import type { ToolActivityStep } from '@/lib/agent/useAgentStream';
 
@@ -357,85 +358,87 @@ export function MessageThread({
   const showInProgress = displayText.length > 0 || activity.length > 0 || showTyping;
 
   return (
-    <Stack gap="lg" className="chat-thread">
-      {messages.flatMap((message, index) => {
-        const current = index === messages.length - 1 && message.role === 'assistant';
-        const turn = retiredInput(message) ? (
-          <PreviousInputs key={message.id} messages={messages} start={index} />
-        ) : message.role === 'user' ? (
-          <UserBubble key={message.id} message={message} />
-        ) : (
-          <AssistantTurn
-            key={message.id}
-            bubbleKey={message.id}
-            current={current}
-            planAnchor={!moveInput && index === planIndex ? anchor : undefined}
-            resumed={resumedId === message.id}
-            activity={message.activity}
-            content={assistantText(message, current, registerVisible)}
-            cards={moveInput && index === planIndex ? [] : cards[index]}
-          />
-        );
-        if (!moveInput || !input || !plan || index !== position) return [turn];
-        // A stable sibling key moves the very same input, including edited
-        // text, results and focus. Never re-mount a plan search or upload here.
-        return [turn, (
-          <CurrentAssistantTurn.Provider key={'plan-input-' + plan.id} value>
-            <PlanUnitDraft.Provider value={unitDraft(messages, planIndex, currentHome?.road_address, currentHome?.apartment_name)}>
-              <Box className="chat-tools" id={anchor} tabIndex={-1}
-                data-current-tools={index === messages.length - 1 || undefined}
-                ms={{ sm: 'calc(24px + var(--mantine-spacing-sm))' }} mt="calc(-1 * var(--mantine-spacing-sm))">
-                <A2uiSurface component={input.component} />
-              </Box>
-            </PlanUnitDraft.Provider>
+    <ConsultationForms>
+      <Stack gap="lg" className="chat-thread">
+        {messages.flatMap((message, index) => {
+          const current = index === messages.length - 1 && message.role === 'assistant';
+          const turn = retiredInput(message) ? (
+            <PreviousInputs key={message.id} messages={messages} start={index} />
+          ) : message.role === 'user' ? (
+            <UserBubble key={message.id} message={message} />
+          ) : (
+            <AssistantTurn
+              key={message.id}
+              bubbleKey={message.id}
+              current={current}
+              planAnchor={!moveInput && index === planIndex ? anchor : undefined}
+              resumed={resumedId === message.id}
+              activity={message.activity}
+              content={assistantText(message, current, registerVisible)}
+              cards={moveInput && index === planIndex ? [] : cards[index]}
+            />
+          );
+          if (!moveInput || !input || !plan || index !== position) return [turn];
+          // A stable sibling key moves the very same input, including edited
+          // text, results and focus. Never re-mount a plan search or upload here.
+          return [turn, (
+            <CurrentAssistantTurn.Provider key={'plan-input-' + plan.id} value>
+              <PlanUnitDraft.Provider value={unitDraft(messages, planIndex, currentHome?.road_address, currentHome?.apartment_name)}>
+                <Box className="chat-tools" id={anchor} tabIndex={-1}
+                  data-current-tools={index === messages.length - 1 || undefined}
+                  ms={{ sm: 'calc(24px + var(--mantine-spacing-sm))' }} mt="calc(-1 * var(--mantine-spacing-sm))">
+                  <A2uiSurface component={input.component} />
+                </Box>
+              </PlanUnitDraft.Provider>
+            </CurrentAssistantTurn.Provider>
+          )];
+        })}
+
+        {plan?.role === 'assistant' && position < messages.length - 1 &&
+          messages.at(-1)?.role === 'assistant' && !showInProgress && !streaming && !error ? (
+          <Button
+            variant="light"
+            mih={44}
+            style={{ alignSelf: 'flex-start' }}
+            aria-controls={anchor}
+            onClick={() => {
+              setResumedId(plan.id);
+              focusCard(anchor);
+            }}
+          >
+            평면도 찾기 이어가기
+          </Button>
+        ) : null}
+
+        {recovery && (
+          <CurrentAssistantTurn.Provider value>
+            <Stack gap="sm" className="chat-tools" data-current-tools>
+              <Text>이전 도면은 제외하고 준공도면을 다시 찾아요.</Text>
+              <FloorplanRequestCard payload={{
+                prior_asset_id: null,
+                work_address_revision: revision ? 'unit:' + revision : 'needs_address'
+              }} />
+            </Stack>
           </CurrentAssistantTurn.Provider>
-        )];
-      })}
+        )}
 
-      {plan?.role === 'assistant' && position < messages.length - 1 &&
-        messages.at(-1)?.role === 'assistant' && !showInProgress && !streaming && !error ? (
-        <Button
-          variant="light"
-          mih={44}
-          style={{ alignSelf: 'flex-start' }}
-          aria-controls={anchor}
-          onClick={() => {
-            setResumedId(plan.id);
-            focusCard(anchor);
-          }}
-        >
-          평면도 찾기 이어가기
-        </Button>
-      ) : null}
+        {!awaitingSession && <CurrentWorkPlan cards={cards} restoredWorkId={restoredWorkId} />}
 
-      {recovery && (
-        <CurrentAssistantTurn.Provider value>
-          <Stack gap="sm" className="chat-tools" data-current-tools>
-            <Text>이전 도면은 제외하고 준공도면을 다시 찾아요.</Text>
-            <FloorplanRequestCard payload={{
-              prior_asset_id: null,
-              work_address_revision: revision ? 'unit:' + revision : 'needs_address'
-            }} />
-          </Stack>
-        </CurrentAssistantTurn.Provider>
-      )}
+        {showInProgress ? (
+          <AssistantTurn
+            bubbleKey="__streaming__"
+            activity={activity}
+            content={displayText || undefined}
+            typing={showTyping}
+          />
+        ) : null}
 
-      {!awaitingSession && <CurrentWorkPlan cards={cards} restoredWorkId={restoredWorkId} />}
-
-      {showInProgress ? (
-        <AssistantTurn
-          bubbleKey="__streaming__"
-          activity={activity}
-          content={displayText || undefined}
-          typing={showTyping}
-        />
-      ) : null}
-
-      {error ? (
-        <Alert color="danger" variant="light" radius="md" icon={<IconAlertTriangle aria-hidden />}>
-          {error}
-        </Alert>
-      ) : null}
-    </Stack>
+        {error ? (
+          <Alert color="danger" variant="light" radius="md" icon={<IconAlertTriangle aria-hidden />}>
+            {error}
+          </Alert>
+        ) : null}
+      </Stack>
+    </ConsultationForms>
   );
 }

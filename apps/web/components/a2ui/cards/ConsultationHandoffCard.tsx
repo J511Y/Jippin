@@ -13,14 +13,17 @@
  * payload: { reason?: string; prefill_address?: string; from_session?: string }
  */
 
-import { Button, Stack, Text } from '@mantine/core';
+import { Stack, Text } from '@mantine/core';
 import { IconHeadset } from '@tabler/icons-react';
 import { useId, useState } from 'react';
 
 import { useChatActions } from '@/components/agent/chat-actions';
+import { ConsultationReceipt, type Receipt } from '@/components/leads/ConsultationReceipt';
 import { QuickPrecheckConsultForm } from '@/components/leads/QuickPrecheckConsultForm';
+import { selectedTargetsOf } from '@/lib/sessions/plan-selection';
 
-import { CardHeader, CardRule, CardShell } from './CardShell';
+import { CardHeader, CardShell } from './CardShell';
+import { selectionKeyOf } from './JudgmentSummaryCard';
 
 export type ConsultationHandoffPayload = {
   reason?: string;
@@ -45,7 +48,7 @@ export function ConsultationHandoffCard({
 }) {
   const titleId = useId();
   const actions = useChatActions();
-  const [submitted, setSubmitted] = useState(false);
+  const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [editing, setEditing] = useState(false);
   // 뒤늦게 세션 조회가 도착해도 작성 중인 입력은 유지한다.
   const prior = actions?.hasConsultation && actions.sessionId === payload.from_session && !editing;
@@ -57,55 +60,65 @@ export function ConsultationHandoffCard({
   const address =
     typeof payload.prefill_address === 'string' ? payload.prefill_address : undefined;
 
+  const linked = typeof payload.from_session === 'string' ? payload.from_session : undefined;
+  const row = linked && actions?.session?.id === linked ? actions.session : undefined;
+  // 세션을 열어 둔 채 주소를 바꾼 경우에는 이전 주소를 새 도면과 함께 접수하지 않는다.
+  // 현재 주소 표기는 leads.session_address_display와 같은 우선순위다.
+  const home = row?.address;
+  const currentAddress = home
+    ? home.road_address?.trim() || home.jibun_address?.trim() ||
+      [home.apartment_name, home.building_dong, home.unit_ho].map((part) => part?.trim()).filter(Boolean).join(' ')
+    : undefined;
+  const asset = row?.selected_floorplan_asset_id ?? undefined;
+  const targets = asset ? selectedTargetsOf(row?.judgment_schema) : [];
+  const again = (
+    <button type="button" className="chat-inline-link" onClick={() => {
+      setEditing(true);
+      setReceipt(null);
+    }}>
+      다른 내용으로 상담 신청하기
+    </button>
+  );
   return (
     <CardShell accent="primary" labelledBy={titleId}>
-      <CardHeader
-        icon={<IconHeadset size={17} aria-hidden />}
-        title={
-          submitted
-            ? '상담 신청이 접수되었어요'
-            : prior
-              ? '이 대화에서 상담을 신청한 기록이 있어요'
-              : '전문가 상담 신청'
-        }
-        titleId={titleId}
-      />
-      <CardRule />
-
-      {submitted || prior ? (
-        <Stack gap="sm">
-          <Text size="sm" c="var(--jippin-brand-copy)" style={{ lineHeight: 1.6 }}>
-            {submitted
-              ? '담당자가 영업일 기준 1일 이내에 연락드릴게요.'
-              : '같은 내용이라면 다시 신청하지 않으셔도 돼요.'}
-          </Text>
-          <Button
-            variant="light"
-            mih={44}
-            onClick={() => {
-              setEditing(true);
-              setSubmitted(false);
-            }}
-          >
-            다른 내용으로 상담 신청하기
-          </Button>
-        </Stack>
+      {receipt ? (
+        <div>
+          <ConsultationReceipt receipt={receipt} titleId={titleId} />
+          {again}
+        </div>
       ) : (
-        <Stack gap="sm" onInputCapture={() => setEditing(true)}>
-          {reason && <Text size="md">{reason}</Text>}
-          {/* 사전검토 빠른 상담폼 — 이름/연락처만(로그인 시 자동) + 세션이 아는 주소로 바로 제출. */}
-          <QuickPrecheckConsultForm
-            prefillAddress={address}
-            fromSession={
-              typeof payload.from_session === 'string' ? payload.from_session : undefined
-            }
-            ctaId="precheck_handoff"
-            onSubmitted={() => {
-              setSubmitted(true);
-              void actions?.refreshSession?.();
-            }}
+        <>
+          <CardHeader
+            icon={<IconHeadset size={17} aria-hidden />}
+            title={prior ? '이 대화에서 상담을 신청한 기록이 있어요' : '전문가에게 물어보기'}
+            titleId={titleId}
           />
-        </Stack>
+          {prior ? (
+            <Stack gap="xs" align="flex-start">
+              <Text size="sm">같은 내용이라면 다시 신청하지 않으셔도 돼요.</Text>
+              {again}
+            </Stack>
+          ) : (
+            <Stack gap="sm" onChange={() => setEditing(true)}>
+              {reason && !['신청 내용을 확인해 주세요.', '도면과 함께 전문가에게 물어볼 수 있어요.'].includes(reason)
+                && <Text size="sm">{reason}</Text>}
+              <QuickPrecheckConsultForm
+                prefillAddress={currentAddress ?? address}
+                fromSession={linked}
+                expectedFloorplanAssetId={asset}
+                expectedSelectionKey={asset
+                  ? selectionKeyOf(row?.judgment_schema, row?.verdict_revision)
+                  : undefined}
+                context={{ targets }}
+                ctaId="precheck_handoff"
+                onSubmitted={(result) => {
+                  setReceipt(result);
+                  void actions?.refreshSession?.();
+                }}
+              />
+            </Stack>
+          )}
+        </>
       )}
     </CardShell>
   );
