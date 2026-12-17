@@ -252,6 +252,18 @@ def repeated_number(box, numbers):
     return False
 
 
+def _long_strokes(ink, long_edge):
+    # Keep the full-size int32 label map out of the later dilation and RLE
+    # steps. Convert the small component table before expanding it to pixels.
+    import cv2
+    import numpy as np
+
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(ink)
+    continuous = np.max(stats[:, 2:4], axis=1) > long_edge
+    continuous[0] = False
+    return continuous.astype(np.uint8)[labels]
+
+
 def protected_masks(img, regions, *, attached=()):
     """Mask bounded lettering. Preserve ink continuous with long walls or frames."""
     import cv2
@@ -259,19 +271,18 @@ def protected_masks(img, regions, *, attached=()):
 
     if not regions:
         return []
-    gray = np.asarray(img.convert("L"))
     ink = cv2.adaptiveThreshold(
-        gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 35, 12
+        np.asarray(img.convert("L")),
+        255,
+        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY_INV,
+        35,
+        12,
     )
-    _, labels, stats, _ = cv2.connectedComponentsWithStats(ink)
     long_edge = max(24, round(min(img.size) * 0.046))
-    components = stats[:, :4]
-    spans = np.max(components[:, 2:4], axis=1)
-    continuous = spans > long_edge
-    continuous[0] = False
     # Limit subtraction to genuinely connected long strokes. Rectangle padding
     # otherwise erases walls next to a dimension string.
-    connected = continuous[labels].astype(np.uint8)
+    connected = _long_strokes(ink, long_edge)
     if attached:
         initial = np.count_nonzero(connected)
         for box in attached:
@@ -279,10 +290,12 @@ def protected_masks(img, regions, *, attached=()):
         if initial - np.count_nonzero(connected) > 0.05 * initial:
             raise ValueError("oversized mask")
     protected = cv2.dilate(connected, np.ones((3, 3), np.uint8))
+    del connected
     target = np.zeros_like(ink)
     for x, y, r, b in regions:
         target[y:b, x:r] = 1
     target[protected != 0] = 0
+    del protected
     if attached:
         # Refuse any refinement that overlaps a long straight stroke, even
         # inside a repeatedly detected label on a thin dimension line.
@@ -339,8 +352,10 @@ def _fit(img, edges, qualities, limit):
         if extent == previous:
             continue
         previous = extent
-        thumb = img.copy()
-        thumb.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+        thumb = img
+        if max(img.size) > edge:
+            thumb = img.copy()
+            thumb.thumbnail((edge, edge), Image.Resampling.LANCZOS)
         for quality in qualities:
             buf = io.BytesIO()
             thumb.save(buf, "JPEG", quality=quality)
@@ -380,6 +395,7 @@ def prepare_original(handler, raw, *, reader=local_reader):
     img = source_image(raw)
     crop = locate(handler, img)
     cropped = img.crop(crop)
+    img.close()  # Rotations and masks only need the detached crop.
     numbers = set()
     boxes = privacy_boxes(cropped, reader, numbers=numbers)
     attached = set()
@@ -439,8 +455,10 @@ def read_delivery(folder, record, raw):
         raise ValueError("invalid crop")
     # Recipes from before detail preservation used precisely these defaults.
     # Never try a different rendition to recover a mismatched digest.
+    cropped = img.crop(recipe["crop"])
+    img.close()
     data = encode(
-        img.crop(recipe["crop"]),
+        cropped,
         recipe["masks"],
         edge=recipe.get("edge", 4096),
         quality=recipe.get("quality", 94),

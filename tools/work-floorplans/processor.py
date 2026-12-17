@@ -156,6 +156,7 @@ def cycle(
     now=time.time,
     on_start=None,
     refresh_due=None,
+    after_bulk=None,
 ):
     folder.mkdir(exist_ok=True, mode=0o700, parents=True)
     index = folder / "ready.json"
@@ -211,6 +212,17 @@ def cycle(
         return rank, missing
 
     jobs = sorted(first + variants, key=order)
+
+    def progress(processing=0):
+        return {
+            **counts,
+            "processing": processing,
+            "queued": len(jobs) - counts["processed"] - counts["held"] - processing,
+            "available": len(ready),
+            "unique": len({v["sha"] for v in ready.values()}),
+            **deferred_stats(delayed),
+        }
+
     # Publish removals before slow inference; never expose a partial manifest.
     atomic(index, ready)
     for i, (rank, key) in enumerate(jobs[:limit]):
@@ -224,17 +236,10 @@ def cycle(
         if on_start is not None:
             # Large sheets can take minutes. Publish counts without file IDs or
             # source paths before entering the model, including the first sheet.
-            on_start(
-                {
-                    **counts,
-                    "processing": 1,
-                    "queued": len(jobs) - i - 1,
-                    "available": len(ready),
-                    "unique": len({v["sha"] for v in ready.values()}),
-                    **deferred_stats(delayed),
-                }
-            )
+            on_start(progress(processing=1))
         row = active[key]
+        was_delayed = key in delayed
+        started = time.monotonic()
         try:
             ready[key] = prepare_drawing(row, folder, handler)
         except Exception as exc:
@@ -251,18 +256,16 @@ def cycle(
             atomic(index, ready)
             delayed.pop(key, None)
             counts["processed"] += 1
-        if key in priority_keys or key in delayed:
+        if key in priority_keys or key in delayed or was_delayed:
             atomic(errors, delayed)
         (priority_dir / key).unlink(missing_ok=True)
+        # Rest only after a historical sheet is durably accounted for. An
+        # interruption returns to the live query before picking another file.
+        if rank == 2 and after_bulk and i + 1 < len(jobs):
+            if after_bulk(time.monotonic() - started, progress()):
+                break
     atomic(errors, delayed)
-    return {
-        **counts,
-        "processing": 0,
-        "queued": len(jobs) - counts["processed"] - counts["held"],
-        "available": len(ready),
-        "unique": len({v["sha"] for v in ready.values()}),
-        **deferred_stats(delayed),
-    }
+    return progress()
 
 
 def offline_model(path):
