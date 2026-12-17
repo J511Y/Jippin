@@ -2907,13 +2907,97 @@ a[data-faq-row]:focus-visible {
 }
 
 .chat-consult {
-  max-width: 48rem;
+  width: 100%;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
 .chat-consult input,
 .chat-consult textarea {
-  min-height: 44px;
+  min-height: 48px;
   border-color: var(--jippin-brand-copy);
+}
+
+.chat-consult .mantine-InputWrapper-error {
+  margin-top: calc(var(--mantine-spacing-xs) / 2);
+  color: var(--mantine-color-danger-8);
+  font-size: var(--mantine-font-size-sm);
+}
+
+.chat-consult .mantine-InputWrapper-description {
+  display: inline;
+  margin-left: var(--mantine-spacing-xs);
+  color: var(--jippin-brand-copy);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.consult-footer {
+  display: grid;
+  gap: var(--mantine-spacing-xs);
+}
+
+@media (min-width: 48em) {
+  .consult-footer {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    margin-top: var(--mantine-spacing-xs);
+  }
+}
+
+.consult-together,
+.consult-details,
+.consult-receipt {
+  display: grid;
+  gap: calc(var(--mantine-spacing-xs) / 2);
+  color: var(--jippin-brand-ink);
+}
+
+.consult-together {
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  border-radius: var(--mantine-radius-md);
+  background: var(--jippin-brand-surface);
+}
+
+.consult-together > p,
+.consult-timing {
+  color: var(--jippin-brand-copy);
+}
+
+.consult-receipt > h3,
+.consult-timing,
+.consult-details ol {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+}
+
+.consult-details ol {
+  flex-wrap: wrap;
+  margin: 0;
+  padding: calc(var(--mantine-spacing-xs) / 2) 0 0;
+  list-style: none;
+}
+
+.consult-receipt {
+  gap: var(--mantine-spacing-xs);
+}
+
+.consult-receipt .consult-details {
+  padding-top: var(--mantine-spacing-sm);
+  border-top: 1px solid var(--jippin-brand-border);
+}
+
+.consult-receipt svg,
+.consult-timing svg {
+  flex: none;
+}
+
+.consult-timing {
+  align-items: flex-start;
+}
+
+.consult-timing svg {
+  align-self: center;
 }
 
 .chat-consult :is(input, textarea):focus-visible {

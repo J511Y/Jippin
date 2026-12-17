@@ -12,12 +12,12 @@
  * (ConsultationHandoff)에서 인라인으로 재사용한다.
  */
 
-import { Group, SimpleGrid, Stack, Text, TextInput, Textarea } from '@mantine/core';
+import { SimpleGrid, Stack, Text, TextInput, Textarea } from '@mantine/core';
 import { useForm } from '@mantine/form';
-import { notifications } from '@mantine/notifications';
-import { IconMapPin } from '@tabler/icons-react';
-import { useEffect, useState } from 'react';
+import { IconPhone } from '@tabler/icons-react';
+import { useEffect, useRef, useState } from 'react';
 
+import { useChatActions } from '@/components/agent/chat-actions';
 import { PhoneInput } from '@/components/inputs/PhoneInput';
 import { CtaButton } from '@/components/ui';
 import { trackLeadSubmit, type LeadCtaId } from '@/lib/analytics/lead-cta';
@@ -25,7 +25,10 @@ import { parseApiError } from '@/lib/api/error';
 import { createLead } from '@/lib/leads/api';
 import { ensureAnonymousSession } from '@/lib/leads/ensure-anonymous-session';
 import { createClient } from '@/lib/supabase/client';
-import { normalizeKoreanPhone, validateKoreanPhone, validateRequiredText } from '@/lib/leads/validation';
+import { formatKoreanPhone, normalizeKoreanPhone, validateKoreanPhone, validateRequiredText } from '@/lib/leads/validation';
+
+import { useConsultationSlot } from './ConsultationForms';
+import { ConsultationDetails, maskedPhone, type ConsultationSummary, type Receipt } from './ConsultationReceipt';
 
 export interface QuickPrecheckConsultFormProps {
   /** 세션에서 확정된 현장 주소(도로명) — 그대로 제출하고 읽기전용으로 보여 준다. */
@@ -43,7 +46,9 @@ export interface QuickPrecheckConsultFormProps {
   /** 인입 식별자 — 제출 추적 cta. */
   ctaId?: LeadCtaId;
   /** 제출 성공 콜백 — 카드가 완료 상태로 전환. */
-  onSubmitted?: () => void;
+  onSubmitted?: (receipt: Receipt) => void;
+  /** 현재 세션에 연결된 정보만 화면에 요약한다. 리드 본문에는 다시 싣지 않는다. */
+  context?: Pick<ConsultationSummary, 'targets' | 'verdict'>;
 }
 
 interface QuickValues {
@@ -58,131 +63,206 @@ export function QuickPrecheckConsultForm({
   expectedFloorplanAssetId,
   expectedSelectionKey,
   ctaId,
+  context,
   onSubmitted
 }: QuickPrecheckConsultFormProps) {
+  const actions = useChatActions();
+  const preview = actions?.simulateUploads === true;
+  const slot = useConsultationSlot();
+  const formRef = useRef<HTMLFormElement>(null);
+  const sending = useRef(false);
+  const focusOnOpen = useRef(ctaId === 'precheck_report');
+  useEffect(() => {
+    if (!slot.active || !focusOnOpen.current) return;
+    focusOnOpen.current = false;
+    formRef.current?.querySelector<HTMLElement>('input:not([readonly]), textarea')?.focus();
+  }, [slot.active]);
+  const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [nameLocked, setNameLocked] = useState(false);
   const [phoneLocked, setPhoneLocked] = useState(false);
-
+  const summary: ConsultationSummary = {
+    address: prefillAddress?.trim() || undefined,
+    linked: Boolean(fromSession),
+    plan: Boolean(fromSession && expectedFloorplanAssetId),
+    targets: context?.targets ?? [],
+    verdict: context?.verdict
+  };
+  const hasDetails = !!summary.address || summary.linked;
+  const contextKey = JSON.stringify([fromSession, summary.address, expectedFloorplanAssetId, expectedSelectionKey]);
+  const [draftKey, setDraftKey] = useState<string | null>(null);
+  const updateRef = useRef<HTMLButtonElement>(null);
+  const changed = draftKey !== null && draftKey !== contextKey;
   const form = useForm<QuickValues>({
     initialValues: { applicant_name: '', applicant_phone: '', message: '' },
     validate: {
-      applicant_name: validateRequiredText('이름을 입력해 주세요.'),
-      applicant_phone: validateKoreanPhone
+      applicant_name: validateRequiredText('이름을 적어 주세요.'),
+      applicant_phone: (value) => validateKoreanPhone(value) ? '전화받을 번호를 확인해 주세요.' : null
     }
   });
 
-  // 로그인(비익명) 회원이면 계정의 이름·연락처를 채우고 잠근다 → 사실상 한 번에 제출 가능.
+  // 뒤늦게 계정 정보가 도착해도 방금 적은 내용은 보존한다.
   useEffect(() => {
+    if (preview) return;
     const supabase = createClient();
     let active = true;
     void supabase.auth.getSession().then(({ data: { session } }) => {
       if (!active) return;
       const user = session?.user;
       if (!user || user.is_anonymous) return;
-      const meta = (user.user_metadata ?? {}) as { name?: string; display_name?: string };
-      const name = (meta.name ?? meta.display_name ?? '').trim();
-      const phone = ((user.app_metadata ?? {}) as { phone?: string }).phone?.trim() ?? '';
-      if (name) {
-        form.setFieldValue('applicant_name', name);
+      const name = user.user_metadata?.name ?? user.user_metadata?.display_name;
+      const phone = user.app_metadata?.phone;
+      if (typeof name === 'string' && name.trim() && name.trim().length <= 100 &&
+          !form.getValues().applicant_name && !form.isTouched('applicant_name')) {
+        form.setFieldValue('applicant_name', name.trim());
         setNameLocked(true);
       }
-      if (phone) {
-        form.setFieldValue('applicant_phone', phone);
+      if (typeof phone === 'string' && normalizeKoreanPhone(phone) &&
+          !form.getValues().applicant_phone && !form.isTouched('applicant_phone')) {
+        form.setFieldValue('applicant_phone', formatKoreanPhone(phone));
         setPhoneLocked(true);
       }
-    });
-    return () => {
-      active = false;
-    };
-    // 마운트 시 1회 — form 은 안정적.
+    }).catch(() => { /* 자동 입력이 안 되면 같은 칸에 직접 적는다. */ });
+    return () => { active = false; };
+    // 계정 조회는 폼을 열 때 한 번만 한다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [preview]);
 
-  const handleSubmit = form.onSubmit(async (values) => {
+  async function submit(values: QuickValues) {
+    if (sending.current) return;
+    if (changed) {
+      updateRef.current?.focus();
+      return;
+    }
+    if (preview) {
+      setError('미리보기에서는 접수되지 않아요. 실제 사전검토에서 신청해 주세요.');
+      return;
+    }
+    if (fromSession && actions?.sessionId && fromSession !== actions.sessionId) {
+      setError('이전 대화의 신청서예요. 접수되지 않았으니 이 대화에서 새 신청서를 열어 주세요.');
+      return;
+    }
+    sending.current = true;
     setSubmitting(true);
+    setError('');
     try {
       await ensureAnonymousSession();
       await createLead({
         source_form: 'precheck_session',
         applicant_kind: 'individual',
         applicant_name: values.applicant_name.trim(),
-        applicant_phone:
-          normalizeKoreanPhone(values.applicant_phone) ?? values.applicant_phone,
-        road_addr_part1: prefillAddress?.trim() || null,
+        applicant_phone: normalizeKoreanPhone(values.applicant_phone) ?? values.applicant_phone,
+        road_addr_part1: summary.address ?? null,
         session_id: fromSession ?? null,
         expected_floorplan_asset_id: expectedFloorplanAssetId ?? null,
         expected_selection_key: expectedSelectionKey ?? null,
         message: values.message.trim() || null
       });
-      trackLeadSubmit('precheck_session', ctaId);
-      notifications.show({
-        color: 'success',
-        title: '상담 신청이 접수되었어요',
-        message: '담당자가 영업일 기준 1일 이내에 연락드릴게요.'
-      });
-      onSubmitted?.();
-    } catch (error) {
-      // 폼 작성 중 도면이 교체된 경우(409 LEAD_FLOORPLAN_STALE) — 원인이 사용자의
-      // 입력이 아니므로 생활어로 상황과 다음 행동을 안내한다.
-      const code = parseApiError(error).code;
-      const message =
-        code === 'LEAD_FLOORPLAN_STALE'
-          ? '도면이 바뀌었어요. 새 도면의 검토 결과에서 신청해 주세요.'
-          : code === 'LEAD_SELECTION_STALE'
-            ? '선택한 벽·창호가 바뀌었어요. 새 검토 결과에서 신청해 주세요.'
-            : parseApiError(error).message;
-      notifications.show({
-        color: 'danger',
-        title: '상담 신청에 실패했어요',
-        message
-      });
+    } catch (err) {
+      const code = parseApiError(err).code;
+      setError(code === 'LEAD_FLOORPLAN_STALE'
+        ? '도면이 바뀌어 접수되지 않았어요. 새 도면의 검토 결과에서 신청해 주세요.'
+        : code === 'LEAD_SELECTION_STALE'
+          ? '고른 곳이 바뀌어 접수되지 않았어요. 새 검토 결과에서 신청해 주세요.'
+          : '접수 여부를 확인하지 못했어요. 입력은 그대로이니 접수 기록을 확인한 뒤 다시 시도해 주세요.');
+      return;
     } finally {
+      sending.current = false;
       setSubmitting(false);
     }
-  });
+    onSubmitted?.({ phone: maskedPhone(values.applicant_phone), summary });
+    trackLeadSubmit('precheck_session', ctaId);
+  }
+
+  if (!slot.active) {
+    return <button type="button" className="chat-inline-link" onClick={() => {
+      focusOnOpen.current = true;
+      slot.open();
+    }}>
+      이 신청서 열기
+    </button>;
+  }
 
   return (
-    <form className="chat-consult" onSubmit={handleSubmit}>
-      <Stack gap="sm">
-        {prefillAddress?.trim() && (
-          <Group gap="xs" wrap="nowrap">
-            <IconMapPin size={16} aria-hidden />
-            <Text size="sm" c="var(--jippin-brand-copy)">현장 주소</Text>
-            <Text size="sm" fw={600} style={{ flex: 1 }}>{prefillAddress.trim()}</Text>
-          </Group>
+    <form
+      ref={formRef}
+      className="chat-consult"
+      noValidate
+      onChange={() => setDraftKey((key) => key ?? contextKey)}
+      onSubmit={(event) => form.onSubmit(submit, (errors) => {
+        setError('');
+        const first = errors.applicant_name ? 'applicant_name' : 'applicant_phone';
+        formRef.current?.querySelector<HTMLInputElement>('input[name="' + first + '"]')?.focus();
+      })(event)}
+    >
+      <Stack gap="xs">
+        {hasDetails && (
+          <div className="consult-together">
+            <Text size="sm" fw={600}>함께 전달돼요</Text>
+            <ConsultationDetails summary={summary} />
+          </div>
         )}
-        <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md" verticalSpacing="sm">
+        {changed && (
+          <div role="alert">
+            <Text size="sm">검토 내용이 바뀌었어요. 입력은 그대로이니 새 내용을 확인해 주세요.</Text>
+            <button
+              type="button" ref={updateRef} className="chat-inline-link"
+              onClick={() => {
+                setError('');
+                setDraftKey(contextKey);
+                formRef.current?.querySelector<HTMLElement>('button[type="submit"]')?.focus();
+              }}
+            >
+              새 내용으로 계속하기
+            </button>
+          </div>
+        )}
+        <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md" verticalSpacing="xs">
           <TextInput
             label="이름"
+            name="applicant_name"
             size="md"
             autoComplete="name"
-            withAsterisk
-            disabled={nameLocked}
+            maxLength={100}
+            required
+            readOnly={nameLocked}
+            disabled={submitting}
             {...form.getInputProps('applicant_name')}
           />
           <PhoneInput
             label="연락처"
+            name="applicant_phone"
             size="md"
-            withAsterisk
-            disabled={phoneLocked}
+            required
+            description={phoneLocked ? undefined : '숫자만 적어도 돼요.'}
+            inputWrapperOrder={['label', 'description', 'input', 'error']}
+            readOnly={phoneLocked}
+            disabled={submitting}
             {...form.getInputProps('applicant_phone')}
           />
         </SimpleGrid>
         <Textarea
-          label="상담 내용 (선택)"
+          label="더 알리고 싶은 점 (선택)"
+          name="message"
           size="md"
           placeholder="궁금한 점을 적어 주세요"
           autosize
-          minRows={2}
+          minRows={1}
+          maxRows={5}
+          maxLength={5000}
+          disabled={submitting}
           {...form.getInputProps('message')}
         />
-        <Text size="sm" c="var(--jippin-brand-copy)">
-          사전검토 내용과 함께 전달되며 상담에만 쓰여요.
-        </Text>
-        <CtaButton type="submit" mih={44} loading={submitting}>
-          상담 신청하기
-        </CtaButton>
+        {error && <Text role="alert" c="danger.8" size="sm">{error}</Text>}
+        <div className="consult-footer">
+          <div className="consult-timing">
+            <IconPhone size={18} aria-hidden />
+            <Text size="sm">영업일 기준 1일 안에 전화드려요. 연락처는 상담에만 써요.</Text>
+          </div>
+          <CtaButton type="submit" h={48} loading={submitting}>
+            {submitting ? '신청하고 있어요…' : '상담 신청하기'}
+          </CtaButton>
+        </div>
       </Stack>
     </form>
   );
