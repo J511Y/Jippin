@@ -1776,6 +1776,7 @@ a[data-faq-row]:focus-visible {
 }
 
 /* 도면과 확인 질문은 한 카드다. 접근 가능한 바깥 제목은 유지한다. */
+.chat-tools .a2ui-card__body:has(.chat-plan__lookup) > .a2ui-card__head,
 .chat-tools .a2ui-card__body:has(.chat-plan__decision) > .a2ui-card__head {
   position: absolute;
   width: 1px;
@@ -1813,6 +1814,107 @@ a[data-faq-row]:focus-visible {
 
 .chat-plan__checks li::marker {
   color: var(--jippin-brand-primary);
+}
+
+.chat-plan__lookup {
+  color: var(--jippin-brand-ink);
+}
+
+/* 같은 대장의 진행은 현재 도면 찾기에서 한 번만 읽는다. 질문과 발급 결과는 유지한다. */
+.chat-scroll:has([data-current-tools] .chat-plan__steps) .chat-review[data-query-only] {
+  display: none;
+}
+
+.chat-plan__steps {
+  display: grid;
+  gap: var(--mantine-spacing-sm);
+  margin: var(--mantine-spacing-md) 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--jippin-brand-copy);
+  font-size: var(--mantine-font-size-sm);
+}
+
+.chat-plan__steps li {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+}
+
+.chat-plan__steps li[aria-current] {
+  font-weight: 600;
+  color: var(--jippin-brand-ink);
+}
+
+.chat-plan__steps li svg {
+  flex-shrink: 0;
+}
+
+.chat-plan__steps li:first-child svg,
+.chat-plan__steps li[aria-current] svg {
+  color: var(--jippin-brand-primary);
+}
+
+.chat-plan__skeleton {
+  display: grid;
+  gap: var(--mantine-spacing-md);
+  align-items: center;
+  margin-block: var(--mantine-spacing-xs);
+}
+
+.chat-plan__skeleton > :first-child,
+.chat-plan__skeleton span {
+  display: block;
+  background: var(--mantine-color-gray-1);
+  border-radius: var(--mantine-radius-md);
+}
+
+.chat-plan__skeleton > :first-child {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  max-height: 38dvh;
+}
+
+@media (max-width: 47.99em) {
+  .chat-plan__skeleton > :first-child {
+    max-height: 26dvh;
+  }
+
+  .chat-plan__skeleton span:last-child {
+    display: none;
+  }
+}
+
+.chat-plan__skeleton span {
+  height: var(--mantine-spacing-sm);
+  margin-block: var(--mantine-spacing-sm);
+}
+
+.chat-plan__skeleton span:nth-child(2) {
+  width: 75%;
+}
+
+.chat-plan__skeleton span:last-child {
+  width: 50%;
+}
+
+@media (min-width: 48em) {
+  .chat-plan__lookup .chat-plan__answers {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .chat-plan__lookup > :is(.mantine-Button-root, .chat-inline-link) {
+    align-self: flex-start;
+  }
+
+  .chat-plan__lookup .chat-plan__answers .mantine-Button-root {
+    padding-inline: var(--mantine-spacing-lg);
+  }
+
+  .chat-plan__skeleton {
+    grid-template-columns: 3fr 2fr;
+  }
 }
 
 .chat-plan__answers {

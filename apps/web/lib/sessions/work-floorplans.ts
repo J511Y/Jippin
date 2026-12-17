@@ -47,7 +47,7 @@ export async function searchWorkFloorplans(
   const result = searchResult.parse(data);
   if (result.status !== 'found' && result.candidates.length > 0) {
     // 보유 도면과 미보유 신호가 충돌하면 업로드를 열지 않는다.
-    return { status: 'unavailable', candidates: [] };
+    throw new Error('Inconsistent work search result');
   }
   if (result.status !== 'found') return { status: result.status, candidates: [] };
 

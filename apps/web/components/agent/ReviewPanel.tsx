@@ -175,7 +175,8 @@ function RegisterReview({ session }: { session: SessionResponse }) {
   const editing = attached && (mandatory || edit);
   if (!state && !form) return null;
   return (
-    <section className="chat-review" aria-labelledby={title}>
+    <section className="chat-review" aria-labelledby={title}
+      data-query-only={pending && Boolean(address?.unit_ho) && !attached && !form || undefined}>
       <Group gap="xs" wrap="nowrap">
         {pending ? <Loader size="xs" /> : state?.verified ? <IconCheck size={19} aria-hidden />
           : <IconFileDescription size={19} aria-hidden />}
