@@ -4,6 +4,7 @@ import { Button, Group, Stack, Text, Textarea, TextInput } from '@mantine/core';
 import { IconCheck, IconChevronDown, IconChevronUp, IconClock, IconFileDescription } from '@tabler/icons-react';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 
+import { resolveReviewAnswer } from '@/lib/sessions/api';
 import { selectedTargetsOf } from '@/lib/sessions/plan-selection';
 import type { RegisterState, ReviewForm, ReviewQuestion, SessionResponse } from '@/lib/sessions/api';
 
@@ -30,7 +31,10 @@ function RegisterFacts({ state, single }: { state: RegisterState; single: boolea
     <dl className="chat-review__facts">
       <div><dt>층</dt><dd>{floor ? (/^\d+$/.test(floor) ? floor + '층' : floor) : '미확인'}</dd></div>
       <div><dt>위반 표시</dt><dd>{state.is_violation == null ? '미확인' : state.is_violation ? '있음' : '없음'}</dd></div>
-      <div><dt>행위허가 이력</dt><dd>{state.permit_count == null ? '미확인' : state.permit_count + '건'}</dd></div>
+      <div><dt>이 세대 허가·사용검사 이력</dt><dd>{state.permit_count == null ? '미확인' : state.permit_count + '건'}</dd></div>
+      {state.inspection_record && <div><dt>전유부 사용검사</dt><dd>{
+        state.inspection_record === 'completed_entry' ? '완료 기재 있음' : state.inspection_record === 'mentioned' ? '관련 기재 있음 · 완료 여부 확인 필요' : '기재 없음'
+      }</dd></div>}
       <div>
         <dt>{single ? '세대수' : '이 동 세대수'}</dt>
         <dd>{count && count > 0 ? count.toLocaleString('ko-KR') + '세대 (표제부 기준)' : '미확인'}</dd>
@@ -107,9 +111,11 @@ function QuestionOptions({
   );
 }
 
-function ReviewQuestions({ form }: { form: Questions }) {
+function ReviewQuestions({ form, previousMemo }: { form: Questions; previousMemo?: string }) {
   const actions = useChatActions();
   const [answers, setAnswers] = useState<Answers>({});
+  const [written, setWritten] = useState<Answers>({});
+  const [clarify, setClarify] = useState(false);
   const [deferred, setDeferred] = useState<string[]>([]);
   const [choice, setChoice] = useState('');
   const [note, setNote] = useState('');
@@ -147,6 +153,7 @@ function ReviewQuestions({ form }: { form: Questions }) {
   }));
   const unresolved = answered.find(q => q.allow_unconfirmed === false &&
     (answers[q.key] === '_unsure' || answers[q.key] === '_skip' || answers[q.key]?.startsWith('note:')));
+  const writtenAnswers = Object.fromEntries(summary.filter(a => written[a.key] && written[a.key] !== a.value).map(a => [a.key, written[a.key]!]));
   const setDraft = actions?.setAnswerDraft;
   const latest = summary.at(-1)?.value;
   useLayoutEffect(() => {
@@ -183,6 +190,7 @@ function ReviewQuestions({ form }: { form: Questions }) {
   });
 
   function reset(next = '', nextFloor = '') {
+    setClarify(false);
     setChoice(next);
     setFloorInput(nextFloor);
     setNote('');
@@ -199,7 +207,8 @@ function ReviewQuestions({ form }: { form: Questions }) {
     if (!value) return;
     const noteAnswer = value.startsWith('note:');
     reset(noteAnswer ? '_write' : last.key === 'floor' ? '' : value, last.key === 'floor' && /^\d+$/.test(value) ? value : '');
-    if (noteAnswer) setNote(value.slice(5));
+    if (written[last.key]) { setChoice('_write'); setNote(written[last.key] ?? ''); }
+    else if (noteAnswer) setNote(value.slice(5));
     setDeferred(deferred.filter((key) => key !== last.key));
     const next = { ...answers };
     delete next[last.key];
@@ -211,7 +220,7 @@ function ReviewQuestions({ form }: { form: Questions }) {
     root.current?.querySelector<HTMLElement>(selector)?.focus();
   }
 
-  async function send(message: string, review = false) {
+  async function send(message: string, review = false, values = answers) {
     if (!actions || locked || inFlight.current) return;
     inFlight.current = true;
     setSending(true);
@@ -224,7 +233,7 @@ function ReviewQuestions({ form }: { form: Questions }) {
     };
     try {
       if (review) {
-        await actions.sendMessage(message, fail, { review: { revision: form.revision, answers } });
+        await actions.sendMessage(message, fail, { review: { revision: form.revision, answers: values, ...(Object.keys(writtenAnswers).length && {written: writtenAnswers}) } });
       } else {
         await actions.sendMessage(message, fail);
         if (!failed) setSent(true);
@@ -237,11 +246,35 @@ function ReviewQuestions({ form }: { form: Questions }) {
     }
   }
 
-  function next() {
-    if (!current || locked || sent) return;
+  const promptFor = (key: string) => ({
+    history: '전유부에 적힌 공사와 이번에 철거할 부위가 겹치는지 알려 주세요.',
+    scope: '발코니도 넓힐 계획인지 알려 주세요.',
+    boundary: '고른 창 중 창밖이 바로 건물 밖인 곳이 있나요?'
+  } as Record<string, string>)[key] ?? '공사할 곳에 대해 조금만 더 알려 주세요.';
+
+  async function next() {
+    if (!current || locked || sent || inFlight.current) return;
     if (current.allow_unconfirmed !== undefined && (choice === '_unsure' || choice === '_write')) {
       if (choice === '_write' && !note.trim()) return invalid('답변을 적어 주세요.', 'textarea');
-      save(choice === '_unsure' ? choice : 'note:' + note.trim().replace(/\s+/g, ' '));
+      const original = note.trim().replace(/\s+/g, ' ');
+      if (choice === '_write' && actions && !inFlight.current) {
+        inFlight.current = true;
+        setSending(true);
+        try {
+          const value = await resolveReviewAnswer(actions.sessionId, form.revision, current.key, original);
+          if (value) { save(value, original); return; }
+          if (!current.allow_unconfirmed) {
+            setClarify(true);
+            invalid(promptFor(current.key), 'textarea');
+            return;
+          }
+        } catch {
+          setClarify(true);
+          invalid('답변을 확인하지 못했어요. 작성한 내용으로 다시 시도하거나 상담을 이어가세요.', 'textarea');
+          return;
+        } finally { inFlight.current = false; setSending(false); }
+      }
+      save(choice === '_unsure' ? choice : 'note:' + original);
       return;
     }
     if (choice === '_unsure') {
@@ -265,7 +298,7 @@ function ReviewQuestions({ form }: { form: Questions }) {
     save(current.key === 'floor' ? floorInput : choice);
   }
 
-  function save(answer: string) {
+  function save(answer: string, original = '') {
     if (!current) return;
     // 수정과 무관한 답은 보존하되, 새 분기에서 필요 없어진 항목은 제출하지 않는다.
     const values = { ...answers, [current.key]: answer };
@@ -274,14 +307,56 @@ function ReviewQuestions({ form }: { form: Questions }) {
       const value = values[q.key];
       if (value && matches(q, false, valid)) valid[q.key] = value;
     }
+    setWritten(Object.fromEntries(Object.keys(valid).map(k => [k, k === current.key ? original : written[k] ?? ''])));
     setAnswers(valid);
     reset();
+  }
+
+  async function reuseMemo() {
+    if (!previousMemo || !actions || inFlight.current) return;
+    inFlight.current = true;
+    setSending(true);
+    try {
+      const parts = previousMemo.split(' · ');
+      const values: Answers = {};
+      const originals: Answers = {};
+      for (const q of form.questions) {
+        if (!matches(q, false, values)) continue;
+        const rows = parts.filter(p => p.startsWith(q.label + ' '));
+        if (rows.length !== 1) continue;
+        const raw = rows[0]!.slice(q.label.length + 1).trim();
+        if (!raw || raw.length > 160) continue;
+        const value = q.options.find(o => o.label === raw)?.value ??
+          await resolveReviewAnswer(actions.sessionId, form.revision, q.key, raw);
+        if (value) { values[q.key] = value; originals[q.key] = raw; }
+        else if (q.allow_unconfirmed) values[q.key] = 'note:' + raw;
+        else { setChoice('_write'); setNote(raw); setClarify(true); break; }
+      }
+      setAnswers(values);
+      setWritten(originals);
+      focusHeading.current = true;
+    } catch { setError('이전 답변을 불러오지 못했어요. 다시 시도해 주세요.'); }
+    finally { inFlight.current = false; setSending(false); }
+  }
+
+  function reportWithKnownAnswers() {
+    const values: Answers = {};
+    const parts: string[] = [];
+    for (const q of form.questions) {
+      if (!matches(q, false, values)) continue;
+      const saved = summary.find(a => a.key === q.key);
+      if (!saved && !q.allow_unconfirmed) return;
+      values[q.key] = answers[q.key] || '_skip';
+      parts.push(q.label + ' ' + (saved?.value ?? '건너뜀') +
+        (writtenAnswers[q.key] ? ' (직접 입력: ' + writtenAnswers[q.key] + ')' : ''));
+    }
+    void send(parts.join(' · ') + '\n이 내용으로 리포트를 만들어 주세요.', true, values);
   }
 
   function submit() {
     if (remaining.length || (!summary.length && !form.drawing_boundary) || conflict || unsure || summary.some((a) => !a.value)) return;
     // 검증된 답과 대화 내용이 일치해야 서버가 리포트를 생성한다.
-    const text = summary.map(({ label, value }) => label + ' ' + value).join(' · ') +
+    const text = summary.map(({ key, label, value }) => label + ' ' + value + (writtenAnswers[key] ? ' (직접 입력: ' + writtenAnswers[key] + ')' : '')).join(' · ') +
       (unresolved ? '\n이 항목을 전문가와 확인하고 싶어요.' : '\n이 내용으로 리포트를 만들어 주세요.');
     void send(text.trim(), true);
   }
@@ -297,6 +372,12 @@ function ReviewQuestions({ form }: { form: Questions }) {
 
   return (
     <div className="chat-review__questions" ref={root}>
+      {previousMemo && !answered.length && <Group gap="sm">
+        <Text size="sm">앞서 적어 주신 답변이 있어요.</Text>
+        <Button h={48} disabled={locked} onClick={() => void reuseMemo()}>이전 답변으로 검토 계속</Button>
+        <Button variant="outline" mih={44} disabled={locked}
+          onClick={() => void actions?.sendMessage(previousMemo + '\n이전 답변으로 상담을 이어가고 싶어요.')}>이전 답변으로 상담하기</Button>
+      </Group>}
       {form.drawing_boundary && <Text size="sm">{form.drawing_boundary === 'EXTERIOR'
         ? '도면에서 선택한 창호 중 외부에 직접 닿는 창을 확인했어요.'
         : '도면에서 선택한 창호가 실내와 발코니 사이에 있는 것을 확인했어요.'}</Text>}
@@ -318,6 +399,10 @@ function ReviewQuestions({ form }: { form: Questions }) {
         </>
       ) : current ? (
         <>
+          {!choice && !floorInput && !unresolved && current.allow_unconfirmed && remaining.every(q => q.allow_unconfirmed) && (
+            <Group gap="sm"><Button h={48} disabled={locked} onClick={reportWithKnownAnswers}>현재 정보로 리포트 만들기</Button>
+              <Text size="sm">모르는 설비는 리포트에 확인할 일로 남겨요.</Text></Group>
+          )}
           <div className="chat-review__position">
             <Text size="sm" fw={600} aria-live="polite">
               질문 {count} / {visible.length < total ? '최대 ' : ''}{total}
@@ -363,14 +448,16 @@ function ReviewQuestions({ form }: { form: Questions }) {
               error={error && !choice ? errorId : undefined}
               onChange={(v) => { setChoice(v); setError(''); setSent(false); }} />
             {choice === '_write' && (
-              <Textarea value={note} rows={2} resize="vertical" label="궁금한 점"
+              <Textarea value={note} rows={2} resize="vertical" label={current.allow_unconfirmed === undefined ? "궁금한 점" : "내 답변"}
                 maxLength={current.allow_unconfirmed !== undefined ? 160 : AGENT_MESSAGE_MAX_CHARS - (current.label + ' 질문이에요. ').length}
-                description={current.allow_unconfirmed ? "작성한 답을 남기고, 이 항목은 미확인으로 검토해요." : current.allow_unconfirmed === false ? "선택하기 어렵다면 궁금한 점을 적고 전문가에게 물어볼 수 있어요." : "대화로 보내고, 확인한 답은 위에서 골라 주세요."}
+                description={current.allow_unconfirmed ? "적어 주신 내용으로 다음 단계에 반영해요." : current.allow_unconfirmed === false ? "아는 대로 적어 주세요." : "대화로 보내고, 확인한 답은 위에서 골라 주세요."}
                 disabled={locked} error={!!error}
                 attributes={error ? { input: { 'aria-describedby': errorId } } : undefined}
                 onChange={(e) => { setNote(e.currentTarget.value); setError(''); setSent(false); }} />
             )}
             {feedback}
+            {clarify && choice === '_write' && <Button variant="outline" mih={44} disabled={locked}
+              onClick={() => void actions?.sendMessage([...summary.map(a => a.label + ' ' + (written[a.key] || a.value)), current.label + ' ' + note.trim()].join(' · ') + '\n이전 답변으로 상담을 이어가고 싶어요.')}>이 내용으로 상담하기</Button>}
             <Group gap="sm">
               {previous}
               {sent ? <Text role="status" size="sm">대화로 보냈어요. 답을 확인한 뒤 골라 주세요.</Text>
@@ -394,7 +481,7 @@ function ReviewQuestions({ form }: { form: Questions }) {
       ) : (
         <>
           {heading(unresolved ? unresolved.label + ' 확인이 필요해요' : '이대로 리포트를 만들까요?')}
-          {unresolved && <Text size="sm">아는 답을 선택하면 리포트를 만들 수 있어요. 확인하기 어렵다면 작성한 내용으로 상담을 이어가세요.</Text>}
+          {unresolved && <Text size="sm">이 항목만 더 알려 주거나, 작성한 내용으로 상담을 이어가세요.</Text>}
           <dl className="chat-review__answers">
             {summary.map(({ key, label, value }, index) => (
               <div key={key}>
@@ -402,7 +489,7 @@ function ReviewQuestions({ form }: { form: Questions }) {
                   {targetsOf(key).map(({ number }) =>
                     <span className="plan-number" key={number}>{number}</span>)} {label}
                 </dt>
-                <dd>{value}</dd>
+                <dd>{written[key] || value}{written[key] && written[key] !== value && <Text size="sm">반영한 답 · {value}</Text>}</dd>
                 <button type="button" className="chat-inline-link" disabled={locked}
                   aria-label={label + ' 수정'} onClick={() => back(index)}>수정</button>
               </div>
@@ -410,7 +497,7 @@ function ReviewQuestions({ form }: { form: Questions }) {
           </dl>
           {feedback}
           <Group>
-            <Button size="md" h={48} disabled={locked} onClick={unresolved ? () => back(answered.indexOf(unresolved)) : submit}>{unresolved ? '답 선택하기' : '리포트 만들기'}</Button>
+            <Button size="md" h={48} disabled={locked} onClick={unresolved ? () => back(answered.indexOf(unresolved)) : submit}>{unresolved ? '답변 보완하기' : '리포트 만들기'}</Button>
             {unresolved && <Button variant="outline" h={48} disabled={locked} onClick={submit}>전문가 상담 이어가기</Button>}
           </Group>
         </>
@@ -419,7 +506,7 @@ function ReviewQuestions({ form }: { form: Questions }) {
   );
 }
 
-function RegisterReview({ session, picking }: { session: SessionResponse; picking: boolean }) {
+function RegisterReview({ session, picking, previousMemo }: { session: SessionResponse; picking: boolean; previousMemo?: string }) {
   const actions = useChatActions();
   const [edit, setEdit] = useState(false);
   const title = useId();
@@ -494,7 +581,7 @@ function RegisterReview({ session, picking }: { session: SessionResponse; pickin
         </Group>
       ) : complete && form?.status === 'questions' && (form.questions.length > 0 || form.drawing_boundary) ? (
         <div hidden={picking}>
-          <ReviewQuestions key={form.revision} form={form} />
+          <ReviewQuestions key={form.revision} form={form} previousMemo={previousMemo} />
         </div>
       ) : !pending && form?.status === 'questions' ? (
         <Group gap="xs" className="chat-review__body">
@@ -509,9 +596,9 @@ function RegisterReview({ session, picking }: { session: SessionResponse; pickin
 }
 
 /** Session data, never an assistant's proposed result, determines which action is available. */
-export function ReviewPanel({ picking = false }: { picking?: boolean }) {
+export function ReviewPanel({ picking = false, previousMemo }: { picking?: boolean; previousMemo?: string }) {
   const session = useChatActions()?.session;
   if (!session || session.has_report) return null;
   return <RegisterReview key={session.work_detail_revision + '-' + session.register_state?.status}
-    session={session} picking={picking} />;
+    session={session} picking={picking} previousMemo={previousMemo} />;
 }

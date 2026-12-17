@@ -33,6 +33,7 @@ import { ConsultationDetails, maskedPhone, type ConsultationSummary, type Receip
 export interface QuickPrecheckConsultFormProps {
   /** 세션에서 확정된 현장 주소(도로명) — 그대로 제출하고 읽기전용으로 보여 준다. */
   prefillAddress?: string;
+  prefillMessage?: string;
   /** 원천 사전검토 세션 id — 백엔드가 리드에 연결하고 주소 폴백에 쓴다. */
   fromSession?: string;
   /** 이 상담이 유래한 결과의 도면 asset(결과 카드 스탬프) — 제출 시 백엔드가 세션의
@@ -59,6 +60,7 @@ interface QuickValues {
 
 export function QuickPrecheckConsultForm({
   prefillAddress,
+  prefillMessage,
   fromSession,
   expectedFloorplanAssetId,
   expectedSelectionKey,
@@ -94,7 +96,7 @@ export function QuickPrecheckConsultForm({
   const updateRef = useRef<HTMLButtonElement>(null);
   const changed = draftKey !== null && draftKey !== contextKey;
   const form = useForm<QuickValues>({
-    initialValues: { applicant_name: '', applicant_phone: '', message: '' },
+    initialValues: { applicant_name: '', applicant_phone: '', message: prefillMessage ?? '' },
     validate: {
       applicant_name: validateRequiredText('이름을 적어 주세요.'),
       applicant_phone: (value) => validateKoreanPhone(value) ? '전화받을 번호를 확인해 주세요.' : null

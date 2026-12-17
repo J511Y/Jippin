@@ -45,6 +45,7 @@ class PlanAction:
     line: str | None = None
     dong_absent: bool = False
     review: dict[str, Any] | None = None
+    consult_message: str | None = None
 
 
 # Match the entire answer, never numbers embedded in a comparison
@@ -171,6 +172,10 @@ def plan_action(text: str | None, metadata: dict[str, Any] | None) -> PlanAction
         return PlanAction("selection")
     if text == START:
         return PlanAction("start")
+    if text and text.endswith("\n이전 답변으로 상담을 이어가고 싶어요."):
+        memo = text.rsplit("\n", 1)[0].strip()
+        if memo and len(memo) <= 2000:
+            return PlanAction("consult", consult_message=memo)
     if text == CONSULT:
         return PlanAction("consult")
     if text == "전문가 확인을 받고 싶어요.":
@@ -261,6 +266,7 @@ async def handle_plan_action(
             session, session_id, owner_user_id, owner_is_anonymous
         )
         return "위치를 저장했어요. 아래에서 검토를 이어가세요."
+    consult_message = action.consult_message
     if (
         action.kind == "review"
         and action.review
@@ -278,6 +284,7 @@ async def handle_plan_action(
             address,
         )
         if review.required_followup(form, action.review):
+            consult_message = action.review["message"].rsplit("\n", 1)[0]
             action = PlanAction("consult")
     if action.kind == "review":
         run_context.review_submission = action.review
@@ -405,6 +412,7 @@ async def handle_plan_action(
             run_context=run_context,
             completion_decision="HOLD_OR_HANDOFF",
             reason="신청 내용을 확인해 주세요.",
+            prefill_message=consult_message,
         )
         if not result.get("handoff_emitted"):
             raise RuntimeError("handoff unavailable")

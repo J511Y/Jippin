@@ -4,6 +4,8 @@ import type { ReviewForm, SessionResponse } from '@/lib/sessions/api';
 import { ChatActionsProvider } from './chat-actions';
 import { ReviewPanel } from './ReviewPanel';
 
+const resolveAnswer = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/sessions/api', async (original) => ({ ...await original<object>(), resolveReviewAnswer: resolveAnswer }));
 const send = vi.fn();
 const session = {
   selected_floorplan_asset_id: 'file', work_detail_revision: 'place', has_report: false,
@@ -47,26 +49,39 @@ function choose(name: string) {
 const noReport = () => expect(screen.queryByText('리포트 만들기')).toBeNull();
 
 describe('대장 확인과 선택 부위 검토', () => {
-  it('서버가 허용한 미확인 답만 조건부 검토에 제출한다', () => {
+  it('서버가 허용한 미확인 답만 조건부 검토에 제출한다', async () => {
+    resolveAnswer.mockResolvedValue(null);
     render(panel({ ...form, questions: form.questions.map(q => ({ ...q, allow_unconfirmed: q.key !== 'boundary' })) }));
     choose('실내와 발코니 사이');
     choose('건너뛰기');
     fireEvent.click(screen.getByRole('radio', { name: '직접 적을게요' }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '확인이 필요해요' } });
     choose('다음');
+    await screen.findByRole('button',{name:'리포트 만들기'});
     choose('리포트 만들기');
     expect(send).toHaveBeenCalledWith(expect.stringContaining('스프링클러 건너뜀'), expect.any(Function),
       { review: { revision: 'where', answers: { boundary: 'inner', sprinkler: '_skip', stairs: 'note:확인이 필요해요' } } });
   });
 
-  it('필수 항목의 메모를 보존하고 상담을 열거나 답을 고쳐 리포트를 요청한다', () => {
+  it('직접 적은 창호 위치를 다시 고르지 않고 판정에 반영한다', async () => {
+    resolveAnswer.mockResolvedValue('inner');
     render(panel({ ...form, questions: [{ ...form.questions[0]!, allow_unconfirmed: false }] }));
     fireEvent.click(screen.getByRole('radio', { name: '직접 적을게요' }));
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: '창밖을 모르겠어요' } });
+    fireEvent.change(screen.getByRole('textbox'), {target:{value:'둘 다 실내와 발코니 사이'}});
     choose('다음');
-    choose('전문가 상담 이어가기');
-    expect(send).toHaveBeenCalledWith('창호 창밖을 모르겠어요\n이 항목을 전문가와 확인하고 싶어요.', expect.any(Function),
-      { review: { revision:'where', answers:{boundary:'note:창밖을 모르겠어요'} } });
+    fireEvent.click(await screen.findByRole('button',{name:'리포트 만들기'}));
+    expect(send).toHaveBeenCalledWith(expect.stringContaining('직접 입력: 둘 다 실내와 발코니 사이'),expect.any(Function),
+      {review:{revision:'where',answers:{boundary:'inner'},written:{boundary:'둘 다 실내와 발코니 사이'}}});
+  });
+
+  it('확인하지 못한 설비는 한 번에 검토 사항으로 넘긴다', () => {
+    render(panel({...form, drawing_boundary:'BALCONY_BOUNDARY', questions:[
+      {...form.questions[1]!,when:{},allow_unconfirmed:true},
+      {...form.questions[3]!,when:{floor_min:'4'},allow_unconfirmed:true}
+    ]}));
+    choose('현재 정보로 리포트 만들기');
+    expect(send).toHaveBeenCalledWith(expect.stringContaining('스프링클러 건너뜀 · 계단실 건너뜀'),expect.any(Function),
+      {review:{revision:'where',answers:{sprinkler:'_skip',stairs:'_skip'}}});
   });
 
   it('도면에서 외부 창을 확인하면 질문 없이 리포트를 요청한다', () => {

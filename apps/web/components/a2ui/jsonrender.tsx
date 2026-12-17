@@ -133,6 +133,7 @@ export const a2uiCatalog = defineCatalog(schema, {
     ConsultationHandoff: {
       props: z.object({
         reason: z.string().optional(),
+        prefill_message: z.string().optional(),
         prefill_address: z.string().optional(),
         from_session: z.string().optional()
       }),

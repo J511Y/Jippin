@@ -71,15 +71,39 @@ def _history(row: dict[str, Any]) -> list[dict[str, Any]]:
             "reason": e.get("reason"),
             "source": labels.get(str(e.get("source")), "대장"),
         }
-        for e in home_check.present_change_history(row.get("change_list") or [])
+        for e in home_check.present_change_history(
+            [
+                item
+                for item in row.get("change_list") or []
+                if isinstance(item, dict) and item.get("source") == "exclusive"
+            ]
+        )
     ]
     return sorted(entries, key=lambda e: _change_date_key(e["date"]))
+
+
+def _inspection_record(entries: list[dict[str, Any]]) -> str:
+    """Describe what this unit's change history documents. A permit alone proves no inspection."""
+    mentions = [
+        re.sub(r"\s+", "", str(e["reason"]))
+        for e in entries
+        if "사용검사" in re.sub(r"\s+", "", str(e["reason"]))
+    ]
+    for text in mentions:
+        if not re.search(
+            "신청|예정|미완료|미처리|미교부|취소|반려|불가|아님|정정|철회|무효|미필",
+            text,
+        ) and re.search(r"사용검사(?:를)?(?:완료|처리|합격|필증(?:교부|발급))", text):
+            return "completed_entry"
+    return "mentioned" if mentions else "no_entry"
 
 
 def _supplement(row: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
     history = _history(row)
     permits = [
-        e for e in history if "행위허가" in re.sub(r"\s+", "", str(e["reason"] or ""))
+        e
+        for e in history
+        if re.search("행위허가|사용검사", re.sub(r"\s+", "", str(e["reason"] or "")))
     ]
     data: dict[str, Any] = {
         "home_check_id": request["home_check_id"],
@@ -93,6 +117,8 @@ def _supplement(row: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
         ),
         "unit_floor": row.get("exclusive_floor"),
         "building_floors": row.get("building_floors"),
+        "permit_scope": "exclusive",
+        "inspection_record": _inspection_record(permits),
         "permit_entries": permits[-5:],
         "permit_count": len(permits),
         "checked_at": datetime.now(UTC).isoformat(),
@@ -308,10 +334,53 @@ class RegisterSession:
         return updated
 
     async def refresh(
-        self, js: dict[str, Any], address: dict[str, Any] | None
+        self,
+        js: dict[str, Any],
+        address: dict[str, Any] | None,
+        *,
+        persist_completed: bool = True,
     ) -> dict[str, Any]:
         """Recover completion across a restart or a reused home-check. Never issue on GET."""
         req = current_request(js, address)
+        if (
+            req
+            and req["status"] == "completed"
+            and (js.get("register_supplement") or {}).get("permit_scope") != "exclusive"
+        ):
+            # Rebuild a truncated legacy summary from the owned issued record.
+            # Reading a historic report must not invalidate its saved verdict.
+            try:
+                row = await home_check.get_home_check_row(
+                    home_check_id=uuid.UUID(req["home_check_id"]), user_id=self.owner
+                )
+                if (
+                    row
+                    and row.get("status") == "completed"
+                    and _matches(
+                        address,
+                        row.get("road_addr"),
+                        row.get("addr_dong"),
+                        row.get("addr_ho"),
+                    )
+                ):
+                    detail = _supplement(row, req)
+                    if not persist_completed:
+                        return {**js, "register_supplement": detail}
+                    await main_flow.merge_judgment_schema(
+                        session_id=self.session_id,
+                        owner_user_id=self.owner,
+                        owner_is_anonymous=self.anonymous,
+                        expected_address_fingerprint=req["address_fingerprint"],
+                        expected_fields={
+                            "register_request": req,
+                            "register_supplement": js.get("register_supplement"),
+                        },
+                        patch={"register_supplement": detail},
+                    )
+                    return await main_flow.get_session_judgment_schema(self.session_id)
+            except Exception:
+                log.info("register_refresh_deferred", session_id=str(self.session_id))
+            return js
         if not req or req["status"] not in ("starting", "querying", "needs_input"):
             return js
         try:

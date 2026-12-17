@@ -248,6 +248,11 @@ def form(
             "status": "hold",
             "message": "전유부 정보를 확인할 수 없어 전문가 확인이 필요해요.",
         }
+    if detail.get("permit_scope_unverified"):
+        return {
+            "status": "hold",
+            "message": "이 세대 전유부의 공사 이력을 확인해야 해요. 전문가에게 확인을 요청해 주세요.",
+        }
     if detail.get("is_violation"):
         return {
             "status": "hold",
@@ -338,7 +343,7 @@ def form(
         questions.append(
             _question(
                 "history",
-                "대장의 행위허가 이력과 같은 부위인가요?",
+                "이 세대 전유부에 적힌 공사와 같은 부위인가요?",
                 [("different", "다른 부위예요"), ("same", "같은 부위예요")],
             )
         )
@@ -403,6 +408,19 @@ def _checked_choices(
         or submission.get("revision") != form_data["revision"]
     ):
         return None
+    written = submission.get("written", {})
+    if (
+        not isinstance(written, dict)
+        or written.keys() - answers.keys()
+        or any(
+            not isinstance(v, str)
+            or not v.strip()
+            or len(v) > 160
+            or not v.isprintable()
+            for v in written.values()
+        )
+    ):
+        return None
     choices: dict[str, str] = {}
     parts: list[str] = []
     floor = form_data["floor"]
@@ -426,7 +444,8 @@ def _checked_choices(
             if option is None:
                 return None
             label = option["label"]
-        parts.append(f"{_LABELS[key]} {label}")
+        original = f" (직접 입력: {written[key]})" if key in written else ""
+        parts.append(f"{_LABELS[key]} {label}{original}")
         choices[key] = value
     blocked = any(
         key not in _CONSERVATIVE_QUESTIONS and _unconfirmed_label(value)
