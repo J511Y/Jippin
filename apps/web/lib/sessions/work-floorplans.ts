@@ -16,7 +16,7 @@ export type WorkAddressChoice =
   | { reply_to_address: string }
   | { awaiting_address: true }
   | UnitChoice
-  | { review: { revision: string; answers: Record<string, string> } };
+  | { review: { revision: string; answers: Record<string, string>; written?: Record<string, string> } };
 
 // 도면 검색 응답은 메모리에서만 쓴다. 미리보기와 선택 토큰은 채팅이나 URL로 보내지 않는다.
 const searchResult = z.object({

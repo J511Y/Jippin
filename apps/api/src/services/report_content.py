@@ -118,6 +118,19 @@ def current_register(
         for obj in (request, supplement)
     ):
         return None
+    if supplement.get("permit_scope") != "exclusive":
+        # A truncated legacy snapshot cannot establish absence of a unit record.
+        entries = [
+            e
+            for e in supplement.get("permit_entries") or []
+            if isinstance(e, dict) and e.get("source") == "전유부"
+        ]
+        return {
+            **supplement,
+            "permit_entries": entries,
+            "permit_scope_unverified": bool(supplement.get("permit_count")),
+            "permit_count": len(entries) if entries else None,
+        }
     return supplement
 
 
@@ -166,7 +179,7 @@ def register_check_notes(
             "반드시 확인하세요."
         )
     for entry in supplement.get("permit_entries") or []:
-        if not isinstance(entry, dict):
+        if not isinstance(entry, dict) or entry.get("source") != "전유부":
             continue
         reason = str(entry.get("reason") or "").strip()
         if not reason:

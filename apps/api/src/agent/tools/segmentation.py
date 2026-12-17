@@ -1197,6 +1197,16 @@ def _suppress_rc_overlapped_nonbearing(
     return out
 
 
+def scan_allows_analysis(asset: dict[str, Any], settings: "Settings") -> bool:
+    scan_status = asset.get("scan_status")
+    allowed_unscanned = bool(
+        getattr(settings, "agent_allow_unscanned_floorplans", False)
+    )
+    return scan_status in ("clean", "not_required") or (
+        scan_status == "pending" and allowed_unscanned
+    )
+
+
 async def segment_session_floorplan(
     *,
     session_id: uuid.UUID,
@@ -1261,14 +1271,7 @@ async def segment_session_floorplan(
     # 보안 스캔 가드: 사용자 업로드 원본은 clean(또는 not_required)일 때만 분석한다.
     # pending 은 설정(agent_allow_unscanned_floorplans)이 허용할 때만. infected 등은 항상
     # 차단 — 미검사 콘텐츠를 HF 로 전달하지 않는다(#scan-gate).
-    scan_status = asset.get("scan_status")
-    allowed_unscanned = bool(
-        getattr(settings, "agent_allow_unscanned_floorplans", False)
-    )
-    analyzable = scan_status in ("clean", "not_required") or (
-        scan_status == "pending" and allowed_unscanned
-    )
-    if not analyzable:
+    if not scan_allows_analysis(asset, settings):
         return _result(
             False,
             error_code="SEGMENTATION_NOT_SCANNED",

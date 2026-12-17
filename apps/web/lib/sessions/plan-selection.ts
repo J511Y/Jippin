@@ -49,6 +49,7 @@ export function nearestPlanTarget(
 }
 
 export type PlanTarget = {
+  id?: string;
   detail?: string;
   number: number;
   kind: 'wall' | 'window';
@@ -76,7 +77,7 @@ export function selectedTargetsOf(judgment: unknown, evidence?: Record<string, {
     const region = evidence?.[id];
     const detail = [region?.model_location && '도면 판독 위치 · ' + region.model_location,
       region?.model_score != null && '모델 분류 점수 ' + region.model_score.toFixed(2)].filter(Boolean).join(' · ');
-    targets.push({ ...(detail && { detail }), number: targets.length + 1, kind: isWindow ? 'window' : 'wall', label });
+    targets.push({ id, ...(detail && { detail }), number: targets.length + 1, kind: isWindow ? 'window' : 'wall', label });
   }
   return targets;
 }

@@ -74,7 +74,8 @@ export function presentThreadCards(messages: ChatMessage[], prefix: string): Thr
       const address = root.props?.prefill_address;
       const key = JSON.stringify([
         typeof session === 'string' ? session : '',
-        typeof address === 'string' ? address.trim() : ''
+        typeof address === 'string' ? address.trim() : '',
+        root.props?.prefill_message ?? ''
       ]);
       if (inTurn.has(key)) continue;
       inTurn.add(key);
