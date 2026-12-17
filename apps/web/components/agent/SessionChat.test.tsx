@@ -31,6 +31,7 @@ vi.mock('@/lib/agent/useAgentStream', () => ({
 }));
 
 import { MessageComposer } from './MessageComposer';
+import { PlanAddressLookup } from './PlanAddressLookup';
 import { SessionChat } from './SessionChat';
 import { AddressCandidatesCard } from '@/components/a2ui/cards/AddressCandidatesCard';
 import { ChatActionsProvider } from './chat-actions';
@@ -302,6 +303,57 @@ describe('사전검토 대화', () => {
     await waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
     expect(mocks.send.mock.calls[0]?.[2]).toEqual({ road_address: '서울특별시 강서구 가상로 12' });
     expect(mocks.searchAddress).toHaveBeenCalledOnce();
+  });
+
+  it.each(['검색 결과', '후보 카드'])('%s를 키보드로 펼치면 첫 추가 주소에 포커스하고 선택은 기다린다', (kind) => {
+    const candidates = ['1', '2', '3', '4', '5'].map(id => ({ id, road_address: '예시로 ' + id }));
+    render(kind === '검색 결과'
+      ? <PlanAddressLookup initialOptions={candidates} disabled={false} onPick={mocks.send} />
+      : (
+        <ChatActionsProvider value={{ busy: false, sessionId: 's1', sendMessage: mocks.send }}>
+          <AddressCandidatesCard payload={{ candidates }} />
+        </ChatActionsProvider>
+      ));
+    const more = screen.getByRole('button', { name: '주소 2곳 더 보기' });
+    more.focus();
+    fireEvent.click(more, { detail: 0 });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /예시로 4/ }));
+    expect(mocks.send).not.toHaveBeenCalled();
+    more.focus();
+    fireEvent.click(more, { detail: 0 });
+    expect(screen.queryByText('예시로 4')).toBeNull();
+    fireEvent.click(more, { detail: 1 });
+    expect(document.activeElement).toBe(more);
+    fireEvent.click(screen.getByRole('button', { name: /예시로 4/ }));
+    expect(mocks.send).toHaveBeenCalledOnce();
+  });
+
+  it('푸터에서 대화로 돌아올 때 페이지 위치만 복구하고 대화 스크롤은 지킨다', () => {
+    render(
+      <>
+        <SessionChat sessionId="s" initialSession={unit as SessionResponse} />
+        <a href="/terms">이용약관</a>
+      </>
+    );
+    const thread = screen.getByRole('region', { name: '사전검토 대화' });
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const original = window.scrollY;
+    try {
+      Object.assign(window, { scrollY: 116 });
+      thread.scrollTop = 240;
+      screen.getByRole('link', { name: '이용약관' }).focus();
+      fireEvent.scroll(window);
+      expect(scroll).not.toHaveBeenCalled();
+      thread.focus();
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 0, behavior: 'instant' });
+      expect(thread.scrollTop).toBe(240);
+      Object.assign(window, { scrollY: 0 });
+      input().focus();
+      expect(scroll).toHaveBeenCalledOnce();
+    } finally {
+      Object.assign(window, { scrollY: original });
+      scroll.mockRestore();
+    }
   });
 
   it('주소 후보를 단지명으로 구분해 키보드로 선택할 수 있는 버튼으로 표시한다', () => {

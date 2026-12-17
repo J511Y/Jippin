@@ -5,6 +5,7 @@ import { IconChevronRight } from '@tabler/icons-react';
 import { useId, useRef, useState } from 'react';
 import { searchAddress, type AddressItem } from '@/lib/leads/api';
 import type { WorkAddressChoice } from '@/lib/sessions/work-floorplans';
+import { INITIAL_ADDRESS_COUNT, useAddressExpansion } from './useAddressExpansion';
 
 type PlanAddressPick = (text: string, choice: WorkAddressChoice) => void;
 
@@ -26,7 +27,7 @@ export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScree
         : []
     ).slice(0, 10));
   const [editing, setEditing] = useState(() => !items.length);
-  const [expanded, setExpanded] = useState(false);
+  const { expanded, firstExtra, toggle, collapse } = useAddressExpansion();
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState('');
   const locked = disabled || loading;
@@ -53,7 +54,7 @@ export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScree
         return true;
       });
       setItems(valid.slice(0, 10));
-      setExpanded(false);
+      collapse();
       if (!valid.length) setNotice('검색 결과가 없어요. 지역과 아파트 이름을 함께 적어 주세요.');
       else if (result.total_count > valid.length || valid.length > 10) setNotice('동네 이름을 더하면 결과를 좁힐 수 있어요.');
     } catch {
@@ -113,13 +114,14 @@ export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScree
       )}
       {items.length > 0 && (
         <ul className="chat-address__results" aria-label="주소 검색 결과">
-          {items.slice(0, expanded ? 10 : 3).map((item) => {
+          {items.slice(0, expanded ? 10 : INITIAL_ADDRESS_COUNT).map((item, index) => {
             const road = item.road_addr_part1.trim();
             const name = item.bd_nm?.trim();
             const label = name ? `${road} (${name})` : road;
             return (
               <li key={label}>
                 <UnstyledButton
+                  ref={index === INITIAL_ADDRESS_COUNT ? firstExtra : undefined}
                   type="button"
                   className="a2ui-option"
                   aria-label={label}
@@ -142,17 +144,17 @@ export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScree
           })}
         </ul>
       )}
-      {(items.length > 3 || !editing) && (
+      {(items.length > INITIAL_ADDRESS_COUNT || !editing) && (
         <Group gap="xs" justify="space-between">
-          {items.length > 3 && (
+          {items.length > INITIAL_ADDRESS_COUNT && (
             <Button variant="outline" size="sm" px="xs" mih={44} disabled={locked}
-              aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-              {expanded ? '접기' : '주소 ' + (items.length - 3) + '곳 더 보기'}
+              aria-expanded={expanded} onClick={toggle}>
+              {expanded ? '접기' : '주소 ' + (items.length - INITIAL_ADDRESS_COUNT) + '곳 더 보기'}
             </Button>
           )}
           {!editing && (
             <button type="button" className="chat-inline-link" disabled={locked}
-              onClick={() => { setItems([]); setEditing(true); setExpanded(false); }}>
+              onClick={() => { setItems([]); setEditing(true); collapse(); }}>
               다른 주소 찾기
             </button>
           )}

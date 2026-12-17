@@ -79,6 +79,10 @@ function SessionSteps({ hasAddress, hasFloorplan }: { hasAddress: boolean; hasFl
 // 잡아 세션이 활성인 동안 잠들지 않게 한다(백엔드 /health 핑이 idle 타이머를 리셋).
 const WARMUP_KEEPALIVE_INTERVAL_MS = 10 * 60 * 1000;
 
+function restoreChatViewport() {
+  if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'instant' });
+}
+
 /** 활성 세션의 대화 레이아웃 — useAgentStream 을 소비한다. key={sessionId} 로 마운트. */
 function Conversation({
   sessionId,
@@ -114,9 +118,7 @@ function Conversation({
   const choosingAddress = useMemo(() => awaitingAddressPick(messages), [messages]);
 
   const busy = status === 'streaming';
-  useLayoutEffect(() => {
-    if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'instant' });
-  }, [sessionId]);
+  useLayoutEffect(restoreChatViewport, [sessionId]);
 
   // 리포트는 대화 스크롤과 독립적으로 유지한다. 맨 아래로 이동하는 버튼만 스크롤을 따른다.
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -600,6 +602,15 @@ export function SessionChat({
   return (
     <Box
       className="chat-root"
+      onFocusCapture={(event) => {
+        // 푸터를 거쳐 Tab으로 돌아오면 브라우저가 대화 상단을 고정 바 뒤에 둔다.
+        // 페이지 위치만 복원하고 대화 안의 스크롤과 포털·확대 도면은 그대로 둔다.
+        const target = event.target;
+        if (window.scrollY > 0 && event.currentTarget.contains(target) &&
+            target.matches(':focus-visible') && !target.closest('[data-full-plan]')) {
+          restoreChatViewport();
+        }
+      }}
       data-mode={activeId == null ? 'compose' : 'conversation'}
     >
       {activeId == null ? (
