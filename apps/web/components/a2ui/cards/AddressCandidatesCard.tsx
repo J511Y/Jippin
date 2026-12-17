@@ -18,6 +18,7 @@ import { IconBuilding, IconChevronRight, IconMapPin } from '@tabler/icons-react'
 import { useContext, useId, useState } from 'react';
 import { trackPrecheckAddressSelect } from '@/lib/analytics/sessions-funnel';
 import { PastTurn, useChatActions } from '@/components/agent/chat-actions';
+import { INITIAL_ADDRESS_COUNT, useAddressExpansion } from '@/components/agent/useAddressExpansion';
 import { CardHeader, CardRule, CardShell } from './CardShell';
 
 export type AddressCandidate = {
@@ -72,7 +73,7 @@ export function AddressCandidatesCard({
   const titleId = useId();
   const past = useContext(PastTurn);
   const [reopen, setReopen] = useState(false);
-  const [more, setMore] = useState(false);
+  const { expanded, firstExtra, toggle } = useAddressExpansion();
   const interactive = actions !== null;
   const disabled = !interactive || (actions?.busy ?? false);
 
@@ -110,9 +111,10 @@ export function AddressCandidatesCard({
       />
 
       <Stack gap={0} role="group" aria-labelledby={titleId}>
-        {payload.candidates.slice(0, more ? undefined : 3).map((candidate, index) => (
+        {payload.candidates.slice(0, expanded ? undefined : INITIAL_ADDRESS_COUNT).map((candidate, index) => (
           <UnstyledButton
             key={candidate.id}
+            ref={index === INITIAL_ADDRESS_COUNT ? firstExtra : undefined}
             className="a2ui-option"
             mih={48}
             data-disabled={disabled ? 'true' : undefined}
@@ -181,9 +183,9 @@ export function AddressCandidatesCard({
       </Stack>
 
       {past && <button className="chat-inline-link" type="button" onClick={() => setReopen(false)}>닫기</button>}
-      {payload.candidates.length > 3 && (
-        <button className="chat-inline-link" type="button" aria-expanded={more} onClick={() => setMore(!more)}>
-          {more ? '접기' : '주소 ' + (payload.candidates.length - 3) + '곳 더 보기'}
+      {payload.candidates.length > INITIAL_ADDRESS_COUNT && (
+        <button className="chat-inline-link" type="button" aria-expanded={expanded} onClick={toggle}>
+          {expanded ? '접기' : '주소 ' + (payload.candidates.length - INITIAL_ADDRESS_COUNT) + '곳 더 보기'}
         </button>
       )}
       {!interactive ? (
