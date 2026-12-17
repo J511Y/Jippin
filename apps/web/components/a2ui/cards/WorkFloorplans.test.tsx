@@ -437,7 +437,7 @@ describe('평면도 선택', () => {
     expect(refreshSession).toHaveBeenCalledTimes(1);
     expect(sendMessage).toHaveBeenCalledWith('도면을 첨부했어요. 분석해 주세요.', expect.any(Function));
     expect(screen.getByText('도면 첨부 완료')).toBeTruthy();
-    expect(screen.queryByText('다른 도면으로 다시 올리기')).toBeNull();
+    expect(screen.queryByText('다른 사진으로')).toBeNull();
   });
 
   it('방향키로 고른 도면과 확대창에서 비교하는 도면을 구분한다', async () => {
@@ -724,7 +724,7 @@ describe('평면도 선택', () => {
     expect(getSession).toHaveBeenCalledWith('session');
     expect(sendMessage).not.toHaveBeenCalled();
     expect(screen.queryByTestId('floorplan-dropzone')).toBeNull();
-    expect(screen.queryByRole('button', { name: '다른 도면으로 다시 올리기' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '다른 사진으로' })).toBeNull();
     fireEvent.click(analyze);
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
     expect(post).toHaveBeenCalledTimes(2);
@@ -839,7 +839,7 @@ describe('평면도 선택', () => {
     expect(screen.getByRole('button', { name: '동·호수 다시 확인' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '평면도 올리기' }));
     expect(screen.getByTestId('floorplan-dropzone')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '도면 없이 상담하기' }));
+    fireEvent.click(screen.getByRole('button', { name: '평면도가 없어요 — 전문가에게 물어보기' }));
     expect(sendMessage).toHaveBeenCalledWith(expect.stringContaining('도면 없이 상담'));
     post.mockResolvedValueOnce({ data: { status: 'no_match', candidates: [] } });
     fireEvent.click(screen.getByRole('button', { name: '준공도면 다시 찾기' }));
