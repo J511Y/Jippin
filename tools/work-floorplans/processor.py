@@ -277,8 +277,16 @@ def offline_model(path):
     )
     import cv2
     import torch
+    import transformers
     from handler import EndpointHandler
+    from mask_memory import for_reader
 
     cv2.setNumThreads(1)
     torch.set_num_threads(int(os.getenv("WORK_THREADS", "1")))
-    return EndpointHandler(str(path.resolve()))
+    handler = EndpointHandler(str(path.resolve()))
+    handler.processor = for_reader(
+        handler.processor,
+        device_type=handler.device.type,
+        version=transformers.__version__,
+    )
+    return handler
