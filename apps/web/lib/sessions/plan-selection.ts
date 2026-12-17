@@ -47,3 +47,32 @@ export function nearestPlanTarget(
   // 두 후보 사이 한 픽셀 이내의 모호한 탭은 순서로 추측하지 않는다.
   return best <= 22 * unitsPerPixel && next - best > unitsPerPixel ? target : null;
 }
+
+export type PlanTarget = {
+  number: number;
+  kind: 'wall' | 'window';
+  label: string;
+};
+
+/** 선택 id를 현재 도면과 대조한다. 부분 복구로 번호가 달라지거나 분류가 바뀌는 일을 막는다. */
+export function selectedTargetsOf(judgment: unknown): PlanTarget[] {
+  if (!isRecord(judgment)) return [];
+  const targets: PlanTarget[] = [];
+  const ids = selectedIdsOf(judgment);
+  const walls = Array.isArray(judgment.wall_objects) ? judgment.wall_objects : [];
+  const windows = Array.isArray(judgment.window_objects) ? judgment.window_objects : [];
+  for (const id of ids) {
+    const wall = walls.filter((r) => isRecord(r) && r.id === id);
+    const window = windows.filter((r) => isRecord(r) && r.id === id);
+    const isWall = Array.isArray(judgment.selected_walls) && judgment.selected_walls.includes(id);
+    const isWindow = Array.isArray(judgment.selected_windows) && judgment.selected_windows.includes(id);
+    if (!id || isWall === isWindow || wall.length + window.length !== 1 || isWindow !== (window.length === 1)) {
+      return [];
+    }
+    const label = isWindow ? '창호'
+      : wall[0]?.wall_type === 'NON_LOAD_BEARING' ? '비내력벽 후보'
+      : wall[0]?.wall_type === 'LOAD_BEARING' ? '내력벽 후보' : '미확정 벽';
+    targets.push({ number: targets.length + 1, kind: isWindow ? 'window' : 'wall', label });
+  }
+  return targets;
+}

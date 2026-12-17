@@ -1,158 +1,384 @@
 'use client';
 
-import { Button, Group, Loader, Stack, Text, TextInput } from '@mantine/core';
-import { IconCheck, IconFileDescription } from '@tabler/icons-react';
-import { useId, useState } from 'react';
+import { Button, Group, Stack, Text, Textarea, TextInput } from '@mantine/core';
+import { IconCheck, IconChevronDown, IconChevronUp, IconClock, IconFileDescription } from '@tabler/icons-react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 
-import type { RegisterState, ReviewForm, SessionResponse } from '@/lib/sessions/api';
+import { selectedTargetsOf } from '@/lib/sessions/plan-selection';
+import type { RegisterState, ReviewForm, ReviewQuestion, SessionResponse } from '@/lib/sessions/api';
 
 import { useChatActions } from './chat-actions';
+import { AGENT_MESSAGE_MAX_CHARS } from './MessageComposer';
 import { PlanAddressLookup } from './PlanAddressLookup';
 import { UnitDetails } from './UnitDetails';
 
 type Questions = Extract<ReviewForm, { status: 'questions' }>;
 type Answers = Record<string, string>;
 
-function registerLabel(state: RegisterState | null | undefined, single: boolean) {
-  if (!state) return '건축물대장 확인';
+function registerLabel(state: RegisterState | null | undefined) {
+  if (!state) return '건축물대장을 확인해 주세요.';
   if (state.status === 'querying') return '건축물대장 확인 중';
   if (state.status === 'needs_input') return '주소와 세대 정보를 확인해 주세요.';
-  if (state.status === 'failed') return '대장을 조회하지 못했어요. 세대 정보를 확인해 주세요.';
-  if (!state.verified) return '전유부 미확인';
-  const floor = state.unit_floor?.trim();
-  return [
-    '전유부 확인',
-    floor && (/^\d+$/.test(floor) ? floor + '층' : floor),
-    state.is_violation && '위반 표시 있음',
-    state.permit_count && '행위허가 이력 ' + state.permit_count + '건',
-    state.dong_households ? (single ? '표제부 기준 ' : '표제부 기준 이 동 ') + state.dong_households.toLocaleString('ko-KR') + '세대'
-      : single ? '세대수 미확인' : '이 동 세대수 미확인'
-  ].filter(Boolean).join(' · ');
+  if (state.status === 'failed') return '대장을 조회하지 못했어요. 입력한 세대 정보를 확인해 다시 요청해 주세요.';
+  return state.verified ? '건축물대장을 확인했어요' : '전유부 확인이 필요해요.';
 }
 
-function ExpertHelp({ label = '전문가 상담' }: { label?: string }) {
-  const actions = useChatActions();
+function RegisterFacts({ state, single }: { state: RegisterState; single: boolean }) {
+  const floor = state.unit_floor?.trim();
+  const count = state.dong_households;
   return (
-    <Button variant="subtle" px="xs" mih={44} disabled={!actions || actions.busy}
-      onClick={() => void actions?.sendMessage('전문가 확인을 받고 싶어요.')}>
-      {label}
+    <dl className="chat-review__facts">
+      <div><dt>층</dt><dd>{floor ? (/^\d+$/.test(floor) ? floor + '층' : floor) : '미확인'}</dd></div>
+      <div><dt>위반 표시</dt><dd>{state.is_violation == null ? '미확인' : state.is_violation ? '있음' : '없음'}</dd></div>
+      <div><dt>행위허가 이력</dt><dd>{state.permit_count == null ? '미확인' : state.permit_count + '건'}</dd></div>
+      <div>
+        <dt>{single ? '세대수' : '이 동 세대수'}</dt>
+        <dd>{count && count > 0 ? count.toLocaleString('ko-KR') + '세대 (표제부 기준)' : '미확인'}</dd>
+      </div>
+    </dl>
+  );
+}
+
+function ExpertHelp() {
+  const actions = useChatActions();
+  if (!actions) return null;
+  return (
+    <Button variant="outline" mih={44} disabled={actions.busy}
+      onClick={() => void actions.sendMessage('전문가 확인을 받고 싶어요.')}>
+      전문가에게 물어보기
     </Button>
   );
 }
 
-/** Keep only the answered prefix of the current branch. Edits discard downstream answers. */
+const WHY: Record<string, string> = {
+  scope: '발코니 확장 여부에 따라 확인할 항목이 달라요.',
+  boundary: '창이 어디와 맞닿는지에 따라 철거 검토 기준이 달라요.',
+  floor: '전유부에서 층을 확인하지 못했어요. 층에 맞는 항목만 확인할게요.',
+  sprinkler: '물이 닿는 범위에 따라 바깥 창을 더 확인할 수 있어요.',
+  window: '불이 위층으로 번지는 것을 막는 조건을 확인해요.',
+  stairs: '계단실 수에 따라 대피공간을 더 확인할 수 있어요.',
+  escape: '화재가 났을 때 대피할 수 있는 곳을 확인해요.',
+  history: '이미 허가받은 부위와 이번 공사가 겹치는지 확인해요.'
+};
+
+const OPTION_NOTE: Record<string, string> = {
+  'boundary.inner': '창을 열면 발코니가 나와요.',
+  'boundary.outer': '창밖이 곧바로 건물 밖이에요.',
+  'scope.expand': '발코니를 실내로 넓혀요.',
+  'scope.interior': '발코니는 그대로 둬요.',
+  'window.fixed': '창을 열 수 없어요.',
+  'window.open': '밀거나 여닫을 수 있어요.'
+};
+
+function QuestionOptions({
+  question, value, onChange, error, locked
+}: {
+  question: ReviewQuestion;
+  value: string;
+  onChange: (value: string) => void;
+  error?: string;
+  locked: boolean;
+}) {
+  const name = useId();
+  const choices = [
+    ...question.options,
+    { value: '_unsure', label: '잘 모르겠어요' },
+    { value: '_write', label: '직접 적을게요' }
+  ];
+  return (
+    <div className="chat-review__choices" role="radiogroup" aria-label={question.title}
+      aria-describedby={error}>
+      {choices.map((choice) => {
+        const note = OPTION_NOTE[question.key + '.' + choice.value];
+        const detail = name + choice.value;
+        return (
+          <label key={choice.value}>
+            <input type="radio" name={name} value={choice.value} checked={value === choice.value}
+              aria-label={choice.label} aria-describedby={note ? detail : undefined}
+              disabled={locked} onChange={() => onChange(choice.value)} />
+            <span>
+              <Text component="span" fw={600}>{choice.label}</Text>
+              {note && <Text component="span" id={detail} size="sm">{note}</Text>}
+            </span>
+          </label>
+        );
+      })}
+    </div>
+  );
+}
+
 function ReviewQuestions({ form }: { form: Questions }) {
   const actions = useChatActions();
   const [answers, setAnswers] = useState<Answers>({});
+  const [deferred, setDeferred] = useState<string[]>([]);
+  const [choice, setChoice] = useState('');
+  const [note, setNote] = useState('');
   const [floorInput, setFloorInput] = useState('');
-  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState('');
   const [unsure, setUnsure] = useState(false);
-  const floor = form.floor ?? Number(answers.floor ?? 0);
-  const visible = form.questions.filter((question) =>
-    Object.entries(question.when).every(([key, value]) =>
-      key === 'floor_min' ? floor >= Number(value) : answers[key] === value));
-  const current = visible.find((q) => !answers[q.key]);
+  const [sent, setSent] = useState(false);
+  const [sending, setSending] = useState(false);
+  const inFlight = useRef(false);
+  const root = useRef<HTMLDivElement>(null);
+  const focusHeading = useRef(false);
+  const headingId = useId();
+  const errorId = useId();
+  const locked = !actions || actions.busy || sending;
+
+  // 아직 답하지 않은 갈래는 최대치에만 포함한다. 실제 제출은 서버와 같은 when 조건을 쓴다.
+  const matches = (q: ReviewQuestion, possible: boolean, values = answers) => {
+    const floor = form.floor ?? (values.floor ? Number(values.floor) : null);
+    return Object.entries(q.when).every(([key, value]) =>
+      key === 'floor_min' ? floor == null ? possible : floor >= Number(value)
+        : values[key] === undefined ? possible : values[key] === value);
+  };
+  const visible = form.questions.filter((q) => matches(q, false));
+  const total = form.questions.filter((q) => matches(q, true)).length;
   const answered = visible.filter((q) => answers[q.key]);
+  const remaining = visible.filter((q) => !answers[q.key]);
+  const current = remaining.find((q) => !deferred.includes(q.key));
   const summary = answered.map((q) => ({
     key: q.key, label: q.label,
     value: q.key === 'floor' ? answers.floor + '층'
       : q.options.find((o) => o.value === answers[q.key])?.label
   }));
   const conflict = answers.history === 'same' || (form.extrinsic_window && answers.boundary === 'inner');
-  const locked = !actions || actions.busy;
-  const validFloor = /^[1-9]\d{0,2}$/.test(floorInput) && Number(floorInput) <= 200;
+  const plan = selectedTargetsOf(actions?.session?.judgment_schema);
+  const targetsOf = (key?: string) => plan.filter((target) =>
+    key === 'boundary' ? target.kind === 'window' : key === 'scope' && target.kind === 'wall');
+  const targets = targetsOf(current?.key);
+
+  // 입력칸을 펼칠 때는 대화 안에서만 이동한다. 라디오의 방향키 탐색은 유지한다.
+  useLayoutEffect(() => {
+    if (choice !== '_write') return;
+    const panel = root.current;
+    const scroll = panel?.closest<HTMLElement>('.chat-scroll');
+    const field = panel?.querySelector('textarea');
+    if (!scroll || !field || !panel) return;
+    const viewport = scroll.getBoundingClientRect();
+    const inset = parseFloat(getComputedStyle(scroll).scrollPaddingBottom) || 0;
+    const hidden = panel.getBoundingClientRect().bottom - viewport.bottom + inset;
+    const space = field.getBoundingClientRect().top - viewport.top - inset;
+    if (hidden > 0 && space > 0) scroll.scrollTop += Math.min(space, hidden);
+  }, [choice, error]);
+
+  useLayoutEffect(() => {
+    if (!focusHeading.current) return;
+    focusHeading.current = false;
+    const heading = root.current?.querySelector<HTMLElement>('h3');
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
+  });
+
+  function reset(next = '', nextFloor = '') {
+    setChoice(next);
+    setFloorInput(nextFloor);
+    setNote('');
+    setError('');
+    setSent(false);
+    setUnsure(false);
+    focusHeading.current = true;
+  }
 
   function back(index: number) {
-    setUnsure(false);
-    setFailed(false);
-    setAnswers(Object.fromEntries(answered.slice(0, index).map((q) => [q.key, answers[q.key]!])));
+    const last = answered[index];
+    if (!last) return;
+    const value = answers[last.key];
+    reset(last.key === 'floor' ? '' : value, last.key === 'floor' ? value : '');
+    setDeferred(deferred.filter((key) => key !== last.key));
+    const next = { ...answers };
+    delete next[last.key];
+    setAnswers(next);
+  }
+
+  function invalid(message: string, selector: string) {
+    setError(message);
+    root.current?.querySelector<HTMLElement>(selector)?.focus();
+  }
+
+  async function send(message: string, review = false) {
+    if (!actions || locked || inFlight.current) return;
+    inFlight.current = true;
+    setSending(true);
+    setError('');
+    let failed = false;
+    const fail = () => {
+      failed = true;
+      setSent(false);
+      setError('답변을 보내지 못했어요. 작성한 내용은 그대로이니 다시 보내 주세요.');
+    };
+    try {
+      if (review) {
+        await actions.sendMessage(message, fail, { review: { revision: form.revision, answers } });
+      } else {
+        await actions.sendMessage(message, fail);
+        if (!failed) setSent(true);
+      }
+    } catch {
+      fail();
+    } finally {
+      inFlight.current = false;
+      setSending(false);
+    }
+  }
+
+  function next() {
+    if (!current || locked || sent) return;
+    if (choice === '_unsure') {
+      setUnsure(true);
+      focusHeading.current = true;
+      return;
+    }
+    if (choice === '_write') {
+      if (!note.trim()) return invalid('아직 적은 내용이 없어요. 궁금한 점을 적어 주세요.', 'textarea');
+      // 직접 쓴 내용은 일반 대화로만 보낸다. 정해진 답을 대신하거나 검토를 확정하지 않는다.
+      void send(current.label + ' 질문이에요. ' + note.trim());
+      return;
+    }
+    if (current.key === 'floor') {
+      if (!/^[1-9]\d{0,2}$/.test(floorInput) || Number(floorInput) > 200) {
+        return invalid('층을 확인하지 못했어요. 1부터 200까지 숫자로 적어 주세요.', 'input[inputmode="numeric"]');
+      }
+    } else if (!current.options.some((o) => o.value === choice)) {
+      return invalid('고른 답이 없어요. 하나를 골라 주세요.', 'input[type="radio"]');
+    }
+    // 수정과 무관한 답은 보존하되, 새 분기에서 필요 없어진 항목은 제출하지 않는다.
+    const values = { ...answers, [current.key]: current.key === 'floor' ? floorInput : choice };
+    const valid: Answers = {};
+    for (const q of form.questions) {
+      const value = values[q.key];
+      if (value && matches(q, false, valid)) valid[q.key] = value;
+    }
+    setAnswers(valid);
+    reset();
   }
 
   function submit() {
-    if (!actions || actions.busy || current || conflict || unsure || !summary.length) return;
-    setFailed(false);
+    if (remaining.length || !summary.length || conflict || unsure || summary.some((a) => !a.value)) return;
+    // 검증된 답과 대화 내용이 일치해야 서버가 리포트를 생성한다.
     const text = summary.map(({ label, value }) => label + ' ' + value).join(' · ') +
       '\n이 내용으로 리포트를 만들어 주세요.';
-    void actions.sendMessage(text, () => setFailed(true), { review: { revision: form.revision, answers } });
+    void send(text, true);
   }
 
-  if (conflict || unsure) {
-    return (
-      <Stack gap="xs">
-        <Text role="status">{unsure ? '모르는 항목은 전문가와 확인해 주세요.'
-          : answers.history === 'same' ? '기존 허가와 같은 부위는 전문가 확인이 필요해요.'
-          : '도면과 답변이 달라요. 창호 위치를 다시 확인해 주세요.'}</Text>
-        <Group gap="xs">
-          <Button variant="light" mih={44} disabled={locked}
-            onClick={() => back(answered.length - (unsure ? 0 : 1))}>다시 답하기</Button>
-          <ExpertHelp />
-        </Group>
-      </Stack>
-    );
-  }
+  const feedback = error && <Text size="sm" c="danger.8" id={errorId} role="alert">{error}</Text>;
+  const count = current ? visible.indexOf(current) + 1 : answered.length;
+  const heading = (title: string) => <h3 tabIndex={-1} id={headingId}>{title}</h3>;
+  const prior = visible.slice(0, count - 1).filter((q) => answers[q.key]).at(-1);
+  const previous = prior && (
+    <Button type="button" variant="outline" mih={48} disabled={locked}
+      onClick={() => back(answered.indexOf(prior))}>이전 질문</Button>
+  );
 
   return (
-    <Stack gap="sm" className="chat-review__questions">
-      <Text fw={600} aria-live="polite" size="lg">
-        {current ? current.title : '검토 내용을 확인해 주세요.'}
-      </Text>
-      {current ? (
+    <div className="chat-review__questions" ref={root}>
+      {conflict || unsure ? (
         <>
-          {current.key === 'history' && form.history.filter(Boolean).map((item, index) =>
-            <Text size="sm" c="var(--jippin-brand-copy)" key={index}>{item}</Text>)}
-          {current.key === 'floor' ? (
-            <form onSubmit={(e) => {
-              e.preventDefault();
-              if (validFloor && !locked) setAnswers({ ...answers, floor: floorInput });
-            }}>
-              <Group gap="sm">
-                <TextInput size="md" aria-label="세대 층" placeholder="예) 12" rightSection="층"
-                  value={floorInput} inputMode="numeric" w={124} maxLength={3} disabled={locked}
-                  onChange={(e) => setFloorInput(e.currentTarget.value.trim())} />
-                <Button size="md" type="submit" disabled={!validFloor || locked} mih={44}>다음</Button>
-              </Group>
-              {floorInput && !validFloor && <Text size="sm" role="alert" c="danger.8" mt="xs">
-                지상 1층부터 200층까지 숫자로 입력해 주세요.
-              </Text>}
-            </form>
-          ) : (
-            <Group gap="sm" role="group" aria-label={current.title}>
-              {current.options.map((option) => (
-                <Button key={current.key + option.value} size="md" mih={44} variant="outline"
-                  disabled={locked} onClick={() => setAnswers({ ...answers, [current.key]: option.value })}>
-                  {option.label}
-                </Button>
+          {heading(unsure ? '전문가와 함께 확인할까요?' : '답변을 다시 확인해 주세요')}
+          <Text size="sm" role="status">
+            {unsure ? '확인한 답변은 남아 있어요. 이 항목은 전문가와 확인할 수 있어요.'
+              : answers.history === 'same' ? '기존 허가와 같은 부위는 전문가 확인이 필요해요.'
+              : '도면과 답변이 달라요. 창호 위치를 다시 확인해 주세요.'}
+          </Text>
+          <Group gap="sm">
+            <Button h={48} disabled={locked} onClick={() => unsure ? reset() : back(answered.findIndex((q) =>
+                q.key === (answers.history === 'same' ? 'history' : 'boundary')))}>
+              다시 답하기
+            </Button>
+            <ExpertHelp />
+          </Group>
+        </>
+      ) : current ? (
+        <>
+          <div className="chat-review__position">
+            <Text size="sm" fw={600} aria-live="polite">
+              질문 {count} / {visible.length < total ? '최대 ' : ''}{total}
+            </Text>
+            <button type="button" className="chat-inline-link" disabled={locked} onClick={() => {
+              setDeferred([...deferred, current.key]);
+              reset();
+            }}>건너뛰기</button>
+          </div>
+          <progress value={count} max={total} aria-label="질문 진행" />
+          {targets.length > 0 && (
+            <div className="chat-review__targets">
+              {targets.map(({ number, label }) => (
+                <span className="plan-target" key={number}>
+                  <span className="plan-number">{number}</span> {label}
+                </span>
               ))}
-            </Group>
+            </div>
           )}
-          <Group gap="xs">
-            {answered.length > 0 &&
-              <Button variant="subtle" px="xs" mih={44} disabled={locked}
-                onClick={() => back(answered.length - 1)}>이전 질문</Button>}
-            <Button variant="subtle" px="xs" mih={44} disabled={locked}
-              onClick={() => setUnsure(true)}>잘 모르겠어요</Button>
+          <div>
+            {heading(current.title)}
+            <Text size="sm" c="var(--jippin-brand-copy)">
+              {WHY[current.key] ?? '이번 공사에 필요한 조건을 확인해요.'}
+            </Text>
+          </div>
+          {current.key === 'history' && form.history.filter(Boolean).map((item, index) =>
+            <Text size="sm" key={index}>{item}</Text>)}
+          <form aria-labelledby={headingId} noValidate onSubmit={(e) => { e.preventDefault(); next(); }}>
+            {current.key === 'floor' && (
+              <TextInput size="md" aria-label="세대 층" placeholder="예) 12" rightSection="층"
+                value={floorInput} inputMode="numeric" w={124} maxLength={3} disabled={locked}
+                aria-invalid={Boolean(error && !choice)} aria-describedby={error && !choice ? errorId : undefined}
+                onFocus={() => { if (choice) { setChoice(''); setSent(false); setError(''); } }}
+                onChange={(e) => { setFloorInput(e.currentTarget.value.trim()); setChoice(''); setError(''); }} />
+            )}
+            <QuestionOptions key={current.key} question={current} value={choice} locked={locked}
+              error={error && !choice ? errorId : undefined}
+              onChange={(v) => { setChoice(v); setError(''); setSent(false); }} />
+            {choice === '_write' && (
+              <Textarea value={note} rows={2} resize="vertical" label="궁금한 점"
+                maxLength={AGENT_MESSAGE_MAX_CHARS - (current.label + ' 질문이에요. ').length}
+                description="대화로 보내고, 확인한 답은 위에서 골라 주세요."
+                disabled={locked} aria-invalid={!!error} aria-describedby={error ? errorId : undefined}
+                onChange={(e) => { setNote(e.currentTarget.value); setError(''); setSent(false); }} />
+            )}
+            {feedback}
+            <Group gap="sm">
+              {previous}
+              {sent ? <Text role="status" size="sm">대화로 보냈어요. 답을 확인한 뒤 골라 주세요.</Text>
+                : <Button size="md" h={48} type="submit" disabled={locked}>
+                  {choice === '_write' ? '대화로 보내기' : '다음'}
+                </Button>}
+            </Group>
+          </form>
+        </>
+      ) : remaining.length || !summary.length ? (
+        <>
+          {heading('남은 질문을 확인해 주세요')}
+          <Text size="sm">고른 답은 그대로예요. 리포트를 만들려면 건너뛴 항목도 필요해요.</Text>
+          <Group gap="sm">
+            <Button h={48} disabled={locked} onClick={() => { setDeferred([]); reset(); }}>
+              남은 질문 보기
+            </Button>
+            <ExpertHelp />
           </Group>
         </>
       ) : (
         <>
+          {heading('이대로 리포트를 만들까요?')}
           <dl className="chat-review__answers">
             {summary.map(({ key, label, value }, index) => (
               <div key={key}>
-                <dt>{label}</dt><dd>{value}</dd>
-                <Button variant="subtle" size="sm" px="xs" mih={44} disabled={locked}
-                  aria-label={label + ' 수정'} onClick={() => back(index)}>수정</Button>
+                <dt>
+                  {targetsOf(key).map(({ number }) =>
+                    <span className="plan-number" key={number}>{number}</span>)} {label}
+                </dt>
+                <dd>{value}</dd>
+                <button type="button" className="chat-inline-link" disabled={locked}
+                  aria-label={label + ' 수정'} onClick={() => back(index)}>수정</button>
               </div>
             ))}
           </dl>
-          {failed && <Text role="alert" c="danger.8">답변을 보내지 못했어요. 다시 시도해 주세요.</Text>}
+          {feedback}
           <Group>
-            <Button size="md" mih={44} disabled={locked || summary.length === 0} onClick={submit}>
-              리포트 만들기
-            </Button>
+            <Button size="md" h={48} disabled={locked} onClick={submit}>리포트 만들기</Button>
           </Group>
         </>
       )}
-    </Stack>
+    </div>
   );
 }
 
@@ -160,10 +386,13 @@ function RegisterReview({ session }: { session: SessionResponse }) {
   const actions = useChatActions();
   const [edit, setEdit] = useState(false);
   const title = useId();
+  const facts = useId();
+  const [expanded, setExpanded] = useState(false);
   const state = session.register_state;
   const form = session.review_form;
   const attached = Boolean(session.selected_floorplan_asset_id);
   const pending = state?.status === 'querying';
+  const complete = state?.status === 'completed' && state.verified;
   const mandatory = form?.status === 'unit' || state?.status === 'failed' || state?.status === 'needs_input';
   const revision = session.work_detail_revision;
   const locked = !actions || actions.busy;
@@ -177,19 +406,30 @@ function RegisterReview({ session }: { session: SessionResponse }) {
   return (
     <section className="chat-review" aria-labelledby={title}
       data-query-only={pending && Boolean(address?.unit_ho) && !attached && !form || undefined}>
-      <Group gap="xs" wrap="nowrap">
-        {pending ? <Loader size="xs" /> : state?.verified ? <IconCheck size={19} aria-hidden />
-          : <IconFileDescription size={19} aria-hidden />}
-        <Text id={title} size="sm" fw={600} role="status" style={{ flex: 1 }}>
-          {identity && <>{identity} · </>}{registerLabel(state, single)}
-        </Text>
-        {attached && !mandatory && (
-          <Button variant="subtle" px="xs" mih={44} disabled={locked} aria-expanded={editing}
-            onClick={() => { setEdit(!edit); }}>
-            {editing ? '취소' : '주소 수정'}
-          </Button>
-        )}
-      </Group>
+      <div className="chat-review__registration">
+        <div className="chat-review__register-head">
+          {complete ? (
+            <button type="button" id={title} aria-expanded={expanded} aria-controls={facts}
+              className="chat-review__expand" onClick={() => setExpanded(!expanded)}>
+              <IconCheck size={18} aria-hidden />
+              <span>{registerLabel(state)}{identity && <small>{identity}</small>}</span>
+              {expanded ? <IconChevronUp aria-hidden size={18} /> : <IconChevronDown aria-hidden size={18} />}
+            </button>
+          ) : (
+            <div role="status" className="chat-review__status" id={title}>
+              {pending ? <IconClock size={18} aria-hidden /> : <IconFileDescription size={18} aria-hidden />}
+              <span>{registerLabel(state)}{identity && <small>{identity}</small>}</span>
+            </div>
+          )}
+          {attached && !mandatory && (
+            <button type="button" className="chat-inline-link" disabled={locked} aria-expanded={editing}
+              onClick={() => setEdit(!edit)}>
+              {editing ? '취소' : '주소 수정'}
+            </button>
+          )}
+        </div>
+        {complete && <div id={facts} hidden={!expanded}><RegisterFacts state={state} single={single} /></div>}
+      </div>
       {editing ? (
         <Stack gap="xs" className="chat-review__body">
           {needAddress ? (
@@ -205,8 +445,13 @@ function RegisterReview({ session }: { session: SessionResponse }) {
           )}
           {(state?.status === 'failed' || state?.status === 'needs_input') && <Group><ExpertHelp /></Group>}
         </Stack>
-      ) : form?.status === 'questions' ? (
+      ) : complete && form?.status === 'questions' && form.questions.length > 0 ? (
         <ReviewQuestions key={form.revision} form={form} />
+      ) : !pending && form?.status === 'questions' ? (
+        <Group gap="xs" className="chat-review__body">
+          <Text>확인 항목을 불러오지 못했어요. 입력한 내용은 남아 있으니 전문가에게 물어보세요.</Text>
+          <ExpertHelp />
+        </Group>
       ) : form?.status === 'hold' ? (
         <Group gap="xs" className="chat-review__body"><Text>{form.message}</Text><ExpertHelp /></Group>
       ) : null}
