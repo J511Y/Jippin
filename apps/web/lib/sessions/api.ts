@@ -77,6 +77,9 @@ export type ReviewForm =
       floor: number | null;
       questions: ReviewQuestion[];
       extrinsic_window: boolean;
+      unread_window_ids?: string[];
+      uncertain_window_ids?: string[];
+      drawing_boundary?: 'BALCONY_BOUNDARY' | 'EXTERIOR' | null;
       history: string[];
     };
 

@@ -59,6 +59,23 @@ describe('대장 확인과 선택 부위 검토', () => {
       { review: { revision: 'where', answers: { boundary: 'inner', sprinkler: '_skip', stairs: 'note:확인이 필요해요' } } });
   });
 
+  it('필수 항목의 메모를 보존하고 상담을 열거나 답을 고쳐 리포트를 요청한다', () => {
+    render(panel({ ...form, questions: [{ ...form.questions[0]!, allow_unconfirmed: false }] }));
+    fireEvent.click(screen.getByRole('radio', { name: '직접 적을게요' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '창밖을 모르겠어요' } });
+    choose('다음');
+    choose('전문가 상담 이어가기');
+    expect(send).toHaveBeenCalledWith('창호 창밖을 모르겠어요\n이 항목을 전문가와 확인하고 싶어요.', expect.any(Function),
+      { review: { revision:'where', answers:{boundary:'note:창밖을 모르겠어요'} } });
+  });
+
+  it('도면에서 외부 창을 확인하면 질문 없이 리포트를 요청한다', () => {
+    render(panel({...form, questions:[], drawing_boundary:'EXTERIOR',extrinsic_window:true}));
+    expect(screen.queryByRole('radiogroup')).toBeNull();
+    choose('리포트 만들기');
+    expect(send).toHaveBeenCalledWith('이 내용으로 리포트를 만들어 주세요.', expect.any(Function), {review:{revision:'where',answers:{}}});
+  });
+
   it.each([true, false])('첨부와 세대가 확인되면 도면을 다시 받지 않고 대장만 다시 요청한다 (동 구분 없음 %s)', (single) => {
     const address = single
       ? { road_address: '가상로 10', unit_ho: '1203호', building_identity: { dong_absent: true } }

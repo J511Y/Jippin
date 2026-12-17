@@ -239,7 +239,12 @@ def _region_digest(regions: list[dict[str, Any]], image: dict[str, Any] | None) 
         if not isinstance(r, dict):
             continue
         cx, cy = _centroid_norm(r.get("polygon") or [], w, h)
-        lines.append(f"{r.get('region_id')} {r.get('class_name')} @({cx},{cy})")
+        line = f"{r.get('region_id')} {r.get('class_name')} @({cx},{cy})"
+        polygon = r.get("polygon") or []
+        if r.get("selected_focus") and w and h and len(polygon) >= 6:
+            xs, ys = polygon[0::2], polygon[1::2]
+            line += f" bbox=({min(xs)/w:.3f},{min(ys)/h:.3f})–({max(xs)/w:.3f},{max(ys)/h:.3f})"
+        lines.append(line)
     return "\n".join(lines)
 
 

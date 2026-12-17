@@ -145,8 +145,8 @@ function ReviewQuestions({ form }: { form: Questions }) {
       : q.key === 'floor' ? answers.floor + '층'
       : q.options.find((o) => o.value === answers[q.key])?.label
   }));
-  const needsConfirmation = answered.some(q => q.allow_unconfirmed === false &&
-    (answers[q.key] === '_unsure' || answers[q.key]?.startsWith('note:')));
+  const unresolved = answered.find(q => q.allow_unconfirmed === false &&
+    (answers[q.key] === '_unsure' || answers[q.key] === '_skip' || answers[q.key]?.startsWith('note:')));
   const setDraft = actions?.setAnswerDraft;
   const latest = summary.at(-1)?.value;
   useLayoutEffect(() => {
@@ -157,7 +157,7 @@ function ReviewQuestions({ form }: { form: Questions }) {
   const conflict = answers.history === 'same' || (form.extrinsic_window && answers.boundary === 'inner');
   const plan = selectedTargetsOf(actions?.session?.judgment_schema);
   const targetsOf = (key?: string) => plan.filter((target) =>
-    key === 'boundary' ? target.kind === 'window' : key === 'scope' && target.kind === 'wall');
+    key === 'boundary' ? target.kind === 'window' && (!form.uncertain_window_ids || Boolean(target.id && form.uncertain_window_ids.includes(target.id))) : key === 'scope' && target.kind === 'wall');
   const targets = targetsOf(current?.key);
 
   // 입력칸을 펼칠 때는 대화 안에서만 이동한다. 라디오의 방향키 탐색은 유지한다.
@@ -279,11 +279,11 @@ function ReviewQuestions({ form }: { form: Questions }) {
   }
 
   function submit() {
-    if (remaining.length || !summary.length || conflict || unsure || summary.some((a) => !a.value)) return;
+    if (remaining.length || (!summary.length && !form.drawing_boundary) || conflict || unsure || summary.some((a) => !a.value)) return;
     // 검증된 답과 대화 내용이 일치해야 서버가 리포트를 생성한다.
     const text = summary.map(({ label, value }) => label + ' ' + value).join(' · ') +
-      (needsConfirmation ? '\n미확인 답변을 남겨 주세요.' : '\n이 내용으로 리포트를 만들어 주세요.');
-    void send(text, true);
+      (unresolved ? '\n이 항목을 전문가와 확인하고 싶어요.' : '\n이 내용으로 리포트를 만들어 주세요.');
+    void send(text.trim(), true);
   }
 
   const feedback = error && <Text size="sm" c="danger.8" id={errorId} role="alert">{error}</Text>;
@@ -297,6 +297,9 @@ function ReviewQuestions({ form }: { form: Questions }) {
 
   return (
     <div className="chat-review__questions" ref={root}>
+      {form.drawing_boundary && <Text size="sm">{form.drawing_boundary === 'EXTERIOR'
+        ? '도면에서 선택한 창호 중 외부에 직접 닿는 창을 확인했어요.'
+        : '도면에서 선택한 창호가 실내와 발코니 사이에 있는 것을 확인했어요.'}</Text>}
       {conflict || unsure ? (
         <>
           {heading(unsure ? '전문가와 함께 확인할까요?' : '답변을 다시 확인해 주세요')}
@@ -320,7 +323,7 @@ function ReviewQuestions({ form }: { form: Questions }) {
               질문 {count} / {visible.length < total ? '최대 ' : ''}{total}
             </Text>
             <button type="button" className="chat-inline-link" disabled={locked} onClick={() => {
-              if (current.allow_unconfirmed) { save('_skip'); return; }
+              if (current.allow_unconfirmed !== undefined) { save('_skip'); return; }
               setDeferred([...deferred, current.key]);
               reset();
             }}>건너뛰기</button>
@@ -328,9 +331,9 @@ function ReviewQuestions({ form }: { form: Questions }) {
           <progress value={count} max={total} aria-label="질문 진행" />
           {targets.length > 0 && (
             <div className="chat-review__targets">
-              {targets.map(({ number, label }) => (
+              {targets.map(({ number, label, id }) => (
                 <span className="plan-target" key={number}>
-                  <span className="plan-number">{number}</span> {label}
+                  <span className="plan-number">{number}</span> {(id && actions?.session?.selected_region_evidence?.[id]?.model_location) || label}
                 </span>
               ))}
             </div>
@@ -341,6 +344,10 @@ function ReviewQuestions({ form }: { form: Questions }) {
               {WHY[current.key] ?? '이번 공사에 필요한 조건을 확인해요.'}
             </Text>
           </div>
+          {current.key === 'boundary' && Boolean(form.unread_window_ids?.length) && (
+            <Group><Button variant="outline" mih={44} disabled={locked}
+              onClick={() => void actions?.sendMessage('선택한 위치를 도면에서 확인해 주세요.')}>도면에서 위치 확인</Button></Group>
+          )}
           {current.key === 'history' && form.history.filter(Boolean).map((item, index) =>
             <Text size="sm" key={index}>{item}</Text>)}
           <form aria-labelledby={headingId} noValidate onSubmit={(e) => { e.preventDefault(); next(); }}>
@@ -358,7 +365,7 @@ function ReviewQuestions({ form }: { form: Questions }) {
             {choice === '_write' && (
               <Textarea value={note} rows={2} resize="vertical" label="궁금한 점"
                 maxLength={current.allow_unconfirmed !== undefined ? 160 : AGENT_MESSAGE_MAX_CHARS - (current.label + ' 질문이에요. ').length}
-                description={current.allow_unconfirmed ? "작성한 답을 남기고, 이 항목은 미확인으로 검토해요." : current.allow_unconfirmed === false ? "답변을 남길 수 있어요. 판정에는 확인된 선택지가 필요해요." : "대화로 보내고, 확인한 답은 위에서 골라 주세요."}
+                description={current.allow_unconfirmed ? "작성한 답을 남기고, 이 항목은 미확인으로 검토해요." : current.allow_unconfirmed === false ? "선택하기 어렵다면 궁금한 점을 적고 전문가에게 물어볼 수 있어요." : "대화로 보내고, 확인한 답은 위에서 골라 주세요."}
                 disabled={locked} error={!!error}
                 attributes={error ? { input: { 'aria-describedby': errorId } } : undefined}
                 onChange={(e) => { setNote(e.currentTarget.value); setError(''); setSent(false); }} />
@@ -373,7 +380,7 @@ function ReviewQuestions({ form }: { form: Questions }) {
             </Group>
           </form>
         </>
-      ) : remaining.length || !summary.length ? (
+      ) : remaining.length || (!summary.length && !form.drawing_boundary) ? (
         <>
           {heading('남은 질문을 확인해 주세요')}
           <Text size="sm">고른 답은 그대로예요. 리포트를 만들려면 건너뛴 항목도 필요해요.</Text>
@@ -386,7 +393,8 @@ function ReviewQuestions({ form }: { form: Questions }) {
         </>
       ) : (
         <>
-          {heading(needsConfirmation ? '판정 전에 확인할 답이 있어요' : '이대로 리포트를 만들까요?')}
+          {heading(unresolved ? unresolved.label + ' 확인이 필요해요' : '이대로 리포트를 만들까요?')}
+          {unresolved && <Text size="sm">아는 답을 선택하면 리포트를 만들 수 있어요. 확인하기 어렵다면 작성한 내용으로 상담을 이어가세요.</Text>}
           <dl className="chat-review__answers">
             {summary.map(({ key, label, value }, index) => (
               <div key={key}>
@@ -402,7 +410,8 @@ function ReviewQuestions({ form }: { form: Questions }) {
           </dl>
           {feedback}
           <Group>
-            <Button size="md" h={48} disabled={locked} onClick={submit}>{needsConfirmation ? '미확인 답변 남기기' : '리포트 만들기'}</Button>
+            <Button size="md" h={48} disabled={locked} onClick={unresolved ? () => back(answered.indexOf(unresolved)) : submit}>{unresolved ? '답 선택하기' : '리포트 만들기'}</Button>
+            {unresolved && <Button variant="outline" h={48} disabled={locked} onClick={submit}>전문가 상담 이어가기</Button>}
           </Group>
         </>
       )}
@@ -483,7 +492,7 @@ function RegisterReview({ session, picking }: { session: SessionResponse; pickin
           </Button>
           <ExpertHelp />
         </Group>
-      ) : complete && form?.status === 'questions' && form.questions.length > 0 ? (
+      ) : complete && form?.status === 'questions' && (form.questions.length > 0 || form.drawing_boundary) ? (
         <div hidden={picking}>
           <ReviewQuestions key={form.revision} form={form} />
         </div>
