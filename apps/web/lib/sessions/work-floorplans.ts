@@ -7,6 +7,7 @@ import type { FloorplanAssetResponse } from './api';
 // Each automatic action must match the choices in the resident's visible message.
 export type WorkAddressChoice =
   | { road_address: string; apartment_name?: string }
+  | { reply_to_address: string }
   | { address_revision: string; building_dong: string; unit_ho: string }
   | { address_revision: string; building_dong: string; unit_line: string }
   | { review: { revision: string; answers: Record<string, string> } };

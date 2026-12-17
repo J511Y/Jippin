@@ -239,6 +239,37 @@ describe('평면도 선택', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
+  it('채팅 답변이 먼저 도착해도 갱신한 동을 표시하고 이후 작성 중인 호수는 유지한다', () => {
+    const form = (revision: string, dong?: string) => (
+      <ChatActionsProvider value={{
+        sessionId: 'session', busy: false, refreshSession, sendMessage,
+        selectedFloorplanAssetId: null,
+        session: {
+          id: 'session', work_enabled: true, work_can_search: false,
+          work_detail_revision: revision, selected_floorplan_asset_id: null,
+          address: { road_address: '가상로 1', building_dong: dong }
+        } as SessionResponse
+      }}>
+        <CurrentAssistantTurn.Provider value>
+          <FloorplanRequestCard payload={{ prior_asset_id: null, work_address_revision: 'unit:latest' }} />
+        </CurrentAssistantTurn.Provider>
+      </ChatActionsProvider>
+    );
+    const view = render(form('before'));
+    expect((screen.getByLabelText('동') as HTMLInputElement).value).toBe('');
+    view.rerender(form('latest', '101'));
+    expect((screen.getByLabelText('동') as HTMLInputElement).value).toBe('101');
+    fireEvent.change(screen.getByLabelText('호수'), { target: { value: '1203' } });
+    view.rerender(form('latest', '101'));
+    expect((screen.getByLabelText('호수') as HTMLInputElement).value).toBe('1203');
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('준공도면 찾기'));
+    expect(sendMessage).toHaveBeenCalledWith(
+      '101동 1203호예요. 건축물대장도 확인해 주세요.', expect.any(Function),
+      { address_revision: 'latest', building_dong: '101', unit_ho: '1203' }
+    );
+  });
+
   it('동과 호수를 확인하기 전에는 도면 요청을 보내지 않는다', () => {
     render(card({ revision: 'unit:place' }));
     fireEvent.change(screen.getByLabelText('동'), {target:{value:'제101동'}});
