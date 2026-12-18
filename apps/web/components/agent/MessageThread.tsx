@@ -11,8 +11,7 @@
  */
 
 import { Alert, Box, Button, Group, Stack, Text } from '@mantine/core';
-import { IconAlertTriangle, IconCheck, IconClock } from '@tabler/icons-react';
-import Image from 'next/image';
+import { IconAlertTriangle, IconCheck } from '@tabler/icons-react';
 import { useId, useMemo, useState } from 'react';
 
 import {
@@ -50,25 +49,17 @@ function focusCard(id: string) {
   revealInChat(target);
 }
 
-function Avatar() {
-  return (
-    <Box aria-hidden visibleFrom="sm" className="chat-avatar">
-      <Image src="/logo.png" alt="" width={24} height={24} />
-    </Box>
-  );
-}
-
 function PreparingReply() {
   return (
     <div className="chat-preparing" role="status">
-      <IconClock size={17} aria-hidden /> 질문을 읽고 있어요
+      <span className="chat-spinner" aria-hidden /> 질문을 읽고 있어요
     </div>
   );
 }
 
 /**
- * 어시스턴트 한 턴 — 아바타 1개 + [활동 → 본문(마크다운 버블 + A2UI) / 타이핑].
- * 확정 메시지와 진행 중 스트리밍 모두 이 컴포넌트로 렌더해 아바타가 턴마다 1개만 나온다.
+ * 어시스턴트 한 턴 — [활동 → 본문(마크다운 + A2UI) / 타이핑]. 아바타는 두지 않는다.
+ * 확정 메시지와 진행 중 스트리밍 모두 이 컴포넌트로 렌더한다.
  */
 function AssistantTurn({
   activity,
@@ -80,6 +71,7 @@ function AssistantTurn({
   planAnchor,
   resumed = false,
   typing,
+  settled = false,
   bubbleKey
 }: {
   activity?: ChatActivityStep[];
@@ -91,6 +83,8 @@ function AssistantTurn({
   planAnchor?: string;
   resumed?: boolean;
   typing?: boolean;
+  /** 스트리밍하던 답변이 그대로 확정된 턴. 이미 보이던 글이라 다시 등장시키지 않는다. */
+  settled?: boolean;
   bubbleKey: string;
 }) {
   // 방금 화면에 띄운 검색은 글로만 질문하는 동안 그대로 둔다. 과거 이력으로
@@ -102,8 +96,8 @@ function AssistantTurn({
   const hasDynamics = cards.length > 0;
   if (!hasActivity && !hasContent && !hasDynamics && !typing) return null;
   return (
-    <Group className="chat-assistant" align="flex-start" gap="sm" wrap="nowrap" style={{ alignSelf: 'stretch' }}>
-      <Avatar />
+    <Group className="chat-assistant" data-settled={settled || undefined}
+      align="flex-start" gap="sm" wrap="nowrap" style={{ alignSelf: 'stretch' }}>
       <Stack gap="xs" style={{ minWidth: 0, flex: 1 }}>
         {hasActivity && <ActivitySteps steps={activity ?? []} plan={plan} streaming={streaming} current={current} />}
         {/* 마크다운은 버블 크롬 없이 본문에 직접 렌더한다(영역 확보·카드 UI 축소). */}
@@ -386,6 +380,20 @@ export function MessageThread({
   // 임시 활동/스트리밍 텍스트가 비워져 이 블록은 사라진다(아바타 중복 방지).
   const showTyping = streaming && !displayText && activity.length === 0;
   const showInProgress = displayText.length > 0 || activity.length > 0 || showTyping;
+  // 스트리밍 턴은 확정되면 메시지로 다시 마운트된다. 그 답변은 이미 화면에 있던 것이라
+  // 등장 애니메이션을 다시 걸면 깜빡인다 — 직전까지 스트리밍하던 답변은 표시해 둔다.
+  const lastMessage = messages.at(-1);
+  const [track, setTrack] = useState({ last: lastMessage?.id, streamed: showInProgress, settled: [] as string[] });
+  if (track.last !== lastMessage?.id) {
+    setTrack({
+      last: lastMessage?.id,
+      streamed: showInProgress,
+      // 한 번 확정된 답변은 다음 메시지가 와도 계속 표시해 둔다 — 표시가 풀리면 다시 등장한다.
+      settled: track.streamed && lastMessage?.role === 'assistant' ? [...track.settled, lastMessage.id] : track.settled
+    });
+  } else if (showInProgress && !track.streamed) {
+    setTrack({ ...track, streamed: true });
+  }
 
   return (
     <ConsultationForms>
@@ -411,6 +419,7 @@ export function MessageThread({
               current={current}
               planAnchor={!moveInput && index === planIndex ? anchor : undefined}
               resumed={resumedId === message.id}
+              settled={track.settled.includes(message.id)}
               activity={message.activity}
               content={hideJudgment || (blockReview && message.content.trim() === '리포트가 준비됐어요.') ? undefined : assistantText(message, current, registerVisible)}
               cards={moveInput && index === planIndex ? [] : hideJudgment ? turnCards?.filter(card => a2uiRootType(card.component) !== 'JudgmentSummary') : turnCards}
@@ -424,7 +433,7 @@ export function MessageThread({
               <PlanUnitDraft.Provider value={unitDraft(messages, planIndex, currentHome?.road_address, currentHome?.apartment_name)}>
                 <Box className="chat-tools" id={anchor} tabIndex={-1}
                   data-current-tools={index === messages.length - 1 || undefined}
-                  ms={{ sm: 'calc(24px + var(--mantine-spacing-sm))' }} mt="calc(-1 * var(--mantine-spacing-sm))">
+                  mt="calc(-1 * var(--mantine-spacing-sm))">
                   <A2uiSurface component={input.component} />
                 </Box>
               </PlanUnitDraft.Provider>

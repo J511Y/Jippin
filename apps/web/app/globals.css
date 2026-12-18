@@ -619,18 +619,25 @@ a[data-faq-row]:focus-visible {
   text-wrap: pretty;
 }
 
+:root {
+  /* 채팅 입력창 전용 radius — 필(999)의 고정값 변형. docs/design/decisions/0002. */
+  --jippin-radius-composer: 26px;
+}
+
 .chat-composer {
   display: flex;
   align-items: flex-end;
   gap: var(--mantine-spacing-xs);
-  /* 보내기 버튼(radius md)이 입력창(radius lg)과 동심이 되게, 바깥 가장자리에서
-     버튼까지의 간격(테두리 1px + 패딩)을 lg - md 로 맞춘다. */
-  padding: calc(var(--mantine-radius-lg) - var(--mantine-radius-md) - 1px);
-  padding-left: var(--mantine-spacing-md);
+  /* 한 줄일 때 완전한 알약 모양(높이 52px의 절반). 여러 줄로 늘어나도 같은 곡률을 유지한다.
+     원형 보내기 버튼(32px)은 바깥 곡선과 동심이 되게 가장자리에서 10px 띄운다. */
+  padding: 5px 9px 5px 20px;
   background: var(--jippin-brand-surface-alt);
   /* 입력 외곽은 brand.border(COLOR_SYSTEM §1) — 포커스는 아래 focus-within 이 맡는다. */
   border: 1px solid var(--jippin-brand-border);
-  border-radius: var(--mantine-radius-lg);
+  border-radius: var(--jippin-radius-composer);
+  transition: border-color 150ms ease, outline-color 150ms ease;
+  outline: 2px solid transparent;
+  outline-offset: -1px;
 }
 
 .chat-composer:focus-within {
@@ -645,11 +652,11 @@ a[data-faq-row]:focus-visible {
 }
 
 .chat-composer .chat-composer__input {
-  /* 44px = 1px 테두리 + 9px + 24px 한 줄 + 9px + 1px — 한 줄일 때 스크롤바가 생기지 않게. */
-  padding: calc(var(--mantine-spacing-xs) - 1px) 0;
+  /* 40px = 1px 테두리 + 7px + 24px 한 줄 + 7px + 1px — 한 줄일 때 스크롤바가 생기지 않게. */
+  padding: 7px 0;
   resize: none;
-  min-height: 44px;
-  max-height: min(200px, max(44px, 25dvh));
+  min-height: 40px;
+  max-height: min(200px, max(40px, 25dvh));
   font-size: var(--mantine-font-size-lg);
   line-height: 1.5rem;
   color: var(--jippin-brand-ink);
@@ -683,8 +690,22 @@ a[data-faq-row]:focus-visible {
   background: var(--mantine-color-gray-1);
 }
 
+/* 보이는 크기는 32px, 누르는 영역은 44px(::after)로 유지한다. */
 .chat-composer__send {
   flex: none;
+  margin-bottom: 4px;
+  overflow: visible;
+  transition: background-color 150ms ease, transform 150ms ease;
+}
+
+.chat-composer__send::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+
+.chat-composer__send:enabled:active {
+  transform: scale(0.94);
 }
 
 .chat-start__paths {
@@ -806,11 +827,6 @@ a[data-faq-row]:focus-visible {
 }
 
 /* 대화만 본문 크기를 올린다. 같은 마크다운을 쓰는 FAQ에는 영향을 주지 않는다. */
-.chat-avatar {
-  flex: none;
-  padding-top: 2px;
-}
-
 .chat-thread {
   min-width: 0;
 }
@@ -1380,13 +1396,6 @@ a[data-faq-row]:focus-visible {
   }
 }
 
-@media (min-width: 48em) {
-  .chat-plan-actions,
-  .chat-review {
-    margin-inline-start: calc(24px + var(--mantine-spacing-sm));
-  }
-}
-
 @media (max-width: 47.99em) {
   .chat-review,
   .chat-tools .a2ui-card__body {
@@ -1780,7 +1789,7 @@ body:has(.chat-shell[data-full-plan]) {
 .chat-dock {
   position: sticky;
   bottom: 0;
-  padding: calc(var(--mantine-spacing-xs) / 2) 0 env(safe-area-inset-bottom, 0px);
+  padding: var(--mantine-spacing-xs) 0 env(safe-area-inset-bottom, 0px);
   background: color-mix(in srgb, var(--mantine-color-body) 86%, transparent);
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
@@ -1849,6 +1858,90 @@ body:has(.chat-shell[data-full-plan]) {
 .chat-report-banner__icon {
   display: inline-flex;
   color: var(--jippin-brand-primary);
+}
+
+/* 대화에 새로 들어오는 것(말풍선·답변·카드·작업 단계·이어 묻기)은 툭 나타나지 않고
+   살짝 떠오르며 드러난다. transform 은 끝난 뒤 남기지 않는다(backwards) — 카드 안의
+   고정 배치(도면 전체 보기)가 기준을 잃지 않게. 스트리밍하다 확정된 답변([data-settled])은
+   이미 보이던 글이라 다시 등장시키지 않는다. */
+@media (prefers-reduced-motion: no-preference) {
+  .chat-thread > :not(.chat-assistant),
+  .chat-thread > .chat-assistant:not([data-settled]),
+  .chat-assistant .chat-tools > *,
+  .chat-review,
+  .chat-follow,
+  .chat-stop-notice,
+  .chat-preparing {
+    animation: chat-rise-in 320ms cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
+  }
+
+  .chat-activity__list li {
+    animation: chat-rise-in 240ms cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
+  }
+
+  /* 진행 중 → 완료로 바뀌는 순간 체크가 살짝 커지며 자리 잡는다. */
+  .chat-activity__list li > svg,
+  .chat-activity summary > svg:first-child {
+    animation: chat-pop-in 220ms cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
+  }
+
+  .chat-activity summary > svg:last-child {
+    transition: transform 180ms ease;
+  }
+
+  .chat-follow button {
+    transition: color 150ms ease;
+  }
+}
+
+@keyframes chat-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes chat-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+@keyframes chat-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 진행 중 표시. 멈춘 시계 대신 도는 고리로 '지금 하고 있음'을 알린다. */
+.chat-spinner {
+  flex: none;
+  box-sizing: border-box;
+  width: 15px;
+  height: 15px;
+  margin: 1px;
+  border: 2px solid color-mix(in srgb, var(--mantine-color-jippin-7) 22%, transparent);
+  border-top-color: var(--mantine-color-jippin-7);
+  border-radius: 50%;
+  animation: chat-spin 720ms linear infinite;
+}
+
+/* 모션을 줄인 환경에서도 진행 중임은 알려야 한다 — 회전 대신 느린 깜빡임으로 바꾼다. */
+@media (prefers-reduced-motion: reduce) {
+  .chat-spinner {
+    border-top-color: color-mix(in srgb, var(--mantine-color-jippin-7) 22%, transparent);
+    background: var(--mantine-color-jippin-7);
+    background-clip: content-box;
+    padding: 3px;
+    animation: chat-blink 1.6s ease-in-out infinite;
+  }
+}
+
+@keyframes chat-blink {
+  50% {
+    opacity: 0.35;
+  }
 }
 
 @keyframes chat-fade-in {
@@ -2079,52 +2172,6 @@ details .chat-activity__list {
 .chat-follow button:hover {
   text-decoration: underline;
   text-underline-offset: 0.2em;
-}
-
-@media (min-width: 48em) {
-  .chat-follow {
-    margin-left: calc(24px + var(--mantine-spacing-sm));
-  }
-}
-
-.chat-context {
-  display: flex;
-  flex-wrap: nowrap;
-  gap: calc(var(--mantine-spacing-xs) / 2);
-  list-style: none;
-  margin: 0;
-  padding: 0 0 calc(var(--mantine-spacing-xs) / 2);
-}
-
-.chat-context li {
-  border-radius: 999px;
-  background: var(--jippin-brand-surface);
-  border: 1px solid var(--jippin-brand-border);
-  color: var(--jippin-brand-ink);
-  padding: 0 var(--mantine-spacing-xs);
-  font-size: var(--mantine-font-size-xs);
-  line-height: 1.7;
-  white-space: nowrap;
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.chat-context__home {
-  display: flex;
-  align-items: center;
-  gap: calc(var(--mantine-spacing-xs) / 2);
-}
-
-.chat-context__home span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* 한 줄에 둔다. 좁으면 주소 칩만 말줄임한다. */
-.chat-context li:not(.chat-context__home) {
-  flex: none;
 }
 
 .plan-selection__selection .chat-inline-link {

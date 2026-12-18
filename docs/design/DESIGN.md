@@ -121,6 +121,7 @@
 - **랜딩 섹션 세로 패딩**: `var(--jippin-section-py)`(clamp 3~5rem) 공용 토큰만 사용. 페이지별 clamp 발명 금지.
 - **카드 내부 패딩**: 테마 기본(`padding="lg"`)을 쓴다. md/xl 오버라이드는 명시적 사유가 있을 때만.
 - **radius**: 컨트롤(md=8px) · 표면(lg=12px) · 칩/필(999) 3단계만. 개별 px radius 금지.
+  - 예외 1건: 여러 줄로 늘어나는 **채팅 입력창**은 필의 고정값 변형인 `var(--jippin-radius-composer)`(26px = 한 줄 높이의 절반)를 쓴다. `999` 는 줄이 늘면 곡률이 함께 커지기 때문이다. 다른 곳에는 쓰지 않는다([결정 0002](decisions/0002-composer-radius-token.md)).
 
 ### 4.7 버튼·인터랙션 위계 — 정본
 

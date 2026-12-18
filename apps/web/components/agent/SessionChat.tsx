@@ -34,7 +34,7 @@ import { USAGE_GUIDE_URLS } from '@/lib/site';
 import { MessageComposer } from './MessageComposer';
 import { MessageThread } from './MessageThread';
 import { PlanAddressLookup } from './PlanAddressLookup';
-import { ConversationContext, planLineOf } from './ConversationContext';
+import { planLineOf } from './ConversationContext';
 import { FollowUpQuestions } from './FollowUpQuestions';
 import { ReviewPanel } from './ReviewPanel';
 
@@ -405,9 +405,6 @@ function Conversation({
                 >
                   <IconArrowDown size={18} />
                 </ActionIcon>
-              )}
-              {!choosingAddress && sessionRow && (
-                <ConversationContext session={sessionRow} draft={selection} />
               )}
               <MessageComposer
                 onStop={stop}
