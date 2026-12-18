@@ -116,13 +116,14 @@ describe('사전검토 대화', () => {
       ...unit, status: 'floorplan_selected', work_attached: true, judgment_schema:{}
     } as SessionResponse;
     mocks.history.mockReturnValue([
-      { id:'earlier', role:'assistant', content:'첨부한 도면이에요.', activity:[failed] },
+      { id:'earlier', role:'assistant', content:'첨부한 도면이에요.', activity:[{ id:'found', status:'succeeded', text:'주소를 확인했어요' }, failed] },
       { id:'ask', role:'user', content:'확인해 주세요.' },
       { id:'now', role:'assistant', content:'사진은 그대로예요.', activity:[failed] }
     ]);
     const view = render(<SessionChat sessionId="s" initialSession={initial} />);
     const summary = view.container.querySelector('details.chat-activity');
     expect(summary?.hasAttribute('open')).toBe(false);
+    expect(summary?.querySelector('summary')?.textContent).toBe('작업 2개 중 1개를 마치지 못했어요');
     fireEvent.click(screen.getByRole('button', { name:'도면만 다시 분석' }));
     expect(mocks.send).toHaveBeenCalledExactlyOnceWith('도면을 첨부했어요. 분석해 주세요.');
     expect(screen.getByRole('list', {name:'지금 검토하는 내용'}).textContent).toContain('가상로 10 1203호');
@@ -133,11 +134,17 @@ describe('사전검토 대화', () => {
 
   it('답변 뒤에만 이어서 묻기를 표시하고 입력 중인 질문은 보존한다', () => {
     const initial = { id:'s', status:'draft', selected_floorplan_asset_id:null } as SessionResponse;
-    const say = (content: string) => mocks.history.mockReturnValue([{id:'a',role:'assistant',content}]);
-    say('궁금한 점이 있나요?');
+    // 질문은 에이전트가 답변에 붙여 보낸 것만 쓴다(고정 문구 없음).
+    const suggestedQuestions = ['어떤 도면을 준비하면 되나요?', '행위허가는 어떻게 받나요?'];
+    const say = (content: string, questions?: string[]) => mocks.history.mockReturnValue(
+      [{id:'a',role:'assistant',content,suggestedQuestions:questions}]);
+    say('궁금한 점이 있나요?', suggestedQuestions);
     const view = render(<SessionChat sessionId="s" initialSession={initial} />);
     expect(screen.queryByRole('region', {name:'이어서 묻기'})).toBeNull();
     say('평면도가 필요해요.');
+    view.rerender(<SessionChat sessionId="s" initialSession={initial} />);
+    expect(screen.queryByRole('region', {name:'이어서 묻기'})).toBeNull();
+    say('평면도가 필요해요.', suggestedQuestions);
     view.rerender(<SessionChat sessionId="s" initialSession={initial} />);
     fireEvent.change(input(), {target:{value:'다음에 보낼 질문'}});
     fireEvent.click(screen.getByRole('button',{name:'어떤 도면을 준비하면 되나요?'}));

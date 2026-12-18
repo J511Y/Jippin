@@ -221,8 +221,16 @@ async def get_agent_message_history(
         owner_is_anonymous=requester.is_anonymous,
         after_message_id=after,
     )
+    # 각 턴이 한 작업을 그 답변에 붙여 내려 준다(#turn-activity) — 화면이 새로고침 뒤에도
+    # "무엇을 했는지"를 답변 옆에 그대로 보여 준다.
+    steps = await session_activity.turn_activity(session_id, rows)
     return AgentMessageHistoryResponse(
-        messages=[AgentMessageItem.model_validate(row) for row in rows]
+        messages=[
+            AgentMessageItem.model_validate(
+                {**row, "activity": steps.get(row["id"], [])}
+            )
+            for row in rows
+        ]
     )
 
 

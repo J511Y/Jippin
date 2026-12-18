@@ -27,7 +27,7 @@
       "additionalProperties": false,
       "required": ["schema_version", "type", "seq", "delta"],
       "properties": {
-        "schema_version": { "type": "string", "const": "1.0.0" },
+        "schema_version": { "type": "string", "const": "1.1.0" },
         "type": { "type": "string", "const": "token" },
         "seq": { "type": "integer", "minimum": 0, "description": "런 내 단조 증가 시퀀스." },
         "delta": { "type": "string", "description": "assistant 응답의 토큰 조각. 누적은 클라이언트가 한다." }
@@ -39,7 +39,7 @@
       "additionalProperties": false,
       "required": ["schema_version", "type", "seq", "tool_name", "tool_kind", "status"],
       "properties": {
-        "schema_version": { "type": "string", "const": "1.0.0" },
+        "schema_version": { "type": "string", "const": "1.1.0" },
         "type": { "type": "string", "const": "tool_step" },
         "seq": { "type": "integer", "minimum": 0 },
         "tool_name": { "type": "string", "minLength": 1, "description": "실행 중/완료된 도구 이름." },
@@ -71,7 +71,7 @@
       "additionalProperties": false,
       "required": ["schema_version", "type", "seq", "session_status"],
       "properties": {
-        "schema_version": { "type": "string", "const": "1.0.0" },
+        "schema_version": { "type": "string", "const": "1.1.0" },
         "type": { "type": "string", "const": "state_change" },
         "seq": { "type": "integer", "minimum": 0 },
         "session_status": {
@@ -103,7 +103,7 @@
       "additionalProperties": false,
       "required": ["schema_version", "type", "seq", "role", "content"],
       "properties": {
-        "schema_version": { "type": "string", "const": "1.0.0" },
+        "schema_version": { "type": "string", "const": "1.1.0" },
         "type": { "type": "string", "const": "message" },
         "seq": { "type": "integer", "minimum": 0 },
         "role": {
@@ -117,6 +117,12 @@
           "type": "array",
           "items": { "type": "object", "additionalProperties": true },
           "description": "A2UI 렌더링 payload (chat_messages.ui_components 와 정합)."
+        },
+        "suggested_questions": {
+          "type": "array",
+          "maxItems": 3,
+          "items": { "type": "string", "minLength": 1, "maxLength": 30 },
+          "description": "에이전트가 이 답변에 붙인 이어서 물을 질문(고객 말투, 서버 검증 후). 카드가 아니며 없으면 생략한다. 1.1.0 에서 추가."
         }
       },
       "description": "완료된 메시지 (영속화 후 전송)."
@@ -126,7 +132,7 @@
       "additionalProperties": false,
       "required": ["schema_version", "type", "seq", "error_code", "message", "recoverable"],
       "properties": {
-        "schema_version": { "type": "string", "const": "1.0.0" },
+        "schema_version": { "type": "string", "const": "1.1.0" },
         "type": { "type": "string", "const": "error" },
         "seq": { "type": "integer", "minimum": 0 },
         "error_code": { "type": "string", "description": "안정적 에러 코드." },
@@ -152,7 +158,7 @@
       "additionalProperties": false,
       "required": ["schema_version", "type", "seq", "run_status"],
       "properties": {
-        "schema_version": { "type": "string", "const": "1.0.0" },
+        "schema_version": { "type": "string", "const": "1.1.0" },
         "type": { "type": "string", "const": "done" },
         "seq": { "type": "integer", "minimum": 0 },
         "run_status": {

@@ -31,10 +31,11 @@ from ..errors import ZippinException
 from ..logging import get_logger
 from ..services import main_flow
 from ..services.session_register import RegisterSession
+from . import followups
 from .events import SseEventStream
 from .plan_actions import PlanAction, handle_plan_action, plan_action
 from .projection import AssistantMessage, ProjectionWriter, ToolEnd, ToolStart
-from .tools import TOOL_KINDS, RunContext, build_tools
+from .tools import SILENT_TOOLS, TOOL_KINDS, RunContext, build_tools
 from .tools.vlm import INTERNAL_LLM_TAG
 
 log = get_logger("zippin.agent.runner")
@@ -90,7 +91,18 @@ class ToolProgress:
     summary: str
 
 
-Signal = TokenSignal | ToolProgress | ToolStart | ToolEnd | AssistantMessage
+@dataclass
+class ContinueTurn:
+    """추천 질문 도구가 답변 본문 없이(또는 다른 도구와 함께) 호출돼 턴이 일찍 끝났다.
+
+    ``suggest_followups`` 는 return_direct 라 실행 뒤 그래프가 끝난다(추가 모델 호출 없음).
+    모델이 본문을 쓰지 않고 호출했다면 고객은 답을 받지 못하므로 런너가 한 번 이어 돌린다.
+    """
+
+
+Signal = (
+    TokenSignal | ToolProgress | ToolStart | ToolEnd | AssistantMessage | ContinueTurn
+)
 
 
 def _a2ui_root_type(component: Any) -> str | None:
@@ -348,13 +360,24 @@ async def _translate_message(
 
     text = _message_text(getattr(msg, "content", ""))
     msg_type = getattr(msg, "type", None)
-    if text and msg_type in (None, "ai", "AIMessageChunk", "assistant"):
+    has_text = bool(text) and msg_type in (None, "ai", "AIMessageChunk", "assistant")
+    suggested = [tc for tc in tool_calls or [] if tc.get("name") == followups.TOOL_NAME]
+    # 추천 질문은 본문과 같은 응답에서 단독으로 호출됐을 때만 그 답변에 붙인다.
+    solo = bool(suggested) and len(tool_calls) == 1
+    if has_text:
         msg_id = getattr(msg, "id", None)
         yield AssistantMessage(
             lc_message_id=(str(msg_id) if msg_id else _stable_lc_id("assistant", text)),
             content=text,
             role="assistant",
+            suggested_questions=(
+                followups.sanitize((suggested[0].get("args") or {}).get("questions"))
+                if solo
+                else []
+            ),
         )
+    if suggested and not (solo and has_text):
+        yield ContinueTurn()
 
 
 # --- 런너 -------------------------------------------------------------------
@@ -378,6 +401,7 @@ class AgentRunner:
         )
         self._run_context = RunContext()
         self._run_model: str | None = None
+        self._continue_turn = False
 
     async def _build_agent(self, *, checkpoint_only: bool = False) -> Any:
         settings = get_settings()
@@ -672,15 +696,12 @@ class AgentRunner:
                     if reconnect
                     else {"messages": [{"role": "user", "content": user_message}]}
                 )
-                raw = agent.astream(
-                    astream_input,
-                    config={"configurable": {"thread_id": str(self.session_id)}},
-                    stream_mode=["updates", "messages", "custom"],
-                )
                 try:
                     last_poll = time.monotonic()
                     turn_checkpointed = reconnect  # 재연결은 이미 수락된 턴
-                    async for frame in self._consume(raw, sse, deadline):
+                    async for frame in self._consume_turn(
+                        agent, astream_input, sse, deadline
+                    ):
                         yield frame
                         if not turn_checkpointed and not frame.startswith(":"):
                             # 그래프가 실제 출력을 냄 = 입력이 체크포인트됨. 이제부터
@@ -877,6 +898,32 @@ class AgentRunner:
                 ui_components=row.get("ui_components") or [],
             )
 
+    async def _consume_turn(
+        self,
+        agent: Any,
+        astream_input: dict[str, Any] | None,
+        sse: SseEventStream,
+        deadline: float,
+    ) -> AsyncIterator[str]:
+        """그래프를 한 턴 돌린다. 추천 질문 도구가 본문 없이 턴을 끝냈으면 한 번만 잇는다.
+
+        빈 입력으로 다시 시작하면 같은 대화 이력으로 모델이 답변을 이어 쓴다. 두 번째에도
+        본문이 없으면 그대로 끝낸다(무한 반복 금지).
+        """
+
+        for attempt in range(2):
+            self._continue_turn = False
+            raw = agent.astream(
+                astream_input if attempt == 0 else {"messages": []},
+                config={"configurable": {"thread_id": str(self.session_id)}},
+                stream_mode=["updates", "messages", "custom"],
+            )
+            async for frame in self._consume(raw, sse, deadline):
+                yield frame
+            if not self._continue_turn:
+                return
+            log.info("agent_turn_continued", run_id=str(self.run_id))
+
     async def _consume(
         self,
         raw: AsyncIterator[Any],
@@ -938,6 +985,8 @@ class AgentRunner:
                     # deepagents write_todos 의 계획 단계를 SSE 로 노출한다(프론트 PlanPanel).
                     # todos 는 도구 호출 인자(sig.input["todos"]) 에 담긴 최신 전체 계획이다.
                     todos = _plan_todos(sig) if sig.tool_name == "write_todos" else None
+                    if sig.tool_name in SILENT_TOOLS:
+                        continue
                     yield sse.tool_step(
                         tool_name=sig.tool_name,
                         tool_kind=sig.tool_kind,
@@ -955,6 +1004,8 @@ class AgentRunner:
                         status=sig.status,
                         error_code=sig.error_code,
                     )
+                    if name in SILENT_TOOLS:
+                        continue
                     yield sse.tool_step(
                         tool_name=name,
                         tool_kind=kind,
@@ -965,6 +1016,17 @@ class AgentRunner:
                     ui, snapshot = await self._drain_ui()
                     sig.ui_components = ui
                     sig.judgment_snapshot = snapshot
+                    # 카드·상담 전환이 함께 뜨거나 고객에게 되묻는 답변에는 붙이지 않는다.
+                    sig.suggested_questions = (
+                        followups.sanitize(
+                            sig.suggested_questions,
+                            asked=self._run_context.user_message,
+                        )
+                        if followups.allowed_after(sig.content, ui)
+                        and snapshot is None
+                        and not self._run_context.handoff_requested
+                        else []
+                    )
                     row, _created = await self._writer.project_message(sig)
                     # 영속된 row 기준으로 항상 emit 한다 — resume 재연결 시(SSE 프레임이
                     # 도달 전 끊긴 경우) 이미 저장된 답변도 클라이언트가 받도록. 중복은
@@ -975,7 +1037,12 @@ class AgentRunner:
                             content=row.get("content", sig.content),
                             message_id=str(row["id"]),
                             ui_components=row.get("ui_components") or [],
+                            suggested_questions=followups.from_metadata(
+                                row.get("metadata")
+                            ),
                         )
+                elif isinstance(sig, ContinueTurn):
+                    self._continue_turn = True
         finally:
             if pending is not None:
                 pending.cancel()

@@ -13,6 +13,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from ...services import main_flow, unit_address
+from .. import followups
 from .domain import (
     RunContext,
     check_building_register_impl,
@@ -49,9 +50,14 @@ TOOL_KINDS: dict[str, str] = {
     "emit_address_candidates": "render",
     "emit_judgment_summary": "render",
     "set_completion_decision": "rule_engine",
+    # 답변 아래 추천 질문. 고객에게 보이는 작업 단계가 아니다(SILENT_TOOLS).
+    followups.TOOL_NAME: "render",
 }
 
-__all__ = ["TOOL_KINDS", "RunContext", "build_tools"]
+# 원장에는 남기되 진행 단계(SSE tool_step·지난 작업 보기)로는 알리지 않는 도구.
+SILENT_TOOLS: frozenset[str] = frozenset({followups.TOOL_NAME})
+
+__all__ = ["SILENT_TOOLS", "TOOL_KINDS", "RunContext", "build_tools"]
 
 
 def build_tools(
@@ -154,13 +160,36 @@ def build_tools(
             building_dong = None
         if not unit_address.supplied_unit(text, unit_ho, "호"):
             unit_ho = None
-        for location in (road_address, jibun_address):
+        # 고객이 고른 주소 문장에는 도로명만 있다. 모델이 검색 결과의 지번을 덧붙여도
+        # 고객이 직접 보낸 쪽만 저장하고 나머지는 버린다(선택 자체를 거부하지 않는다).
+        picked = [loc for loc in (road_address, jibun_address) if loc and loc in text]
+        if picked:
+            if road_address not in picked:
+                road_address = None
+            if jibun_address not in picked:
+                jibun_address = None
+        locations = {"road_address": road_address, "jibun_address": jibun_address}
+        for field in ("road_address", "jibun_address"):
+            location = locations[field]
             if location and location not in text:
                 saved = await main_flow.get_session_address(session_id) or {}
-                if location not in (
-                    saved.get("road_address"),
-                    saved.get("jibun_address"),
-                ):
+                known = [
+                    value
+                    for value in (saved.get("road_address"), saved.get("jibun_address"))
+                    if value
+                ]
+                # 저장된 주소에 괄호 설명만 붙였거나 뗀 표기는 같은 주소다.
+                match = next(
+                    (
+                        value
+                        for value in known
+                        if location == value
+                        or location.startswith(value + " (")
+                        or value.startswith(location + " (")
+                    ),
+                    None,
+                )
+                if match is None:
                     run_context.address_unresolved = True
                     if work_enabled:
                         return await emit_floorplan_request_impl(
@@ -170,7 +199,16 @@ def build_tools(
                             work_enabled=True,
                             only_if_unattached=True,
                         )
-                    return {"ok": False, "error_code": "ADDRESS_NOT_CONFIRMED"}
+                    return {
+                        "ok": False,
+                        "error_code": "ADDRESS_NOT_CONFIRMED",
+                        "guidance": "주소가 저장되지 않았습니다. 확인했다고 말하지 말고 주소를 다시 골라 달라고 안내하세요.",
+                    }
+                # 모델이 덧붙인 괄호 설명으로 저장된 주소를 덮어쓰지 않는다.
+                if location.startswith(match + " ("):
+                    locations[field] = match
+        road_address = locations["road_address"]
+        jibun_address = locations["jibun_address"]
         if not any(
             [
                 road_address,
@@ -440,6 +478,17 @@ def build_tools(
             run_id=run_id,
         )
 
+    @tool(return_direct=True)
+    async def suggest_followups(questions: list[str]) -> dict[str, Any]:
+        """방금 쓴 답변 아래에 고객이 이어서 누를 질문 2~3개를 붙인다. 정보를 설명하는
+        답변을 **본문으로 먼저 쓴 같은 응답의 마지막에** 다른 도구 없이 한 번만 호출한다.
+        호출하면 이번 턴이 끝난다. questions 는 고객이 다음에 물을 법한 말을 고객 말투
+        (해요체)로 쓴 30자 이내 문장. 방금 답한 내용, 화면의 카드·입력란이 받는 내용은 넣지 않는다."""
+        accepted = followups.sanitize(questions, asked=run_context.user_message)
+        if not accepted:
+            return {"ok": False, "error_code": "FOLLOWUPS_REJECTED"}
+        return {"ok": True, "accepted": len(accepted)}
+
     return [
         search_address,
         confirm_address,
@@ -453,4 +502,5 @@ def build_tools(
         emit_address_candidates,
         emit_judgment_summary,
         set_completion_decision,
+        suggest_followups,
     ]

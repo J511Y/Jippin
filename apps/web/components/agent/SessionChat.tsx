@@ -319,7 +319,11 @@ function Conversation({
             aria-label="사전검토 대화"
             tabIndex={0}
           >
-            <Box className="chat-column" ref={columnRef}>
+            {/* 지난 작업을 펼치면 본문이 길어진다. 맨 아래를 따라가던 중이어도 방금 누른
+                줄이 위로 밀려나지 않게, 펼치는 동안은 자동 스크롤을 멈춘다. */}
+            <Box className="chat-column" ref={columnRef} onClickCapture={(event) => {
+              if ((event.target as Element).closest?.('.chat-activity summary')) following.current = false;
+            }}>
               {historyState === 'failed' && !busy ? (
                 <Alert color="danger" icon={<IconAlertTriangle aria-hidden />} mb="sm">
                   이전 대화를 모두 불러오지 못했어요. 연결을 확인한 뒤 새로고침해 주세요.

@@ -20,7 +20,7 @@ export type AgentSseEvent =
  * LLM 토큰 스트리밍 조각. 영속화되지 않으며 최종 message 이벤트만 저장된다.
  */
 export interface TokenEvent {
-  schema_version: "1.0.0";
+  schema_version: "1.1.0";
   type: "token";
   /**
    * 런 내 단조 증가 시퀀스.
@@ -35,7 +35,7 @@ export interface TokenEvent {
  * 도구 호출 진행 상황. 원장(chat_tool_calls) 의 사용자 친화 투영.
  */
 export interface ToolStepEvent {
-  schema_version: "1.0.0";
+  schema_version: "1.1.0";
   type: "tool_step";
   seq: number;
   /**
@@ -71,7 +71,7 @@ export interface ToolStepEvent {
  * 세션 status / completion_decision 전이 알림.
  */
 export interface StateChangeEvent {
-  schema_version: "1.0.0";
+  schema_version: "1.1.0";
   type: "state_change";
   seq: number;
   /**
@@ -103,7 +103,7 @@ export interface StateChangeEvent {
  * 완료된 메시지 (영속화 후 전송).
  */
 export interface MessageEvent {
-  schema_version: "1.0.0";
+  schema_version: "1.1.0";
   type: "message";
   seq: number;
   /**
@@ -124,12 +124,18 @@ export interface MessageEvent {
   ui_components?: {
     [k: string]: unknown | undefined;
   }[];
+  /**
+   * 에이전트가 이 답변에 붙인 이어서 물을 질문(고객 말투, 서버 검증 후). 카드가 아니며 없으면 생략한다. 1.1.0 에서 추가.
+   *
+   * @maxItems 3
+   */
+  suggested_questions?: [] | [string] | [string, string] | [string, string, string];
 }
 /**
  * 런 중 발생한 오류.
  */
 export interface ErrorEvent {
-  schema_version: "1.0.0";
+  schema_version: "1.1.0";
   type: "error";
   seq: number;
   /**
@@ -157,7 +163,7 @@ export interface ErrorEvent {
  * 스트림 종료 신호. 항상 마지막 이벤트.
  */
 export interface DoneEvent {
-  schema_version: "1.0.0";
+  schema_version: "1.1.0";
   type: "done";
   seq: number;
   /**
