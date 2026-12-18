@@ -74,8 +74,6 @@ const TOOL_DISPLAY: Record<string, ToolDisplay> = {
   suggest_followups: { label: '', active: '', done: '', hidden: true },
   // 순수 내부 결정 단계 — 사용자에게 노출할 의미가 없어 숨긴다.
   set_completion_decision: { label: '', active: '', done: '', hidden: true },
-  // 이어서 물어볼 질문 제안 — 답변 아래 버튼으로 보이므로 작업 줄로는 숨긴다.
-  suggest_followups: { label: '', active: '', done: '', hidden: true },
   // deepagents 내장 계획 도구 — 할 일은 활동 목록에 따로 보여 주므로 활동 타임라인엔
   // 중복 노출하지 않는다(hidden). label/문구는 폴백/접근성용으로 남겨 둔다.
   write_todos: {
