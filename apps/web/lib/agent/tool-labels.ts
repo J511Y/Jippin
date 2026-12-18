@@ -60,6 +60,8 @@ const TOOL_DISPLAY: Record<string, ToolDisplay> = {
   emit_floorplan_request: { label: '', active: '', done: '', hidden: true },
   emit_address_candidates: { label: '', active: '', done: '', hidden: true },
   emit_judgment_summary: { label: '', active: '', done: '', hidden: true },
+  // 답변 아래 추천 질문 — 버튼으로 따로 보이므로 작업 단계로는 숨긴다.
+  suggest_followups: { label: '', active: '', done: '', hidden: true },
   // 순수 내부 결정 단계 — 사용자에게 노출할 의미가 없어 숨긴다.
   set_completion_decision: { label: '', active: '', done: '', hidden: true },
   // deepagents 내장 계획 도구 — 할 일은 활동 목록에 따로 보여 주므로 활동 타임라인엔

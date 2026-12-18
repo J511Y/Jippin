@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-_SCHEMA_VERSION = "1.0.0"
+_SCHEMA_VERSION = "1.1.0"
 
 
 def _frame(event_type: str, data: dict[str, Any]) -> str:
@@ -71,12 +71,16 @@ class SseEventStream:
         content: str,
         message_id: str | None = None,
         ui_components: list[dict[str, Any]] | None = None,
+        suggested_questions: list[str] | None = None,
     ) -> str:
         data = self._base("message")
         data["role"] = role
         data["content"] = content
         data["message_id"] = message_id
         data["ui_components"] = ui_components or []
+        # 에이전트가 이 답변에 붙인 이어서 물을 질문. 없으면 키를 생략한다.
+        if suggested_questions:
+            data["suggested_questions"] = suggested_questions
         return _frame("message", data)
 
     def error(

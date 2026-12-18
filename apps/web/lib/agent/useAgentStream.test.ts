@@ -104,6 +104,34 @@ it('실제 답변이 제외된 기록만 이전 도면 입력으로 복원한다
   expect(result.current.messages.filter((m) => m.replyRetired).map((m) => m.id)).toEqual(['old']);
 });
 
+it('에이전트가 답변에 붙인 이어서 물을 질문을 복원과 실시간 수신 모두에서 메시지에 싣는다', async () => {
+  const restored = ['어떤 도면을 준비하면 되나요?', '행위허가는 어떻게 받나요?'];
+  const live = ['비용은 얼마나 드나요?', '공사 기간은 얼마나 걸리나요?'];
+  installFetch((method, url) => {
+    if (url === `${BASE}/runs/active`) return notActive();
+    if (url.startsWith(`${BASE}/messages`)) return json({ messages: [
+      { id: 'u1', role: 'user', content: '질문', suggested_questions: restored },
+      { id: 'a1', role: 'assistant', content: '답변', suggested_questions: restored },
+      { id: 'a2', role: 'assistant', content: '카드 안내', suggested_questions: 'x' }
+    ] });
+    if (method === 'POST' && url === `${BASE}/runs`) return sse([
+      { type: 'tool_step', seq: 0, tool_name: 'suggest_followups', tool_kind: 'render', status: 'started', summary: null, error_code: null },
+      { type: 'message', seq: 1, role: 'assistant', content: '새 답변', message_id: 'a3', suggested_questions: [...live, 3, ' '] },
+      { type: 'done', seq: 2, run_status: 'succeeded' }
+    ], 'run-1');
+    return unexpected(method, url);
+  });
+  const { result } = renderHook(() => useAgentStream('s1'));
+  await waitFor(() => expect(result.current.historyState).toBe('ready'));
+  expect(result.current.messages.map((m) => m.suggestedQuestions)).toEqual([undefined, restored, undefined]);
+  await act(async () => { await result.current.send('다음 질문'); });
+  const last = result.current.messages.at(-1)!;
+  expect(last.id).toBe('a3');
+  expect(last.suggestedQuestions).toEqual(live);
+  // 추천 질문 도구는 작업 단계로 보이지 않는다.
+  expect(last.activity).toBeUndefined();
+});
+
 describe('내 답변 멈추기', () => {
   it('토큰을 기다리는 중 멈추면 늦은 인증으로도 질문을 보내지 않는다', async () => {
     const calls = installFetch((method, url) => {

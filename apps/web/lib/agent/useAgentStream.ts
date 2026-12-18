@@ -241,8 +241,19 @@ type HistoryItem = {
   content: string;
   reply_retired?: boolean;
   ui_components?: Record<string, unknown>[];
+  suggested_questions?: unknown;
   created_at?: string;
 };
+
+// 서버가 검증해 보낸 추천 질문만 받는다. 형태가 어긋나면 버린다.
+function suggestedQuestions(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const questions = value
+    .filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
+    .map((q) => q.trim())
+    .slice(0, 3);
+  return questions.length > 0 ? questions : undefined;
+}
 
 // 영속된 transcript(`GET /agent/messages`)를 ChatMessage 로 변환한다. 실패는 null.
 // afterId 를 주면 그 메시지 **뒤**만 받는다(서버 after 커서) — 서버는 오래된 순 200건만 주므로,
@@ -273,6 +284,8 @@ async function fetchHistory(
       // 레거시 {kind,payload} 양쪽을 해석한다.
       dynamics:
         m.role === 'assistant' ? ((m.ui_components ?? []) as A2uiComponent[]) : undefined,
+      suggestedQuestions:
+        m.role === 'assistant' ? suggestedQuestions(m.suggested_questions) : undefined,
     }));
   } catch {
     return null;
@@ -880,6 +893,7 @@ export function useAgentStream(
                   createdAt: new Date().toISOString(),
                   dynamics,
                   activity: turnActivity.length > 0 ? turnActivity : undefined,
+                  suggestedQuestions: suggestedQuestions(ev.suggested_questions),
                 };
                 const at = insertBeforeId ? prev.findIndex((m) => m.id === insertBeforeId) : -1;
                 return at < 0 ? [...prev, next] : [...prev.slice(0, at), next, ...prev.slice(at)];

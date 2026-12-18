@@ -31,6 +31,8 @@ LABELS = {
     "evaluate_rules": "선택한 위치 판정",
     "emit_judgment_summary": "사전검토 결과 정리",
 }
+# suggest_followups(답변 아래 추천 질문)는 고객에게 보이는 작업 단계가 아니다.
+# 여기에 넣지 않아야 지난 작업 목록에서 빠진다.
 
 
 class ActivityStep(BaseModel):

@@ -142,3 +142,92 @@ async def test_confirm_after_failed_lookup_starts_current_address_search(monkeyp
     )
     current = ctx.pending_ui_components[-1]["elements"]["fp"]["props"]
     assert current["work_address_revision"].startswith("unit:")
+
+
+# --- confirm_address: 고객이 보낸 주소만 저장하되 선택 자체는 거부하지 않는다 ----
+
+ROAD = "서울특별시 시험구 가상로 10"
+JIBUN = "서울특별시 시험구 가상동 123-4"
+
+
+def _saved(db, sid):
+    return next(
+        (row for row in db.session_addresses.values() if row["session_id"] == sid),
+        None,
+    )
+
+
+def _register(monkeypatch):
+    lookup = AsyncMock(return_value={"status": "querying"})
+    monkeypatch.setattr(agent_tools, "check_building_register_impl", lookup)
+    return lookup
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_picked_road_is_saved_without_the_jibun_the_model_added(
+    monkeypatch, enabled
+):
+    sid, _, db, ctx, tools = await tool_fixture(monkeypatch, enabled=enabled)
+    # 주소 카드가 보내는 문장에는 도로명과 건물 이름만 있다.
+    ctx.user_message = f"이 주소로 진행할게요: {ROAD} (시험아파트)"
+    result = await tools["confirm_address"].ainvoke(
+        {"road_address": ROAD, "jibun_address": JIBUN, "apartment_name": "시험아파트"}
+    )
+    assert result["ok"] is True
+    assert result["address"]["road_address"] == ROAD
+    assert result["address"]["jibun_address"] is None
+    assert _saved(db, sid)["road_address"] == ROAD
+    assert not _saved(db, sid).get("jibun_address")
+    assert ctx.address_unresolved is False
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("road", [ROAD, f"{ROAD} (116동, 시험아파트)"])
+async def test_unit_reply_keeps_the_saved_road_even_with_a_bracket_suffix(
+    monkeypatch, enabled, road
+):
+    sid, _, db, ctx, tools = await tool_fixture(monkeypatch, enabled=enabled)
+    lookup = _register(monkeypatch)
+    ctx.user_message = f"이 주소로 진행할게요: {ROAD} (시험아파트)"
+    await tools["confirm_address"].ainvoke({"road_address": ROAD})
+
+    # 다음 턴: 고객은 동·호수만 말하고, 모델이 저장된 도로명을 다시 넘긴다.
+    ctx.user_message = "116동 802호요"
+    result = await tools["confirm_address"].ainvoke(
+        {"road_address": road, "building_dong": "116", "unit_ho": "802"}
+    )
+    assert result["ok"] is True
+    saved = _saved(db, sid)
+    assert (saved["building_dong"], saved["unit_ho"]) == ("116", "802")
+    # 괄호 설명이 붙은 표기로 저장된 주소를 덮어쓰지 않는다.
+    assert saved["road_address"] == result["address"]["road_address"] == ROAD
+    assert lookup.await_args.kwargs["road_addr"] == ROAD
+    assert result["register_status"] == "querying"
+
+
+@pytest.mark.parametrize("saved_first", [False, True])
+async def test_road_from_neither_the_message_nor_the_session_is_not_saved(
+    monkeypatch, saved_first
+):
+    sid, _, db, ctx, tools = await tool_fixture(monkeypatch, enabled=False)
+    lookup = _register(monkeypatch)
+    if saved_first:
+        ctx.user_message = ROAD
+        await tools["confirm_address"].ainvoke({"road_address": ROAD})
+    ctx.user_message = "116동 802호요"
+    other = "서울특별시 다른구 거짓로 20"
+    for road in (other, f"{other} (116동)", f"{ROAD}1", f"{ROAD}(시험아파트)"):
+        result = await tools["confirm_address"].ainvoke(
+            {"road_address": road, "building_dong": "116", "unit_ho": "802"}
+        )
+        assert result["ok"] is False
+        assert result["error_code"] == "ADDRESS_NOT_CONFIRMED"
+        assert "저장되지 않았습니다" in result["guidance"]
+    assert ctx.address_unresolved is True
+    saved = _saved(db, sid)
+    if saved_first:
+        assert saved["road_address"] == ROAD
+        assert not saved.get("building_dong") and not saved.get("unit_ho")
+    else:
+        assert saved is None
+    lookup.assert_not_awaited()

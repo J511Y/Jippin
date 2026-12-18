@@ -37,6 +37,8 @@ export type AgentSseEvent =
       content: string;
       message_id: string | null;
       ui_components?: Array<Record<string, unknown>>;
+      /** 에이전트가 이 답변에 붙인 이어서 물을 질문(계약 1.1.0). 없으면 생략된다. */
+      suggested_questions?: string[];
     }
   | {
       type: 'error';
