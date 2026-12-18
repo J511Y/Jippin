@@ -116,13 +116,14 @@ describe('사전검토 대화', () => {
       ...unit, status: 'floorplan_selected', work_attached: true, judgment_schema:{}
     } as SessionResponse;
     mocks.history.mockReturnValue([
-      { id:'earlier', role:'assistant', content:'첨부한 도면이에요.', activity:[failed] },
+      { id:'earlier', role:'assistant', content:'첨부한 도면이에요.', activity:[{ id:'found', status:'succeeded', text:'주소를 확인했어요' }, failed] },
       { id:'ask', role:'user', content:'확인해 주세요.' },
       { id:'now', role:'assistant', content:'사진은 그대로예요.', activity:[failed] }
     ]);
     const view = render(<SessionChat sessionId="s" initialSession={initial} />);
     const summary = view.container.querySelector('details.chat-activity');
     expect(summary?.hasAttribute('open')).toBe(false);
+    expect(summary?.querySelector('summary')?.textContent).toBe('작업 2개 중 1개를 마치지 못했어요');
     fireEvent.click(screen.getByRole('button', { name:'도면만 다시 분석' }));
     expect(mocks.send).toHaveBeenCalledExactlyOnceWith('도면을 첨부했어요. 분석해 주세요.');
     expect(screen.getByRole('list', {name:'지금 검토하는 내용'}).textContent).toContain('가상로 10 1203호');

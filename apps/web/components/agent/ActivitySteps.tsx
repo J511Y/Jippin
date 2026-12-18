@@ -35,7 +35,7 @@ function WorkList({ steps, planned }: { steps: ChatActivityStep[]; planned: Plan
             : status === 'failed' ? <IconAlertTriangle size={17} aria-hidden />
             : <IconClock size={17} aria-hidden />}
           <span>
-            <VisuallyHidden>{status === 'succeeded' ? '완료' : status === 'failed' ? '확인 필요' : '진행 중'} </VisuallyHidden>
+            <VisuallyHidden>{status === 'succeeded' ? '완료' : status === 'failed' ? '실패' : '진행 중'} </VisuallyHidden>
             {text}
           </span>
         </li>
@@ -50,7 +50,30 @@ function WorkList({ steps, planned }: { steps: ChatActivityStep[]; planned: Plan
   );
 }
 
-/** 실제로 받은 단계와 앞으로 할 일만 나열한다. 완료한 활동은 한 줄만 남긴다. */
+/** 펼친 목록이 대화 영역 아래로 잘리면 보이는 만큼만 올린다. 접힌 줄은 화면에 남긴다. */
+function revealOpened(details: HTMLDetailsElement) {
+  const scroll = details.closest<HTMLElement>('.chat-scroll');
+  if (!details.open || !scroll) return;
+  const view = scroll.getBoundingClientRect();
+  const box = details.getBoundingClientRect();
+  const inset = parseFloat(getComputedStyle(scroll).scrollPaddingTop) || 0;
+  const hidden = box.bottom - view.bottom;
+  if (hidden > 0) scroll.scrollTop += Math.min(hidden, Math.max(0, box.top - view.top - inset));
+}
+
+/** 접힌 한 줄 요약. 무엇을 몇 개 했고, 못 마친 것이 있는지만 말한다. */
+export function activitySummary(steps: ChatActivityStep[]): string {
+  const failed = steps.filter((step) => step.status !== 'succeeded').length;
+  if (!failed) return `작업 ${steps.length}개를 마쳤어요`;
+  return failed === steps.length
+    ? `작업 ${steps.length}개를 마치지 못했어요`
+    : `작업 ${steps.length}개 중 ${failed}개를 마치지 못했어요`;
+}
+
+/**
+ * 한 턴이 한 작업. 진행 중에는 단계를 그대로 나열하고, 끝난 턴에는 그 답변 옆에 접힌
+ * 한 줄로 남겨 제자리에서 펼친다. 새로고침 뒤에도 같은 답변에 같은 줄이 붙는다.
+ */
 export function ActivitySteps({ steps, plan = [], streaming = false, current = false }: {
   steps: ChatActivityStep[];
   plan?: PlanTodo[];
@@ -63,8 +86,7 @@ export function ActivitySteps({ steps, plan = [], streaming = false, current = f
   const planned = streaming ? plan.filter((step) => showTodo(step) &&
     (step.status === 'pending' || !doing) && !steps.some((s) => s.text === step.content)) : [];
   const list = <WorkList steps={steps} planned={planned} />;
-  const last = steps.at(-1);
-  if (!last && !planned.length) return null;
+  if (!steps.length && !planned.length) return null;
   if (streaming || (current && failed.length > 0)) {
     const retry = !streaming && actions && canRetryAnalysis(steps, actions);
     return (
@@ -79,14 +101,14 @@ export function ActivitySteps({ steps, plan = [], streaming = false, current = f
       </div>
     );
   }
-  const summary = failed.length || doing
-    ? '확인이 필요한 단계가 있어요'
-    : last?.text || '작업을 마쳤어요';
+  // 한 단계뿐이면 펼칠 것이 없다 — 그 단계를 그대로 한 줄로 둔다.
+  if (steps.length === 1) return <div className="chat-activity">{list}</div>;
+  const trouble = failed.length > 0 || doing;
   return (
-    <details className="chat-activity">
+    <details className="chat-activity" onToggle={(event) => revealOpened(event.currentTarget)}>
       <summary>
-        {failed.length || doing ? <IconAlertTriangle size={17} aria-hidden /> : <IconCheck size={17} aria-hidden />}
-        <span>{summary} · {steps.length}단계</span>
+        {trouble ? <IconAlertTriangle size={17} aria-hidden /> : <IconCheck size={17} aria-hidden />}
+        <span>{activitySummary(steps)}</span>
         <IconChevronDown size={17} aria-hidden />
       </summary>
       {list}

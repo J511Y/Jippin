@@ -41,6 +41,16 @@ const TOOL_DISPLAY: Record<string, ToolDisplay> = {
     active: '입력한 세대의 건축물대장을 조회하고 있어요',
     done: '건축물대장 조회를 시작했어요'
   },
+  get_building_register: {
+    label: '건축물대장 확인',
+    active: '신청한 건축물대장을 확인하고 있어요',
+    done: '신청한 건축물대장을 확인했어요'
+  },
+  show_floorplan_overlay: {
+    label: '도면 열기',
+    active: '분석한 도면을 불러오고 있어요',
+    done: '분석한 도면을 열었어요'
+  },
   segment_floorplan: {
     label: '도면 분석',
     active: '도면에서 벽과 창호를 찾고 있어요',
@@ -62,6 +72,8 @@ const TOOL_DISPLAY: Record<string, ToolDisplay> = {
   emit_judgment_summary: { label: '', active: '', done: '', hidden: true },
   // 순수 내부 결정 단계 — 사용자에게 노출할 의미가 없어 숨긴다.
   set_completion_decision: { label: '', active: '', done: '', hidden: true },
+  // 이어서 물어볼 질문 제안 — 답변 아래 버튼으로 보이므로 작업 줄로는 숨긴다.
+  suggest_followups: { label: '', active: '', done: '', hidden: true },
   // deepagents 내장 계획 도구 — 할 일은 활동 목록에 따로 보여 주므로 활동 타임라인엔
   // 중복 노출하지 않는다(hidden). label/문구는 폴백/접근성용으로 남겨 둔다.
   write_todos: {
@@ -79,10 +91,14 @@ const TOOL_DISPLAY: Record<string, ToolDisplay> = {
   }
 };
 
+// 목록에 없는 도구는 숨긴다 — 고객에게 뜻이 통하는 이름을 붙인 단계만 보여 준다.
+// 새 도구(내부 보조 도구, deepagents 내장 도구 포함)가 "처리하고 있어요" 같은 뜻 없는
+// 줄로 새어 나오지 않게 하는 기본값이다. 보여 줄 단계는 위 표에 문구와 함께 등록한다.
 const FALLBACK: ToolDisplay = {
   label: '처리',
   active: '필요한 작업을 처리하고 있어요',
-  done: '처리를 마쳤어요'
+  done: '처리를 마쳤어요',
+  hidden: true
 };
 
 export function toolDisplay(toolName: string): ToolDisplay {
@@ -103,7 +119,9 @@ export function toolStepText(
 ): string {
   const display = toolDisplay(toolName);
   if (status === 'failed') {
-    if (toolName === 'check_building_register') return '건축물대장을 아직 확인하지 못했어요';
+    if (toolName === 'check_building_register' || toolName === 'get_building_register') {
+      return '건축물대장을 아직 확인하지 못했어요';
+    }
     if (toolName === 'segment_floorplan') return '첨부한 도면의 분석을 마치지 못했어요';
     return `${display.label || '처리'} 단계를 마치지 못했어요`;
   }

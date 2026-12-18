@@ -59,6 +59,18 @@ class AgentRunResumeRequest(BaseModel):
     metadata: dict[str, Any] | None = None
 
 
+class AgentActivityStep(BaseModel):
+    """한 답변(또는 답변 없이 끝난 입력)에 속한 도구 작업 한 단계.
+
+    도구 식별자와 성공/실패만 싣는다 — 입력·출력·오류 코드는 내려가지 않는다. 고객용
+    문구와 숨김 분류는 프론트 ``tool-labels`` 가 맡는다(SSE ``tool_step`` 과 같은 계약).
+    """
+
+    id: uuid.UUID
+    tool: str
+    status: Literal["succeeded", "failed"]
+
+
 class AgentMessageItem(BaseModel):
     """채팅 transcript 한 줄(마운트 복원용). chat_messages 투영의 안전 필드만 노출."""
 
@@ -71,6 +83,8 @@ class AgentMessageItem(BaseModel):
     created_at: datetime
     # True only for a user turn whose following reply the server retired.
     reply_retired: bool = False
+    # 이 메시지에 속한 작업 내역(새로고침 뒤에도 답변과 함께 남는다). 없으면 빈 배열.
+    activity: list[AgentActivityStep] = Field(default_factory=list)
 
 
 class AgentMessageHistoryResponse(BaseModel):
