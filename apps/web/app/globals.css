@@ -619,6 +619,11 @@ a[data-faq-row]:focus-visible {
   text-wrap: pretty;
 }
 
+:root {
+  /* 채팅 입력창 전용 radius — 필(999)의 고정값 변형. docs/design/decisions/0002. */
+  --jippin-radius-composer: 26px;
+}
+
 .chat-composer {
   display: flex;
   align-items: flex-end;
@@ -629,7 +634,7 @@ a[data-faq-row]:focus-visible {
   background: var(--jippin-brand-surface-alt);
   /* 입력 외곽은 brand.border(COLOR_SYSTEM §1) — 포커스는 아래 focus-within 이 맡는다. */
   border: 1px solid var(--jippin-brand-border);
-  border-radius: 26px;
+  border-radius: var(--jippin-radius-composer);
   transition: border-color 150ms ease, outline-color 150ms ease;
   outline: 2px solid transparent;
   outline-offset: -1px;

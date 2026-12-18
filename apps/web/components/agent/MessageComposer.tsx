@@ -163,7 +163,7 @@ export function MessageComposer({
         disabled={disabled || (busy && (!canStop || stopping))}
         loading={busy && (!canStop || stopping)}
         onClick={canStop ? onStop : submit}
-        radius="xl"
+        radius={999}
         size={32}
         variant="filled"
       >

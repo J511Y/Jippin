@@ -383,12 +383,13 @@ export function MessageThread({
   // 스트리밍 턴은 확정되면 메시지로 다시 마운트된다. 그 답변은 이미 화면에 있던 것이라
   // 등장 애니메이션을 다시 걸면 깜빡인다 — 직전까지 스트리밍하던 답변은 표시해 둔다.
   const lastMessage = messages.at(-1);
-  const [track, setTrack] = useState({ last: lastMessage?.id, streamed: showInProgress, settled: undefined as string | undefined });
+  const [track, setTrack] = useState({ last: lastMessage?.id, streamed: showInProgress, settled: [] as string[] });
   if (track.last !== lastMessage?.id) {
     setTrack({
       last: lastMessage?.id,
       streamed: showInProgress,
-      settled: track.streamed && lastMessage?.role === 'assistant' ? lastMessage.id : undefined
+      // 한 번 확정된 답변은 다음 메시지가 와도 계속 표시해 둔다 — 표시가 풀리면 다시 등장한다.
+      settled: track.streamed && lastMessage?.role === 'assistant' ? [...track.settled, lastMessage.id] : track.settled
     });
   } else if (showInProgress && !track.streamed) {
     setTrack({ ...track, streamed: true });
@@ -418,7 +419,7 @@ export function MessageThread({
               current={current}
               planAnchor={!moveInput && index === planIndex ? anchor : undefined}
               resumed={resumedId === message.id}
-              settled={track.settled === message.id}
+              settled={track.settled.includes(message.id)}
               activity={message.activity}
               content={hideJudgment || (blockReview && message.content.trim() === '리포트가 준비됐어요.') ? undefined : assistantText(message, current, registerVisible)}
               cards={moveInput && index === planIndex ? [] : hideJudgment ? turnCards?.filter(card => a2uiRootType(card.component) !== 'JudgmentSummary') : turnCards}
