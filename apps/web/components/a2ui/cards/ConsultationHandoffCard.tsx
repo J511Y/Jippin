@@ -69,7 +69,7 @@ export function ConsultationHandoffCard({
   const asset = row?.selected_floorplan_asset_id ?? undefined;
   const targets = asset ? selectedTargetsOf(row?.judgment_schema) : [];
   const again = (
-    <button type="button" className="chat-inline-link" onClick={() => {
+    <button type="button" className="chat-inline-link" data-flush onClick={() => {
       setEditing(true);
       setReceipt(null);
     }}>

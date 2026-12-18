@@ -1,6 +1,7 @@
 'use client';
 
 import { Button, Stack, Text, TextInput } from '@mantine/core';
+import { IconChevronDown } from '@tabler/icons-react';
 import { useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { A2uiSurface } from '@/components/a2ui';
@@ -66,7 +67,7 @@ export function SessionActivityHistory({ sessionId }: { sessionId: string }) {
 
   return (
     <details className="chat-activity" onToggle={e => { if (e.currentTarget.open) void load(); }}>
-      <summary>지난 작업 보기</summary>
+      <summary><span>지난 작업 보기</span><IconChevronDown size={17} aria-hidden /></summary>
       <Stack gap="xs" aria-busy={busy}>
         {error && <div role="alert">{error} <button type="button" className="chat-inline-link" onClick={() => void load()}>다시 불러오기</button></div>}
         {!busy && !error && !steps.length && <Text size="sm">저장된 작업이 없어요.</Text>}

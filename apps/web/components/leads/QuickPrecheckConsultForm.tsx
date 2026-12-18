@@ -179,7 +179,7 @@ export function QuickPrecheckConsultForm({
   }
 
   if (!slot.active) {
-    return <button type="button" className="chat-inline-link" onClick={() => {
+    return <button type="button" className="chat-inline-link" data-flush onClick={() => {
       focusOnOpen.current = true;
       slot.open();
     }}>

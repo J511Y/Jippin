@@ -170,15 +170,13 @@ describe('첨부한 준공도면 다시 보기', () => {
     const img = await drawing();
     expect(signed).toHaveBeenCalledWith('session', 'work-asset');
     expect(img.getAttribute('referrerpolicy')).toBe('no-referrer');
-    expect(screen.queryByRole('button', { name: '확대' })).toBeNull();
-    Object.defineProperties(img, { naturalWidth: { value: 1200 }, naturalHeight: { value: 900 } });
-    fireEvent.load(img);
-    expect(screen.getByRole('region', { name: '준공도면 확대 영역' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '확대' }));
-    expect(screen.getByText('200%')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '원래 크기로' }));
-    expect(screen.getByText('100%')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '닫기' }));
+    expect(img.getAttribute('src')).toBe('https://example.test/first');
+    // 누르면 바로 전체 화면 뷰어 하나가 열린다. 한 장이라 앞뒤 이동은 없다.
+    const viewer = within(screen.getByRole('dialog'));
+    expect(viewer.getByRole('button', { name: '확대' })).toBeTruthy();
+    expect(viewer.queryByRole('button', { name: '다음 도면' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '원래 크기로' })).toBeNull();
+    fireEvent.click(viewer.getByRole('button', { name: '닫기' }));
     await waitFor(() => expect(screen.queryByAltText('첨부한 준공도면')).toBeNull());
     open();
     expect((await drawing()).getAttribute('src')).toBe('https://example.test/second');
@@ -194,9 +192,14 @@ describe('첨부한 준공도면 다시 보기', () => {
     open();
     const retry = () => screen.findByRole('button', { name: '도면 다시 불러오기' });
     fireEvent.click(await retry());
+    // 실패 안내와 다시 불러오기는 뷰어가 아니라 카드에 남는다.
+    expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.error(await drawing());
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByRole('alert').textContent).toBe('도면을 불러오지 못했어요.');
     fireEvent.click(await retry());
     expect((await drawing()).getAttribute('src')).toBe('https://example.test/retry');
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(signed.mock.calls).toEqual(Array(3).fill(['session', 'work-asset']));
     expect(screen.queryByText(/private/)).toBeNull();
     expect(post).not.toHaveBeenCalled();
@@ -208,7 +211,9 @@ describe('첨부한 준공도면 다시 보기', () => {
     signed.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
     const view = render(restored(plan));
     open();
-    expect(await screen.findByRole('dialog')).toBeTruthy();
+    // 링크를 받는 동안에는 뷰어를 열지 않고 버튼만 여는 중으로 바뀐다.
+    expect(screen.getByRole('button', { name: '도면을 여는 중…' })).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
     view.rerender(restored({ asset: 'new-plan' }));
     await act(async () => resolve('https://example.test/old'));
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -453,12 +458,16 @@ describe('평면도 선택', () => {
     expect(post).toHaveBeenCalledTimes(1);
     fireEvent.load(second.querySelector('img')!);
     fireEvent.click(screen.getByRole('button', { name: '도면 2 크게 보기' }));
-    const modal = within(await screen.findByRole('dialog'));
+    const dialog = await screen.findByRole('dialog');
+    const modal = within(dialog);
+    const current = () => dialog.querySelector('.yarl__slide_current img');
     expect(modal.queryByRole('button', { name: /분석/ })).toBeNull();
-    fireEvent.click(modal.getByRole('button', { name: '확대해서 보기' }));
-    fireEvent.click(modal.getByRole('button', { name: '다음 도면' }));
-    expect(modal.getByRole('button', { name: '확대해서 보기' })).toBeTruthy();
-    expect(modal.getByRole('img', { name: '준공도면 1 미리보기' }).getAttribute('src')).toContain('/9j/AA==');
+    // 창 안에서 다시 확대 모드를 켜지 않는다. 열자마자 핀치·더블탭·휠로 확대된다.
+    expect(modal.queryByRole('button', { name: '확대해서 보기' })).toBeNull();
+    await waitFor(() => expect(current()?.getAttribute('alt')).toBe('준공도면 2 미리보기'));
+    fireEvent.click(modal.getByRole('button', { name: '이전 도면' }));
+    await waitFor(() => expect(current()?.getAttribute('alt')).toBe('준공도면 1 미리보기'));
+    expect(current()?.getAttribute('src')).toContain('/9j/AA==');
     fireEvent.click(modal.getByRole('button', { name: '닫기' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(second.getAttribute('aria-checked')).toBe('true');
@@ -483,6 +492,21 @@ describe('평면도 선택', () => {
     expect(post).toHaveBeenCalledTimes(2);
   });
 
+  it('한 장인 도면을 누르면 바로 전체 화면 뷰어가 열리고 첨부는 하지 않는다', async () => {
+    post.mockResolvedValueOnce({ data: { status: 'found', candidates: [candidate] } });
+    render(card());
+    const plan = await screen.findByRole('button', { name: '도면 크게 보기' });
+    expect(plan.textContent).toBe('');
+    fireEvent.click(plan);
+    const dialog = within(await screen.findByRole('dialog'));
+    expect((await dialog.findByAltText('준공도면 1 미리보기')).getAttribute('src')).toContain('/9j/AA==');
+    expect(dialog.queryByRole('button', { name: '다음 도면' })).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: '닫기' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
   it('일치하지 않으면 신청이나 첨부 없이 돌아가거나 동·호수를 고친다', async () => {
     post.mockResolvedValueOnce(found);
     render(card());
@@ -503,7 +527,7 @@ describe('평면도 선택', () => {
     render(card());
     fireEvent.click(await screen.findByRole('button', { name: '우리 집과 달라요' }));
     expect(sendMessage).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '전문가 상담' }));
+    fireEvent.click(screen.getByRole('button', { name: '전문가에게 물어보기' }));
     expect(sendMessage).toHaveBeenCalledWith('전문가 확인을 받고 싶어요.');
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(post).toHaveBeenCalledTimes(1);
@@ -552,11 +576,15 @@ describe('평면도 선택', () => {
     const { img } = await openPlan();
     fireEvent.error(img);
     expect(screen.getByRole('button', { name: '도면 다시 불러오기' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '도면 1 크게 보기' }));
+    // 열리지 않는 도면은 크게 보기를 막고, 다른 도면의 뷰어에도 끼워 넣지 않는다.
+    const broken = screen.getByRole('button', { name: '도면 1 크게 보기' });
+    expect(broken).toHaveProperty('disabled', true);
+    fireEvent.click(broken);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '도면 2 크게 보기' }));
     const dialog = within(await screen.findByRole('dialog'));
-    expect(dialog.getByText(/닫고 도면을/)).toBeTruthy();
-    fireEvent.click(dialog.getByRole('button', { name: '다음 도면' }));
-    expect(dialog.getByRole('img', { name: '준공도면 2 미리보기' })).toBeTruthy();
+    expect(dialog.getAllByAltText('준공도면 2 미리보기').length).toBeGreaterThan(0);
+    expect(dialog.queryByAltText('준공도면 1 미리보기')).toBeNull();
     expect(post).toHaveBeenCalledTimes(1);
     expect(sendMessage).not.toHaveBeenCalled();
   });

@@ -140,7 +140,7 @@ export function HomeCheckNeedsInput({
         ) : null}
 
         {/* 폼 제출 = 1차 액션(버튼 위계 §2: jippin filled) — coral 은 전환 CTA 전용. */}
-        <Button type="submit" color="jippin" radius="md" fullWidth loading={submitting}>
+        <Button type="submit" color="jippin" radius="md" mih={44} fullWidth loading={submitting}>
           다시 조회하기
         </Button>
       </Stack>

@@ -77,7 +77,7 @@ export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScree
             autoFocus={firstScreen || Boolean(initialOptions?.length)}
             enterKeyHint="search"
             maxLength={100}
-            placeholder="예) 송파구 파크리오"
+            placeholder="예: 송파구 파크리오"
             autoComplete="off"
             value={keyword}
             size="md"
@@ -102,7 +102,7 @@ export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScree
             주소 찾기
           </Button>
         </Group>
-        {invalid && <Text id={hint} role="alert" c="danger.7" size="sm" mt="xs">
+        {invalid && <Text id={hint} role="alert" c="danger.8" size="sm" mt="xs">
           지역이나 아파트 이름을 두 글자 이상 적어 주세요.
         </Text>}
       </form>}
@@ -147,10 +147,10 @@ export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScree
       {(items.length > INITIAL_ADDRESS_COUNT || !editing) && (
         <Group gap="xs" justify="space-between">
           {items.length > INITIAL_ADDRESS_COUNT && (
-            <Button variant="outline" size="sm" px="xs" mih={44} disabled={locked}
+            <button type="button" className="chat-inline-link" data-flush disabled={locked}
               aria-expanded={expanded} onClick={toggle}>
               {expanded ? '접기' : '주소 ' + (items.length - INITIAL_ADDRESS_COUNT) + '곳 더 보기'}
-            </Button>
+            </button>
           )}
           {!editing && (
             <button type="button" className="chat-inline-link" disabled={locked}

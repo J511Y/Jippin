@@ -1,7 +1,7 @@
 import type { SessionAddress, SessionResponse } from '@/lib/sessions/api';
 import { selectedTargetsOf } from '@/lib/sessions/plan-selection';
 
-import type { AnswerDraft, SelectionDraft } from './chat-actions';
+import type { SelectionDraft } from './chat-actions';
 
 export function planLineOf(address?: SessionAddress | null) {
   const block = address?.building_dong?.trim().replace(/동$/, '');
@@ -28,10 +28,9 @@ export function leadAddressOf(home?: SessionAddress | null) {
 }
 
 /** 확인한 주소와 서버의 현재 첨부에만 연결한다. 선택을 바꾼 동안은 화면의 값을 우선한다. */
-export function ConversationContext({ session, draft, answer }: {
+export function ConversationContext({ session, draft }: {
   session: SessionResponse;
   draft: SelectionDraft | null;
-  answer: AnswerDraft | null;
 }) {
   const address = session.address;
   const place = address?.apartment_name || address?.road_address || address?.jibun_address;
@@ -40,8 +39,6 @@ export function ConversationContext({ session, draft, answer }: {
   const asset = session.selected_floorplan_asset_id;
   const count = !asset ? 0 : draft?.asset === asset
     ? draft.count : selectedTargetsOf(session.judgment_schema).length;
-  const last = answer && session.review_form?.status === 'questions' &&
-    session.review_form.revision === answer.revision ? answer : null;
   if ((!name && !asset) || session.floorplan_needs_refresh) return null;
   return (
     <ul className="chat-context" aria-label="지금 검토하는 내용">
@@ -51,7 +48,6 @@ export function ConversationContext({ session, draft, answer }: {
         </li>
       )}
       {asset && <li>{session.work_attached ? '준공도면' : '첨부 도면'}{count > 0 && ' · ' + count + '곳'}</li>}
-      {last && <li className="chat-context__answer" title={last.last}>답변 {last.count}개 · {last.last}</li>}
     </ul>
   );
 }

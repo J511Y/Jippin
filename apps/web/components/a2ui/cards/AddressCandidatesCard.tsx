@@ -14,7 +14,7 @@
  */
 
 import { Group, Stack, Text, UnstyledButton } from '@mantine/core';
-import { IconBuilding, IconChevronRight, IconMapPin } from '@tabler/icons-react';
+import { IconChevronRight, IconMapPin } from '@tabler/icons-react';
 import { useContext, useId, useState } from 'react';
 import { trackPrecheckAddressSelect } from '@/lib/analytics/sessions-funnel';
 import { PastTurn, useChatActions } from '@/components/agent/chat-actions';
@@ -76,6 +76,7 @@ export function AddressCandidatesCard({
   const { expanded, firstExtra, toggle } = useAddressExpansion();
   const interactive = actions !== null;
   const disabled = !interactive || (actions?.busy ?? false);
+  const more = payload.candidates.length > INITIAL_ADDRESS_COUNT;
 
   function handleSelect(candidate: AddressCandidate) {
     if (!actions) {
@@ -116,77 +117,36 @@ export function AddressCandidatesCard({
             key={candidate.id}
             ref={index === INITIAL_ADDRESS_COUNT ? firstExtra : undefined}
             className="a2ui-option"
-            mih={48}
             data-disabled={disabled ? 'true' : undefined}
             disabled={disabled}
             onClick={() => handleSelect(candidate)}
             aria-label={`주소 선택 ${candidate.road_address} ${candidate.building_name ?? ''} ${candidate.jibun_address ?? ''}`.trim()}
           >
-            <span className="a2ui-option__index" aria-hidden>
-              {index + 1}
+            {/* 직접 검색한 주소 목록(PlanAddressLookup)과 같은 행 모양이다. 건물명이 없으면 지번으로 구분한다. */}
+            <span className="chat-address__result">
+              <strong>{candidate.building_name || candidate.road_address}</strong>
+              {candidate.building_name
+                ? <span>{candidate.road_address}</span>
+                : candidate.jibun_address && <span>지번 {candidate.jibun_address}</span>}
             </span>
-            <Stack gap="xs" style={{ flex: 1, minWidth: 0 }}>
-              <Text
-                size="sm"
-                fw={600}
-                c="var(--jippin-brand-ink)"
-                style={{
-                  lineHeight: 1.35,
-                  wordBreak: 'keep-all',
-                  overflowWrap: 'anywhere'
-                }}
-              >
-                {candidate.road_address}
-              </Text>
-              {candidate.building_name || candidate.jibun_address ? (
-                <Group gap="xs" wrap="wrap">
-                  {candidate.building_name ? (
-                    <Group gap="xs" wrap="nowrap" align="center">
-                      <IconBuilding
-                        size={13}
-                        aria-hidden
-                        style={{
-                          color: 'var(--jippin-brand-copy)',
-                          flexShrink: 0
-                        }}
-                      />
-                      <Text
-                        size="xs"
-                        fw={600}
-                        c="var(--jippin-brand-ink)"
-                        style={{ wordBreak: 'keep-all' }}
-                      >
-                        {candidate.building_name}
-                      </Text>
-                    </Group>
-                  ) : null}
-                  {candidate.building_name && candidate.jibun_address ? (
-                    <Text size="xs" c="var(--jippin-brand-border)" aria-hidden>
-                      ·
-                    </Text>
-                  ) : null}
-                  {candidate.jibun_address ? (
-                    <Text size="xs" c="var(--jippin-brand-copy)">
-                      지번 {candidate.jibun_address}
-                    </Text>
-                  ) : null}
-                </Group>
-              ) : null}
-            </Stack>
-            <IconChevronRight
-              size={16}
-              aria-hidden
-              className="a2ui-option__chevron"
-            />
+            <IconChevronRight size={18} aria-hidden className="a2ui-option__chevron" />
           </UnstyledButton>
         ))}
       </Stack>
 
-      {past && <button className="chat-inline-link" type="button" onClick={() => setReopen(false)}>닫기</button>}
-      {payload.candidates.length > INITIAL_ADDRESS_COUNT && (
-        <button className="chat-inline-link" type="button" aria-expanded={expanded} onClick={toggle}>
-          {expanded ? '접기' : '주소 ' + (payload.candidates.length - INITIAL_ADDRESS_COUNT) + '곳 더 보기'}
-        </button>
+      {(more || past) && (
+        <Group gap="xs" justify="space-between">
+          {more && (
+            <button className="chat-inline-link" data-flush type="button" aria-expanded={expanded} onClick={toggle}>
+              {expanded ? '접기' : '주소 ' + (payload.candidates.length - INITIAL_ADDRESS_COUNT) + '곳 더 보기'}
+            </button>
+          )}
+          {past && (
+            <button className="chat-inline-link" data-flush={!more || undefined} type="button" onClick={() => setReopen(false)}>
+              닫기
+            </button>
+          )}
+        </Group>
       )}
       {!interactive ? (
         <>

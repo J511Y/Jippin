@@ -521,7 +521,7 @@ function AddressStep({
 
       {failed ? (
         <div style={{ marginTop: 16 }}>
-          <Text size="sm" c="var(--mantine-color-danger-7)">
+          <Text size="sm" c="var(--mantine-color-danger-8)">
             주소 검색 서비스에 연결하지 못했어요. 잠시 후 다시 시도하거나, 주소 검색
             팝업으로 찾아 주세요.
           </Text>
@@ -529,6 +529,7 @@ function AddressStep({
             mt={10}
             variant="light"
             color="jippin"
+            mih={44}
             fullWidth
             leftSection={<IconSearch size={16} aria-hidden />}
             onClick={onPopupFallback}
@@ -842,7 +843,7 @@ function DoneStep() {
           justifyContent: 'center',
           width: 56,
           height: 56,
-          borderRadius: 18,
+          borderRadius: 'var(--mantine-radius-lg)',
           color: 'var(--mantine-color-success-7)',
           background: 'var(--mantine-color-success-0)'
         }}
@@ -861,6 +862,7 @@ function DoneStep() {
       <Button
         variant="light"
         color="jippin"
+        mih={44}
         leftSection={<IconPencil size={16} aria-hidden />}
         onClick={() => window.location.reload()}
       >

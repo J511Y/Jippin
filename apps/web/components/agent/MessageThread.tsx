@@ -131,7 +131,8 @@ function AssistantTurn({
                   <Button
                     key={key}
                     variant="light"
-                    mih={44}
+                    size="md"
+                    mih={48}
                     style={{ alignSelf: 'flex-start' }}
                     aria-controls={id}
                     onClick={() => focusCard(id)}
@@ -232,7 +233,9 @@ function PreviousInputs({ messages, start }: { messages: ChatMessage[]; start: n
 }
 
 /** 호수를 보완해 검색 카드의 주소가 만료돼도 서버가 유지한 첨부는 따로 열 수 있다. */
-function CurrentWorkPlan({ cards, restoredWorkId, lastActivity }: {
+function CurrentWorkPlan({ cards, restoredWorkId, lastActivity, announcing }: {
+  /** 대장 조회를 알린 턴. 이때는 대장 패널이 주소 수정을 맡는다. */
+  announcing: boolean;
   cards: ThreadCard[][];
   restoredWorkId?: string | null;
   lastActivity?: ChatActivityStep[];
@@ -269,9 +272,11 @@ function CurrentWorkPlan({ cards, restoredWorkId, lastActivity }: {
     saved && key && !hasOverlay(cards, key);
   const address = session.address;
   const place = address?.apartment_name || address?.road_address || address?.jibun_address;
-  // 라인으로만 찾은 경우에도 대장 패널이 오기 전에 호수를 보완할 수 있다.
-  const change = canContinue && session.work_enabled && !session.register_state &&
-    session.status !== 'handoff' && !!place;
+  // 라인으로만 찾은 경우에도 대장 패널이 오기 전에 호수를 보완할 수 있다. 대장 확인이 끝나
+  // 패널이 접힌 뒤에도(확인 질문이 오기 전) 주소를 고칠 길을 여기에 남긴다.
+  const register = session.register_state;
+  const change = canContinue && session.work_enabled && session.status !== 'handoff' && !!place &&
+    (!register || (register.status === 'completed' && register.verified && !session.review_form && !announcing));
   const edit = change && editingRevision === revision + ':' + asset;
   if (!change && !viewer && !help && !resume && !recover) return null;
   return (
@@ -311,9 +316,9 @@ function CurrentWorkPlan({ cards, restoredWorkId, lastActivity }: {
             </Button>
           )}
           {help && (
-            <Button variant="outline" mih={44} disabled={actions.busy}
+            <Button variant="outline" size="md" mih={48} disabled={actions.busy}
               onClick={() => void actions.sendMessage('전문가 확인을 받고 싶어요.')}>
-              전문가 상담
+              전문가에게 물어보기
             </Button>
           )}
         </Group>
@@ -422,11 +427,31 @@ export function MessageThread({
           )];
         })}
 
+        {/* 진행 중인 답변은 대화 바로 뒤에 둔다 — 완료될 때 위로 튀지 않게. */}
+        {showInProgress ? (
+          <AssistantTurn
+            bubbleKey="__streaming__"
+            plan={todos}
+            streaming={streaming}
+            current
+            activity={activity}
+            content={blockReview && '리포트가 준비됐어요.'.startsWith(displayText.trim()) ? undefined : displayText || undefined}
+            typing={showTyping}
+          />
+        ) : null}
+
+        {error ? (
+          <Alert color="danger" variant="light" radius="md" icon={<IconAlertTriangle aria-hidden />}>
+            {error}
+          </Alert>
+        ) : null}
+
         {plan?.role === 'assistant' && position < messages.length - 1 &&
           messages.at(-1)?.role === 'assistant' && !showInProgress && !streaming && !error ? (
           <Button
             variant="light"
-            mih={44}
+            size="md"
+            mih={48}
             style={{ alignSelf: 'flex-start' }}
             aria-controls={anchor}
             onClick={() => {
@@ -451,25 +476,8 @@ export function MessageThread({
         )}
 
         {messages.length > 0 && actions?.sessionId && !actions.simulateUploads && <SessionActivityHistory key={actions.sessionId} sessionId={actions.sessionId} />}
-        {!awaitingSession && <CurrentWorkPlan cards={cards} restoredWorkId={restoredWorkId} lastActivity={messages.at(-1)?.activity} />}
-
-        {showInProgress ? (
-          <AssistantTurn
-            bubbleKey="__streaming__"
-            plan={todos}
-            streaming={streaming}
-            current
-            activity={activity}
-            content={blockReview && '리포트가 준비됐어요.'.startsWith(displayText.trim()) ? undefined : displayText || undefined}
-            typing={showTyping}
-          />
-        ) : null}
-
-        {error ? (
-          <Alert color="danger" variant="light" radius="md" icon={<IconAlertTriangle aria-hidden />}>
-            {error}
-          </Alert>
-        ) : null}
+        {!awaitingSession && <CurrentWorkPlan cards={cards} restoredWorkId={restoredWorkId} lastActivity={messages.at(-1)?.activity}
+          announcing={messages.at(-1)?.role === 'assistant' && messages.at(-1)?.content.trim() === '건축물대장을 조회하고 있어요.'} />}
       </Stack>
     </ConsultationForms>
   );

@@ -75,7 +75,7 @@
 /* 로딩 스켈레톤 — 캔버스와 같은 비율로 자리 예약(CLS 방지). */
 .fp-skeleton {
   width: 100%;
-  border-radius: 12px;
+  border-radius: var(--mantine-radius-md);
   border: 1px solid var(--jippin-brand-border);
   background: linear-gradient(
     90deg,
@@ -601,7 +601,6 @@ a[data-faq-row]:focus-visible {
 
 .chat-intro__header > a {
   align-self: flex-end;
-  padding-inline: var(--mantine-spacing-xs);
 }
 
 .chat-intro h1 {
@@ -624,15 +623,14 @@ a[data-faq-row]:focus-visible {
   display: flex;
   align-items: flex-end;
   gap: var(--mantine-spacing-xs);
-  padding: calc(var(--mantine-spacing-xs) / 2) calc(var(--mantine-spacing-xs) / 2) calc(var(--mantine-spacing-xs) / 2) var(--mantine-spacing-md);
+  /* 보내기 버튼(radius md)이 입력창(radius lg)과 동심이 되게, 바깥 가장자리에서
+     버튼까지의 간격(테두리 1px + 패딩)을 lg - md 로 맞춘다. */
+  padding: calc(var(--mantine-radius-lg) - var(--mantine-radius-md) - 1px);
+  padding-left: var(--mantine-spacing-md);
   background: var(--jippin-brand-surface-alt);
-  border: 1px solid var(--jippin-brand-copy);
+  /* 입력 외곽은 brand.border(COLOR_SYSTEM §1) — 포커스는 아래 focus-within 이 맡는다. */
+  border: 1px solid var(--jippin-brand-border);
   border-radius: var(--mantine-radius-lg);
-}
-
-.chat-composer[data-placement='compose'] {
-  padding-block: var(--mantine-spacing-sm);
-  padding-right: var(--mantine-spacing-sm);
 }
 
 .chat-composer:focus-within {
@@ -647,10 +645,11 @@ a[data-faq-row]:focus-visible {
 }
 
 .chat-composer .chat-composer__input {
-  padding: var(--mantine-spacing-xs) 0;
+  /* 44px = 1px 테두리 + 9px + 24px 한 줄 + 9px + 1px — 한 줄일 때 스크롤바가 생기지 않게. */
+  padding: calc(var(--mantine-spacing-xs) - 1px) 0;
   resize: none;
-  min-height: 48px;
-  max-height: min(200px, max(48px, 25dvh));
+  min-height: 44px;
+  max-height: min(200px, max(44px, 25dvh));
   font-size: var(--mantine-font-size-lg);
   line-height: 1.5rem;
   color: var(--jippin-brand-ink);
@@ -658,13 +657,19 @@ a[data-faq-row]:focus-visible {
 
 .chat-composer[data-placement='compose'] .chat-composer__input {
   min-height: 5rem;
-  padding-top: 4px;
 }
 
 .faq-search input::placeholder,
 .chat-root :is(input, textarea)::placeholder {
   color: var(--jippin-brand-copy);
   opacity: 1;
+}
+
+/* iOS Safari 는 16px 미만 입력에 포커스하면 화면을 확대한다. */
+@media (max-width: 47.99em) {
+  .chat-root .mantine-Input-input {
+    font-size: var(--mantine-font-size-lg);
+  }
 }
 
 .chat-root :is(button, a):focus-visible {
@@ -768,7 +773,7 @@ a[data-faq-row]:focus-visible {
   }
 
   .chat-composer[data-placement='compose'] {
-    padding: var(--mantine-spacing-md) var(--mantine-spacing-md) var(--mantine-spacing-md) var(--mantine-spacing-lg);
+    padding-left: var(--mantine-spacing-lg);
   }
 
   .chat-composer[data-placement='compose'] .chat-composer__input {
@@ -800,69 +805,6 @@ a[data-faq-row]:focus-visible {
   }
 }
 
-.chat-steps {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  list-style: none;
-  gap: 8px;
-  margin: 0;
-  padding: var(--mantine-spacing-sm) 0;
-  font-size: var(--mantine-font-size-xs);
-  color: var(--jippin-brand-copy);
-  border-bottom: 1px solid var(--jippin-brand-border);
-}
-
-.chat-steps li,
-.chat-steps__number {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.chat-steps li:not(:last-child) {
-  flex: auto;
-}
-
-.chat-steps li:not(:last-child)::after {
-  content: '';
-  margin-left: 4px;
-  flex: 1;
-  height: 1px;
-  background: var(--jippin-brand-border);
-}
-
-.chat-steps__number {
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.chat-steps li[aria-current] {
-  color: var(--jippin-brand-ink);
-  font-weight: 600;
-}
-
-.chat-steps li[aria-current] .chat-steps__number,
-.chat-steps__number[data-complete='true'] {
-  color: var(--jippin-brand-primary);
-}
-
-@media (min-width: 48em) {
-  .chat-steps {
-    padding-block: var(--mantine-spacing-md);
-    font-size: var(--mantine-font-size-md);
-    gap: var(--mantine-spacing-lg);
-  }
-
-  .chat-steps li {
-    gap: 8px;
-  }
-
-  .chat-steps li:not(:last-child)::after {
-    margin-left: var(--mantine-spacing-sm);
-  }
-}
-
 /* 대화만 본문 크기를 올린다. 같은 마크다운을 쓰는 FAQ에는 영향을 주지 않는다. */
 .chat-avatar {
   flex: none;
@@ -888,7 +830,7 @@ a[data-faq-row]:focus-visible {
   white-space: pre-wrap;
   padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
   background: var(--mantine-color-jippin-0);
-  border: 1px solid color-mix(in srgb, var(--jippin-brand-primary) 25%, var(--jippin-brand-surface-alt));
+  border: 1px solid var(--mantine-color-jippin-1);
   border-radius: var(--mantine-radius-lg);
 }
 
@@ -955,7 +897,7 @@ a[data-faq-row]:focus-visible {
 /* 대화와 입력 도구의 경계는 한 겹만 그린다. 상태 색은 내부 아이콘과 판정에 남긴다. */
 .chat-tools .a2ui-card,
 .chat-review {
-  border: 1px solid color-mix(in srgb, var(--jippin-brand-border) 70%, var(--jippin-brand-ink));
+  border: 1px solid var(--jippin-brand-border);
   background: var(--jippin-brand-surface-alt);
   box-shadow: none;
   border-radius: var(--mantine-radius-lg);
@@ -972,13 +914,15 @@ a[data-faq-row]:focus-visible {
 }
 
 .chat-tools .a2ui-card__head {
+  align-items: flex-start;
   margin-bottom: var(--mantine-spacing-sm);
   gap: 8px;
 }
 
+/* 아이콘은 제목 첫 줄(lg × 1.5) 높이에 맞춰, 제목이 두 줄이 돼도 첫 줄 옆에 선다. */
 .chat-tools .a2ui-card__icon {
   width: auto;
-  height: auto;
+  height: calc(var(--mantine-font-size-lg) * 1.5);
   background: none;
 }
 
@@ -1096,17 +1040,12 @@ a[data-faq-row]:focus-visible {
 .chat-review .chat-review__questions {
   display: grid;
   gap: var(--mantine-spacing-sm);
-  padding-top: 0;
 }
 
 .chat-review__questions form,
 .chat-review__choices {
   display: grid;
   gap: var(--mantine-spacing-xs);
-}
-
-.chat-review__position {
-  justify-content: space-between;
 }
 
 .chat-review__questions progress {
@@ -1151,6 +1090,12 @@ a[data-faq-row]:focus-visible {
   font-weight: 600;
 }
 
+.plan-target small {
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 400;
+  color: var(--jippin-brand-copy);
+}
+
 .chat-review__choices label {
   display: flex;
   align-items: center;
@@ -1158,14 +1103,22 @@ a[data-faq-row]:focus-visible {
   min-height: 48px;
   padding: var(--mantine-spacing-xs) var(--mantine-spacing-md);
   border: 1px solid var(--jippin-brand-border);
-  border-radius: var(--mantine-radius-md);
+  border-radius: var(--mantine-radius-lg);
   cursor: pointer;
   color: var(--jippin-brand-ink);
+}
+
+@media (hover: hover) {
+  .chat-review__choices label:has(input:enabled):hover {
+    border-color: var(--jippin-brand-primary);
+    background: var(--mantine-color-jippin-0);
+  }
 }
 
 .chat-review__choices label:has(input:checked) {
   border-color: var(--jippin-brand-primary);
   background: var(--mantine-color-jippin-0);
+  box-shadow: inset 0 0 0 1px var(--jippin-brand-primary);
 }
 
 .chat-review__choices label > span {
@@ -1335,7 +1288,7 @@ a[data-faq-row]:focus-visible {
 }
 
 .chat-unit__options .mantine-Checkbox-input:not(:checked) {
-  border-color: var(--jippin-brand-copy);
+  border-color: var(--jippin-brand-border);
 }
 
 .chat-unit__fields {
@@ -1362,7 +1315,7 @@ a[data-faq-row]:focus-visible {
 .chat-review input:not([type='checkbox'], [type='radio']) {
   min-height: 48px;
   color: var(--jippin-brand-ink);
-  border-color: var(--jippin-brand-copy);
+  border-color: var(--jippin-brand-border);
 }
 
 .chat-unit__fields input:focus,
@@ -1386,7 +1339,7 @@ a[data-faq-row]:focus-visible {
 }
 
 .report-estimate {
-  border-block: 1px solid color-mix(in srgb, var(--jippin-brand-border) 65%, var(--jippin-brand-ink));
+  border-block: 1px solid var(--jippin-brand-border);
   padding-block: var(--mantine-spacing-lg);
   color: var(--jippin-brand-ink);
 }
@@ -1483,14 +1436,14 @@ body:has(.chat-shell[data-full-plan]) {
   padding-top: env(safe-area-inset-top, 0px);
 }
 
-.chat-shell[data-full-plan] .chat-main > .chat-progress,
 .chat-shell[data-full-plan] .chat-scroll :is(.chat-column, .chat-thread, .chat-assistant, .chat-assistant > .mantine-Stack-root, .chat-tools, .chat-plan-actions) > :not(:has([data-close-plan])) {
   display: none;
 }
 
 .chat-shell[data-full-plan] .chat-scroll {
   container-type: size;
-  padding-block: 0;
+  padding: 0;
+  margin-inline: 0;
   scroll-padding-top: calc(48px + var(--mantine-spacing-md));
 }
 
@@ -1621,6 +1574,18 @@ body:has(.chat-shell[data-full-plan]) {
 .plan-selection__drawing .fp-overlay {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid var(--jippin-brand-border);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-white);
+}
+
+@media (width < 48em) {
+  /* 모바일은 카드 테두리 한 겹만 남긴다. */
+  .plan-selection__drawing :is(.fp-overlay, .fp-skeleton) {
+    border: 0;
+    border-radius: 0;
+  }
 }
 
 .fp-overlay > svg,
@@ -1699,7 +1664,8 @@ body:has(.chat-shell[data-full-plan]) {
   align-items: center;
   gap: var(--mantine-spacing-xs);
   border: 1px solid var(--jippin-brand-border);
-  border-radius: var(--mantine-radius-md);
+  border-radius: 999px;
+  background: var(--jippin-brand-surface);
   padding-left: var(--mantine-spacing-xs);
   color: var(--jippin-brand-ink);
   font-size: var(--mantine-font-size-sm);
@@ -1717,8 +1683,7 @@ body:has(.chat-shell[data-full-plan]) {
   border-top: 1px solid var(--jippin-brand-border);
   z-index: 1;
   background: var(--jippin-brand-surface-alt);
-  padding-block: var(--mantine-spacing-xs) max(var(--mantine-spacing-xs), env(safe-area-inset-bottom));
-  color: var(--jippin-brand-copy);
+  padding-block: var(--mantine-spacing-xs);
 }
 
 .plan-selection__window {
@@ -1786,6 +1751,8 @@ body:has(.chat-shell[data-full-plan]) {
 
   .plan-selection__list li {
     border: 0;
+    border-radius: 0;
+    background: none;
     padding: 0;
   }
 
@@ -1803,6 +1770,9 @@ body:has(.chat-shell[data-full-plan]) {
   overflow-y: auto;
   overscroll-behavior-y: contain;
   padding: var(--mantine-spacing-lg) 0 var(--mantine-spacing-sm);
+  /* 왼쪽 끝에 붙은 버튼의 포커스 링이 스크롤 영역에 잘리지 않게 한다. */
+  padding-inline: 4px;
+  margin-inline: -4px;
   scroll-padding-block: var(--mantine-spacing-md);
 }
 
@@ -1817,19 +1787,24 @@ body:has(.chat-shell[data-full-plan]) {
 }
 
 .chat-dock__foot {
-  min-height: 44px;
   display: flex;
   align-items: center;
   justify-content: center;
-  position: relative;
-  padding-inline: 44px;
+  padding-block: calc(var(--mantine-spacing-xs) / 2);
   text-align: center;
   word-break: keep-all;
 }
 
-.chat-dock__foot .chat-scroll-btn {
+/* '맨 아래로' 버튼은 도크 높이를 차지하지 않고 그 위에 뜬다. */
+.chat-dock > .chat-column {
+  position: relative;
+}
+
+.chat-dock .chat-scroll-btn {
   position: absolute;
   right: 0;
+  bottom: calc(100% + var(--mantine-spacing-xs));
+  z-index: 1;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -1854,8 +1829,7 @@ body:has(.chat-shell[data-full-plan]) {
   }
 }
 
-/* 푸터를 보러 페이지를 스크롤해도 진행 단계와 리포트 링크는 헤더 아래에 고정한다. */
-.chat-progress,
+/* 푸터를 보러 페이지를 스크롤해도 리포트 링크는 헤더 아래에 고정한다. */
 .chat-report-banner {
   position: sticky;
   top: var(--app-shell-header-height);
@@ -1868,8 +1842,8 @@ body:has(.chat-shell[data-full-plan]) {
   display: flex;
   align-items: center;
   gap: var(--mantine-spacing-xs);
-  padding-block: var(--mantine-spacing-xs);
-  border-bottom: 1px solid color-mix(in srgb, var(--jippin-brand-border) 65%, var(--jippin-brand-ink));
+  padding-block: calc(var(--mantine-spacing-xs) / 2);
+  border-bottom: 1px solid var(--jippin-brand-border);
 }
 
 .chat-report-banner__icon {
@@ -1972,7 +1946,7 @@ body:has(.chat-shell[data-full-plan]) {
   font-family: var(--mantine-font-family-monospace);
   font-size: 0.88em;
   padding: 0.1em 0.34em;
-  border-radius: 4px;
+  border-radius: var(--mantine-radius-sm);
   background: var(--jippin-brand-surface);
   border: 1px solid var(--jippin-brand-border);
 }
@@ -1980,7 +1954,7 @@ body:has(.chat-shell[data-full-plan]) {
 .chat-markdown pre {
   margin: 0.5em 0;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: var(--mantine-radius-md);
   background: var(--jippin-brand-surface);
   border: 1px solid var(--jippin-brand-border);
   overflow-x: auto;
@@ -2110,7 +2084,7 @@ details .chat-activity__list {
 
 .chat-context {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: calc(var(--mantine-spacing-xs) / 2);
   list-style: none;
   margin: 0;
@@ -2143,8 +2117,9 @@ details .chat-activity__list {
   text-overflow: ellipsis;
 }
 
-.chat-context .chat-context__answer {
-  color: var(--jippin-brand-copy);
+/* 한 줄에 둔다. 좁으면 주소 칩만 말줄임한다. */
+.chat-context li:not(.chat-context__home) {
+  flex: none;
 }
 
 .plan-selection__selection .chat-inline-link {
@@ -2199,7 +2174,7 @@ details .chat-activity__list {
   position: relative;
   overflow: hidden;
   border: 1px solid var(--jippin-brand-border);
-  border-radius: 0 14px 14px 0;
+  border-radius: 0 var(--mantine-radius-lg) var(--mantine-radius-lg) 0;
   background: var(--jippin-brand-surface-alt, #ffffff);
   /* 차분한 단일 그림자 — 채팅 흐름에 살짝 떠 보이되 무겁지 않게. */
   box-shadow:
@@ -2236,7 +2211,7 @@ details .chat-activity__list {
   width: 28px;
   height: 28px;
   flex-shrink: 0;
-  border-radius: 9px;
+  border-radius: var(--mantine-radius-md);
   color: var(--a2ui-accent);
   background: var(--a2ui-accent-soft);
 }
@@ -2356,20 +2331,10 @@ details .chat-activity__list {
   gap: var(--mantine-spacing-sm);
 }
 
-.chat-photo .a2ui-sample {
-  gap: var(--mantine-spacing-xs);
-  border-radius: var(--mantine-radius-md);
-}
-
 .chat-photo .a2ui-sample__frame {
   width: 100%;
   aspect-ratio: 16 / 10;
   background: var(--jippin-brand-surface-alt);
-  border-radius: var(--mantine-radius-md);
-}
-
-.chat-photo div.a2ui-sample {
-  cursor: default;
 }
 
 .chat-photo .a2ui-sample__img {
@@ -2381,14 +2346,6 @@ details .chat-activity__list {
   height: 190%;
   max-width: none;
   object-fit: cover;
-}
-
-.chat-photo .a2ui-sample__zoom {
-  right: var(--mantine-spacing-xs);
-  bottom: var(--mantine-spacing-xs);
-  border-radius: var(--mantine-radius-md);
-  color: var(--jippin-brand-ink);
-  background: var(--jippin-brand-surface-alt);
 }
 
 .chat-photo__caption {
@@ -2433,6 +2390,12 @@ details .chat-activity__list {
   text-underline-offset: 0.2em;
   cursor: pointer;
   word-break: keep-all;
+}
+
+/* 본문 왼쪽 선에서 시작하는 링크 — 글자를 본문과 같은 기준선에 맞춘다(터치 영역 44px 유지). */
+.chat-inline-link[data-flush] {
+  justify-content: flex-start;
+  padding-inline: 0;
 }
 
 /* 도면과 확인 질문은 한 카드다. 접근 가능한 바깥 제목은 유지한다. */
@@ -2601,8 +2564,7 @@ details .chat-activity__list {
   min-width: 0;
 }
 
-.chat-plan__choice [role='radio'],
-.chat-plan__single {
+.chat-plan__choice [role='radio'] {
   display: block;
   width: 100%;
   border-radius: var(--mantine-radius-md);
@@ -2611,7 +2573,7 @@ details .chat-activity__list {
   font-weight: 600;
   padding: var(--mantine-spacing-xs);
   background: var(--jippin-brand-surface-alt);
-  border: 1px solid color-mix(in srgb, var(--jippin-brand-border) 70%, var(--jippin-brand-ink));
+  border: 1px solid var(--jippin-brand-border);
   cursor: pointer;
 }
 
@@ -2621,10 +2583,8 @@ details .chat-activity__list {
   box-shadow: inset 0 0 0 1px var(--jippin-brand-primary);
 }
 
-.chat-plan__caption,
-.chat-plan__enlarge {
+.chat-plan__caption {
   display: flex;
-  gap: var(--mantine-spacing-xs);
   align-items: center;
   min-height: 44px;
 }
@@ -2632,6 +2592,7 @@ details .chat-activity__list {
 .chat-plan__caption > span {
   display: grid;
   place-items: center;
+  /* 라디오 표시는 컨트롤이라 검토 질문의 라디오와 같은 진하기를 쓴다. */
   border: 1px solid var(--jippin-brand-copy);
   width: 20px;
   height: 20px;
@@ -2641,7 +2602,6 @@ details .chat-activity__list {
 .chat-plan__caption {
   font-size: var(--mantine-font-size-sm);
   gap: calc(var(--mantine-spacing-xs) / 2);
-  padding-right: calc(44px - var(--mantine-spacing-xs));
 }
 
 .chat-plan__choice [aria-checked='true'] .chat-plan__caption > span {
@@ -2668,59 +2628,69 @@ details .chat-activity__list {
   min-width: 0;
 }
 
+/* 비교 타일은 누르면 선택이라, 크게 보기는 그림 오른쪽 위 44px 버튼으로 따로 둔다.
+   보이는 모양은 촬영 예시와 같은 칩 하나다. */
 .chat-plan__enlarge {
   position: absolute;
+  top: var(--mantine-spacing-xs);
   right: var(--mantine-spacing-xs);
-  bottom: var(--mantine-spacing-xs);
-  justify-content: center;
-  padding: 0 var(--mantine-spacing-xs);
-  min-width: 44px;
-  border: 1px solid var(--jippin-brand-border);
-  border-radius: var(--mantine-radius-md);
-  background: var(--jippin-brand-surface-alt);
-  color: var(--mantine-color-jippin-7);
-  font-size: var(--mantine-font-size-sm);
-  cursor: zoom-in;
-}
-
-.chat-plan__choice .chat-plan__enlarge {
-  right: 0;
-  border: 0;
-  background: transparent;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
   padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
 }
 
+.chat-plan__enlarge:disabled {
+  display: none;
+}
+
+.chat-plan__enlarge .a2ui-sample__zoom {
+  position: static;
+}
+
+/* 한 장일 때는 상자 없이 그림 자체가 크게 보기 버튼이다. 경계는 그림의 실선 하나뿐. */
 .chat-plan__single {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mantine-radius-md);
+  background: none;
+  color: var(--jippin-brand-ink);
+  font: inherit;
+  text-align: start;
   cursor: zoom-in;
-  padding-bottom: calc(44px + var(--mantine-spacing-xs));
+}
+
+.chat-plan__single:disabled {
+  cursor: default;
+}
+
+.chat-plan__single:focus-visible {
+  outline: 2px solid var(--jippin-brand-primary);
+  outline-offset: 2px;
 }
 
 .chat-plan__single .chat-plan__picture {
+  position: relative;
   width: 100%;
   max-height: min(29dvh, 22rem);
+  border: 1px solid var(--jippin-brand-border);
+}
+
+.chat-plan__single .chat-plan__caption {
+  min-height: 0;
+  padding-top: var(--mantine-spacing-xs);
+  color: var(--jippin-brand-copy);
 }
 
 .chat-plan__choice .chat-plan__picture {
   width: 100%;
   max-height: 32dvh;
-}
-
-.chat-plan__viewer {
-  max-height: 65dvh;
-  overflow: auto;
-}
-
-.chat-plan__viewer img {
-  display: block;
-  width: 100%;
-  max-height: 65dvh;
-  object-fit: contain;
-}
-
-.chat-plan__viewer img[data-zoom] {
-  max-height: none;
-  max-width: none;
-  width: 200%;
 }
 
 @media (min-width: 48em) {
@@ -2760,7 +2730,7 @@ details .chat-activity__list {
   }
 
   .chat-plan__choice .chat-plan__enlarge {
-    bottom: var(--mantine-spacing-sm);
+    top: var(--mantine-spacing-sm);
     right: var(--mantine-spacing-sm);
   }
 
@@ -2778,31 +2748,8 @@ details .chat-activity__list {
   }
 }
 
-.chat-plan__previews .a2ui-sample:focus-visible {
-  outline-offset: 0;
-}
-
 .chat-root .mantine-Input-input:disabled {
   opacity: 1;
-}
-
-.chat-plan-dialog__title {
-  font-size: var(--mantine-font-size-lg);
-  color: var(--jippin-brand-ink);
-  font-weight: 600;
-}
-
-.chat-plan-dialog__body {
-  padding-bottom: calc(var(--mantine-spacing-lg) + env(safe-area-inset-bottom, 0px));
-}
-
-.chat-plan-pan {
-  cursor: grab;
-  user-select: none;
-}
-
-.chat-plan-pan:active {
-  cursor: grabbing;
 }
 
 @media (min-width: 62em) {
@@ -2827,7 +2774,7 @@ details .chat-activity__list {
 
 .chat-address .mantine-TextInput-input {
   font-size: var(--mantine-font-size-lg);
-  border-color: var(--jippin-brand-copy);
+  border-color: var(--jippin-brand-border);
   color: var(--jippin-brand-ink);
 }
 
@@ -2890,10 +2837,8 @@ details .chat-activity__list {
   color: var(--jippin-brand-copy);
 }
 
-.a2ui-option__index,
 .a2ui-option__chevron {
   flex: none;
-  font-variant-numeric: tabular-nums;
   color: var(--jippin-brand-primary);
 }
 
@@ -3123,7 +3068,7 @@ details .chat-activity__list {
 .chat-consult input,
 .chat-consult textarea {
   min-height: 48px;
-  border-color: var(--jippin-brand-copy);
+  border-color: var(--jippin-brand-border);
 }
 
 .chat-consult .mantine-InputWrapper-error {
@@ -3198,6 +3143,10 @@ details .chat-activity__list {
 .consult-receipt svg,
 .consult-timing svg {
   flex: none;
+}
+
+.consult-receipt > h3 svg {
+  color: var(--mantine-color-success-6);
 }
 
 .consult-timing {
@@ -3321,7 +3270,7 @@ details .chat-activity__list {
   padding: 18px;
   min-height: 68px;
   border: 1.5px solid var(--jippin-brand-border);
-  border-radius: 16px;
+  border-radius: var(--mantine-radius-lg);
   background: var(--jippin-brand-surface-alt, #ffffff);
   text-align: left;
   cursor: pointer;
@@ -3355,7 +3304,7 @@ details .chat-activity__list {
   width: 46px;
   height: 46px;
   flex-shrink: 0;
-  border-radius: 13px;
+  border-radius: var(--mantine-radius-md);
   color: var(--jippin-brand-primary);
   background: var(--mantine-color-jippin-0);
 }
@@ -3425,7 +3374,7 @@ details .chat-activity__list {
   align-items: flex-start;
   gap: 12px;
   padding: 16px;
-  border-radius: 14px;
+  border-radius: var(--mantine-radius-lg);
   border: 1px solid var(--jippin-brand-border);
   background: var(--jippin-brand-surface);
 }
@@ -3669,7 +3618,7 @@ details .chat-activity__list {
   background: var(--jippin-brand-surface-alt, #ffffff);
   color: var(--jippin-brand-copy);
   font-size: 1.625rem;
-  font-weight: 800;
+  font-weight: 700;
   cursor: pointer;
   transition:
     border-color 140ms ease,
@@ -3840,7 +3789,7 @@ details .chat-activity__list {
 /* ------------------------------------------------------------------
    도면 요청 카드 — 단위세대 평면도 예시 안내 (components/a2ui/cards/FloorplanSampleGuide)
    썸네일 2장(클릭 → 확대·핀치줌 라이트박스) + 촬영 안내. 색·간격은 토큰만 쓰고,
-   radius 는 드롭존과 같은 12px/8px 티어를 재사용한다(새 티어 발명 금지, AGENTS.md §4.8.1).
+   radius 는 컨트롤 티어(md) 토큰만 쓴다(새 티어 발명 금지, AGENTS.md §4.8.1).
    ------------------------------------------------------------------ */
 .a2ui-samples__grid {
   display: grid;
@@ -3851,19 +3800,23 @@ details .chat-activity__list {
 }
 
 /* 썸네일 전체가 하나의 버튼 — 터치 타깃은 자연히 ≥44px. 커서(zoom-in)와 우하단
-   확대 칩이 "누르면 커진다" 어포던스를 함께 준다(색·커서 단독 아님). */
+   확대 칩이 "누르면 커진다" 어포던스를 함께 준다(색·커서 단독 아님).
+   누를 수 없는 비교 예시(div)에는 커서·hover 강조를 주지 않는다. */
 .a2ui-sample {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--mantine-spacing-xs);
   min-width: 0;
   padding: 0;
   border: 0;
   background: none;
   text-align: left;
-  cursor: zoom-in;
-  border-radius: 12px;
+  border-radius: var(--mantine-radius-md);
   color: var(--jippin-brand-copy);
+}
+
+button.a2ui-sample {
+  cursor: zoom-in;
 }
 
 .a2ui-sample__frame {
@@ -3872,7 +3825,7 @@ details .chat-activity__list {
   aspect-ratio: 3 / 2;
   overflow: hidden;
   border: 1px solid var(--jippin-brand-border);
-  border-radius: 12px;
+  border-radius: var(--mantine-radius-md);
   /* 이미지가 도착하기 전 자리 표시 — 드롭존과 같은 옅은 표면색(흰 빈 상자로 보이지 않게). */
   background: var(--jippin-brand-surface);
   transition:
@@ -3880,15 +3833,14 @@ details .chat-activity__list {
     box-shadow 130ms ease;
 }
 
-.a2ui-sample:hover .a2ui-sample__frame,
-.a2ui-sample:focus-visible .a2ui-sample__frame {
+button.a2ui-sample:hover .a2ui-sample__frame {
   border-color: var(--jippin-brand-professional);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--jippin-brand-professional) 22%, transparent);
 }
 
-/* 포커스 링은 프레임(box-shadow)이 대신 그린다 — 버튼 기본 outline 과 겹치지 않게. */
-.a2ui-sample:focus-visible {
-  outline: none;
+button.a2ui-sample:focus-visible {
+  outline: 2px solid var(--jippin-brand-primary);
+  outline-offset: 2px;
 }
 
 .a2ui-sample__img {
@@ -3900,15 +3852,15 @@ details .chat-activity__list {
 
 .a2ui-sample__zoom {
   position: absolute;
-  right: 6px;
-  bottom: 6px;
+  right: var(--mantine-spacing-xs);
+  bottom: var(--mantine-spacing-xs);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: 8px;
-  color: var(--jippin-brand-professional);
-  background: color-mix(in srgb, var(--jippin-brand-surface-alt, #ffffff) 88%, transparent);
+  border-radius: var(--mantine-radius-md);
+  color: var(--jippin-brand-ink);
+  background: var(--jippin-brand-surface-alt);
   border: 1px solid var(--jippin-brand-border);
 }

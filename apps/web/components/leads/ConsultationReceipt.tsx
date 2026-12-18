@@ -57,7 +57,7 @@ export function ConsultationReceipt({ receipt, titleId }: { receipt: Receipt; ti
   useEffect(() => { ref.current?.focus(); }, []);
   return (
     <div className="consult-receipt" role="status">
-      <Text component="h3" id={titleId} ref={ref} tabIndex={-1} fw={600} size="md">
+      <Text component="h3" id={titleId} ref={ref} tabIndex={-1} fw={600} size="lg" lh={1.5}>
         <IconCircleCheck size={20} aria-hidden /> 상담을 신청했어요
       </Text>
       <Text size="sm">영업일 기준 1일 안에 전화드려요.</Text>

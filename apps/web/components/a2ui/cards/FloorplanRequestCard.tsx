@@ -476,7 +476,7 @@ function SessionPlanRequest({ payload }: { payload: FloorplanRequestPayload }) {
                   다 올라가면 벽과 창호를 자동으로 찾아요.
                 </Text>
               )}
-              {error && <Text id={errorId} role="alert" size="sm" c="danger.7">{error}</Text>}
+              {error && <Text id={errorId} role="alert" size="sm" c="danger.8">{error}</Text>}
               <div className="chat-photo__pair" data-file={file ? true : undefined}>
                 <FloorplanDropInput
                   instant
