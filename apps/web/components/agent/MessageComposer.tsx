@@ -163,11 +163,11 @@ export function MessageComposer({
         disabled={disabled || (busy && (!canStop || stopping))}
         loading={busy && (!canStop || stopping)}
         onClick={canStop ? onStop : submit}
-        radius="md"
-        size={44}
+        radius="xl"
+        size={32}
         variant="filled"
       >
-        {canStop ? <IconPlayerStopFilled size={20} aria-hidden /> : <IconArrowUp size={20} aria-hidden />}
+        {canStop ? <IconPlayerStopFilled size={14} aria-hidden /> : <IconArrowUp size={18} aria-hidden />}
       </ActionIcon>
     </Box>
   );

@@ -1,7 +1,7 @@
 'use client';
 
 import { Button, VisuallyHidden } from '@mantine/core';
-import { IconAlertTriangle, IconCheck, IconChevronDown, IconCircle, IconClock } from '@tabler/icons-react';
+import { IconAlertTriangle, IconCheck, IconChevronDown, IconCircle } from '@tabler/icons-react';
 
 import type { ChatActivityStep } from '@/components/a2ui';
 import type { PlanTodo } from '@/lib/agent/useAgentStream';
@@ -33,7 +33,7 @@ function WorkList({ steps, planned }: { steps: ChatActivityStep[]; planned: Plan
         <li key={id} data-state={status}>
           {status === 'succeeded' ? <IconCheck size={17} aria-hidden />
             : status === 'failed' ? <IconAlertTriangle size={17} aria-hidden />
-            : <IconClock size={17} aria-hidden />}
+            : <span className="chat-spinner" aria-hidden />}
           <span>
             <VisuallyHidden>{status === 'succeeded' ? '완료' : status === 'failed' ? '실패' : '진행 중'} </VisuallyHidden>
             {text}
@@ -42,7 +42,7 @@ function WorkList({ steps, planned }: { steps: ChatActivityStep[]; planned: Plan
       ))}
       {planned.map(({ content, status }, index) => (
         <li key={index} data-state={status === 'pending' ? 'pending' : 'started'}>
-          {status === 'pending' ? <IconCircle size={16} aria-hidden /> : <IconClock size={17} aria-hidden />}
+          {status === 'pending' ? <IconCircle size={16} aria-hidden /> : <span className="chat-spinner" aria-hidden />}
           <span>{status === 'pending' ? '예정' : '진행 중'} · {content}</span>
         </li>
       ))}

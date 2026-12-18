@@ -126,7 +126,6 @@ describe('사전검토 대화', () => {
     expect(summary?.querySelector('summary')?.textContent).toBe('작업 2개 중 1개를 마치지 못했어요');
     fireEvent.click(screen.getByRole('button', { name:'도면만 다시 분석' }));
     expect(mocks.send).toHaveBeenCalledExactlyOnceWith('도면을 첨부했어요. 분석해 주세요.');
-    expect(screen.getByRole('list', {name:'지금 검토하는 내용'}).textContent).toContain('가상로 10 1203호');
     view.unmount();
     render(<SessionChat sessionId="s" initialSession={{ ...initial, selected_floorplan_asset_id:'changed' }} />);
     expect(screen.queryByRole('button', {name:'도면만 다시 분석'})).toBeNull();
@@ -430,9 +429,9 @@ describe('사전검토 대화', () => {
     render(<SessionChat />);
     fireEvent.click(screen.getByRole('button', { name: /도면이 없어요/ }));
     await waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
-    // 세션 조회가 반영되면 입력창 위에 주소 칩이 나타난다.
-    expect((await screen.findByRole('list', { name: '지금 검토하는 내용' })).textContent).toBe('별빛아파트');
-    expect(input().placeholder).toBe('궁금한 점을 적어 주세요');
+    // 세션 조회가 반영되면 안내 문구가 바뀐다. 입력창 위에 칩은 두지 않는다.
+    await waitFor(() => expect(input().placeholder).toBe('궁금한 점을 적어 주세요'));
+    expect(screen.queryByRole('list', { name: '지금 검토하는 내용' })).toBeNull();
   });
 
   it('도면이 저장되어도 리포트가 준비되기 전까지는 리포트 링크를 보여 주지 않는다', async () => {
@@ -441,8 +440,8 @@ describe('사전검토 대화', () => {
       address_id: 'a1', selected_floorplan_asset_id: 'f', has_report: false
     });
     render(<SessionChat sessionId="s" />);
-    // 세션 조회가 반영되면 입력창 위에 도면 칩이 나타난다.
-    expect(await screen.findByText('첨부 도면')).toBeTruthy();
+    // 세션 조회가 반영될 때까지 기다린다(주소가 있으면 안내 문구가 바뀐다).
+    await waitFor(() => expect(input().placeholder).toBe('궁금한 점을 적어 주세요'));
     expect(screen.queryByText('리포트 보기')).toBeNull();
   });
 
