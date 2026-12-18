@@ -49,13 +49,80 @@ def test_unconfirmed_answer_never_becomes_a_fact(value, label):
     assert review.checked_answers(data, {**submission, "message": "다른 답"}) is None
 
 
-@pytest.mark.parametrize("key", ["scope", "boundary", "history"])
-def test_critical_note_is_acknowledged_and_cannot_authorize_verdict(key):
-    data, submission = form(
-        key, "note:도면으로 확인해 주세요", "도면으로 확인해 주세요", mandatory=True
-    )
+@pytest.mark.parametrize("key", ["boundary", "history"])
+@pytest.mark.parametrize(
+    "value,label",
+    [
+        ("_unsure", "잘 모르겠어요"),
+        ("note:도면으로 확인해 주세요", "도면으로 확인해 주세요"),
+    ],
+)
+def test_critical_unknown_is_handed_over_and_cannot_authorize_verdict(
+    key, value, label
+):
+    data, submission = form(key, value, label, mandatory=True)
     assert review.checked_answers(data, submission) is None
-    assert review._LABELS[key] in review.required_followup(data, submission)
+    followup = review.required_followup(data, submission)
+    assert review._LABELS[key] in followup
+    assert "선택지" not in followup and "판정하려면" not in followup
+    # The same unknown answer is accepted with the hand-over message the panel sends,
+    # and is rejected as a report request.
+    handed = {
+        **submission,
+        "message": submission["message"].rsplit("\n", 1)[0]
+        + "\n이 항목을 전문가와 확인하고 싶어요.",
+    }
+    assert review.required_followup(data, handed)
+    assert review.checked_answers(data, handed) is None
+    report = {
+        **submission,
+        "message": submission["message"].rsplit("\n", 1)[0]
+        + "\n이 내용으로 리포트를 만들어 주세요.",
+    }
+    assert review.required_followup(data, report) is None
+    assert review.checked_answers(data, report) is None
+
+
+@pytest.mark.parametrize(
+    "value,label",
+    [
+        ("_skip", "건너뜀"),
+        ("_unsure", "잘 모르겠어요"),
+        ("note:아직 못 정했어요", "아직 못 정했어요"),
+    ],
+)
+def test_unknown_scope_is_reviewed_conservatively_never_as_interior_work(value, label):
+    from src.services import rule_engine
+
+    data, submission = form("scope", value, label)
+    values = review.checked_answers(data, submission)
+    assert values is not None and "balcony_attached" not in values
+    assert review.required_followup(data, submission) is None
+    verdict = rule_engine.evaluate_judgment_values(
+        {**values, "wall_type": "NON_LOAD_BEARING", "wall_demolition_target": True}
+    )
+    assert verdict.verdict.value == "WARN"
+    assert verdict.to_contract_dict(evaluated_at=datetime.now(UTC))["additional_checks"]
+
+
+@pytest.mark.parametrize(
+    "value,label,attached",
+    [("expand", "발코니 확장", True), ("interior", "실내 벽만 철거", False)],
+)
+def test_answered_scope_still_decides_the_rule_path(value, label, attached):
+    data, submission = form("scope", value, label)
+    data["questions"][0]["options"] = [{"value": value, "label": label}]
+    assert review.checked_answers(data, submission)["balcony_attached"] is attached
+
+
+def test_window_boundary_still_decides_expansion_without_a_scope_question():
+    for value, label, attached in (
+        ("inner", "실내와 발코니 사이", True),
+        ("outer", "외부와 직접 닿는 창 포함", False),
+    ):
+        data, submission = form("boundary", value, label)
+        data["questions"][0]["options"] = [{"value": value, "label": label}]
+        assert review.checked_answers(data, submission)["balcony_attached"] is attached
 
 
 def test_only_model_evidence_bound_to_the_selected_wall():

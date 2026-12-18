@@ -1,10 +1,12 @@
 'use client';
 
-import { ActionIcon, Button, Group, Modal, Stack, Text, Title } from '@mantine/core';
-import { IconCheck, IconChevronLeft, IconChevronRight, IconPhotoOff, IconZoomIn, IconZoomOut } from '@tabler/icons-react';
+import { Button, Group, Stack, Text, Title } from '@mantine/core';
+import { IconCheck, IconPhotoOff, IconZoomIn } from '@tabler/icons-react';
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 
 import type { WorkSearchResult } from '@/lib/sessions/work-floorplans';
+
+import { PlanLightbox } from './PlanLightbox';
 
 type Props = {
   candidates: WorkSearchResult['candidates'];
@@ -27,7 +29,6 @@ export function WorkPlanChoices({
   const compare = candidates.length > 1;
   const [selected, setSelected] = useState<number | null>(compare ? null : 0);
   const [preview, setPreview] = useState<number | null>(null);
-  const [zoom, setZoom] = useState(false);
   const [help, setHelp] = useState(false);
   const [notice, setNotice] = useState('');
   const [images, setImages] = useState<Record<number, 'ready' | 'failed'>>({});
@@ -36,7 +37,8 @@ export function WorkPlanChoices({
   const wasHelping = useRef(false);
   const note = useId();
   const title = useId();
-  const previewItem = preview === null ? undefined : candidates[preview];
+  // 열리지 않는 미리보기는 크게 보기에서 뺀다. 카드가 이미 다시 불러오는 방법을 보여 준다.
+  const shown = candidates.map((_, i) => i).filter((i) => images[i] !== 'failed');
 
   useLayoutEffect(() => {
     if (help) edit.current?.focus();
@@ -64,11 +66,6 @@ export function WorkPlanChoices({
     buttons.current[next]?.focus();
   }
 
-  function show(i: number) {
-    setPreview(i);
-    setZoom(false);
-  }
-
   function confirm() {
     if (locked) return;
     if (selected === null) {
@@ -93,7 +90,7 @@ export function WorkPlanChoices({
         <Text>도면을 첨부하지 않았어요. 주소가 맞다면 전문가와 확인할 수 있어요.</Text>
         <Group gap="xs">
           <Button ref={edit} size="md" mih={48} disabled={locked} onClick={onEdit}>동·호수 수정</Button>
-          <Button size="md" mih={48} variant="outline" disabled={locked} onClick={onHelp}>전문가 상담</Button>
+          <Button size="md" mih={48} variant="outline" disabled={locked} onClick={onHelp}>전문가에게 물어보기</Button>
           <button className="chat-inline-link" type="button" disabled={locked}
             onClick={() => { setNotice(''); setHelp(false); }}>도면 다시 보기</button>
         </Group>
@@ -107,6 +104,7 @@ export function WorkPlanChoices({
     const metadata = [item.exclusive_area_m2 && '전용 ' + item.exclusive_area_m2 + '㎡', item.size_type].filter(Boolean).join(' · ');
     const checked = selected === index;
     const failed = images[index] === 'failed';
+    const zoom = <span className="a2ui-sample__zoom" aria-hidden><IconZoomIn size={16} /></span>;
     const image = (
       <span className="chat-plan__picture" aria-hidden>
         {failed ? <IconPhotoOff size={24} /> : (
@@ -115,16 +113,16 @@ export function WorkPlanChoices({
             onLoad={() => setImages((old) => ({ ...old, [index]: 'ready' }))}
             onError={() => setImages((old) => ({ ...old, [index]: 'failed' }))} />
         )}
+        {!compare && !failed && zoom}
       </span>
     );
     if (!compare) {
       return (
         <button className="chat-plan__single" type="button" aria-haspopup="dialog"
           ref={(el) => { buttons.current[index] = el; }} aria-label="도면 크게 보기"
-          disabled={locked} onClick={() => show(index)}>
+          disabled={locked || failed} onClick={() => setPreview(index)}>
           {image}
           {metadata && <span className="chat-plan__caption">{metadata}</span>}
-          <span className="chat-plan__enlarge"><IconZoomIn size={19} aria-hidden />크게 보기</span>
         </button>
       );
     }
@@ -140,8 +138,8 @@ export function WorkPlanChoices({
           </span>
         </button>
         <button type="button" className="chat-plan__enlarge" aria-haspopup="dialog"
-          aria-label={label(index) + ' 크게 보기'} disabled={locked} onClick={() => show(index)}>
-          <IconZoomIn size={20} aria-hidden />
+          aria-label={label(index) + ' 크게 보기'} disabled={locked || failed} onClick={() => setPreview(index)}>
+          {zoom}
         </button>
       </div>
     );
@@ -153,8 +151,8 @@ export function WorkPlanChoices({
   const actions = (
     <>
       {broken ? (
-        <Text c="danger.7" role="alert" size="sm">미리보기를 열지 못해 도면을 첨부하지 않았어요. 다시 불러와 주세요.</Text>
-      ) : notice && <Text c="danger.7" role="alert" id={note} size="sm">{notice}</Text>}
+        <Text c="danger.8" role="alert" size="sm">미리보기를 열지 못해 도면을 첨부하지 않았어요. 다시 불러와 주세요.</Text>
+      ) : notice && <Text c="danger.8" role="alert" id={note} size="sm">{notice}</Text>}
       <div className="chat-plan__answers">
         <Button size="md" mih={48} disabled={locked} aria-describedby={notice && !broken ? note : undefined}
           onClick={broken ? onRetry : confirm}>
@@ -205,40 +203,20 @@ export function WorkPlanChoices({
         </div>
       )}
 
-      <Modal opened={!!previewItem} onClose={() => setPreview(null)} size="xl" centered
-        title={preview === null ? '' : '준공' + label(preview) + (compare ? ' / ' + candidates.length : '')}
-        classNames={{ title: 'chat-plan-dialog__title', body: 'chat-plan-dialog__body' }}
-        transitionProps={{ duration: 0, exitDuration: 0 }} closeButtonProps={{ 'aria-label': '닫기', size: 44 }}>
-        {preview !== null && previewItem && (
-          <Stack gap="xs">
-            {images[preview] === 'failed' ? (
-              <Text role="alert">미리보기를 열지 못했어요. 닫고 도면을 다시 불러와 주세요.</Text>
-            ) : (
-              <div key={preview} className="chat-plan__viewer" tabIndex={zoom ? 0 : undefined}
-                role="region" aria-label="평면도 미리보기">
-                {/* eslint-disable-next-line @next/next/no-img-element -- 확대창에서도 세션 전용 이미지만 사용 */}
-                <img alt={'준공' + label(preview) + ' 미리보기'} src={source(previewItem.preview_base64)}
-                  data-zoom={zoom || undefined} onError={() => setImages((old) => ({ ...old, [preview]: 'failed' }))} />
-              </div>
-            )}
-            <Group justify={compare ? 'space-between' : 'center'} gap={0} wrap="nowrap">
-              {compare && <ActionIcon size={44} variant="subtle" aria-label="이전 도면"
-                onClick={() => show((preview + candidates.length - 1) % candidates.length)}>
-                <IconChevronLeft size={20} />
-              </ActionIcon>}
-              {images[preview] !== 'failed' && (
-                <Button size="sm" mih={44} variant="subtle" px="xs"
-                  leftSection={zoom ? <IconZoomOut size={18} /> : <IconZoomIn size={18} />}
-                  onClick={() => setZoom(!zoom)}>{zoom ? '한눈에 보기' : '확대해서 보기'}</Button>
-              )}
-              {compare && <ActionIcon size={44} variant="subtle" aria-label="다음 도면"
-                onClick={() => show((preview + 1) % candidates.length)}>
-                <IconChevronRight size={20} />
-              </ActionIcon>}
-            </Group>
-          </Stack>
-        )}
-      </Modal>
+      <PlanLightbox
+        slides={shown.map((i) => ({
+          src: source(candidates[i]!.preview_base64),
+          alt: '준공' + label(i) + ' 미리보기',
+          title: compare ? label(i) + ' / ' + candidates.length : undefined
+        }))}
+        index={preview === null ? -1 : shown.indexOf(preview)}
+        onClose={() => setPreview(null)}
+        onIndexChange={(i) => setPreview(shown[i] ?? null)}
+        onImageError={() => {
+          if (preview !== null) setImages((old) => ({ ...old, [preview]: 'failed' }));
+          setPreview(null);
+        }}
+      />
     </div>
   );
 }

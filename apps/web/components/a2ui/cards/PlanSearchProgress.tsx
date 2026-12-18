@@ -32,7 +32,7 @@ export function PlanSearchProgress({ target, typicalWait, sampleCount, register,
   return (
     <Stack className="chat-plan__lookup" gap="md">
       <div role="status" aria-live="polite">
-        <Title order={2}>
+        <Title order={3}>
           {delayed ? '생각보다 오래 걸리고 있어요' : target + ' 준공도면을 찾고 있어요'}
         </Title>
         <ol className="chat-plan__steps">
@@ -40,7 +40,7 @@ export function PlanSearchProgress({ target, typicalWait, sampleCount, register,
           <li aria-current="step"><IconSearch size={18} aria-hidden />{noDong ? '같은 라인 도면 찾는 중' : '같은 동·라인 도면 찾는 중'}</li>
           <li><RegisterIcon size={18} aria-hidden />{registerStep(register, unitKnown)}</li>
         </ol>
-        {typicalWait && sampleCount ? <Text size="sm">최근 도면 준비 {sampleCount}건의 대기시간 중앙값은 {typicalWait}초예요.</Text> : null}
+        {typicalWait && sampleCount ? <Text size="sm" c="var(--jippin-brand-copy)">보통 {typicalWait}초쯤 걸려요.</Text> : null}
       </div>
       {delayed && onUpload ? (
         <>

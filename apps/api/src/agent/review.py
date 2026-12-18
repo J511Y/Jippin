@@ -98,7 +98,9 @@ _EVIDENCE_KEYS = (
     "register_supplement",
 )
 _PARAMS = rule_engine.BASELINE_RULESET.parameters
-_CONSERVATIVE_QUESTIONS = {"floor", "sprinkler", "window", "stairs", "escape"}
+# Unknown answers to these are never facts: the rule engine fills its conservative
+# defaults and lists them to confirm. An unknown scope is reviewed as an expansion.
+_CONSERVATIVE_QUESTIONS = {"scope", "floor", "sprinkler", "window", "stairs", "escape"}
 
 
 def _unconfirmed_label(value: str) -> str | None:
@@ -472,7 +474,7 @@ def required_followup(
     if parsed:
         for key, value in parsed["choices"].items():
             if key not in _CONSERVATIVE_QUESTIONS and _unconfirmed_label(value):
-                return f"{_LABELS[key]} 답변을 남겼어요. 판정하려면 이 항목을 선택지에서 확인하거나 전문가에게 문의해 주세요."
+                return f"{_LABELS[key]} 답변을 남겼어요. 이 항목은 전문가와 함께 확인할 수 있어요."
     return None
 
 
@@ -504,10 +506,14 @@ def checked_answers(
         values["window_demolition_boundary"] = (
             "BALCONY_BOUNDARY" if choices["boundary"] == "inner" else "EXTERIOR"
         )
-    values["balcony_attached"] = (
-        choices.get("scope") == "expand"
-        or values.get("window_demolition_boundary") == "BALCONY_BOUNDARY"
-    )
+    # An unknown scope stays absent (None). Never default it to interior work,
+    # which would skip the fire-safety rules of a balcony expansion.
+    if "scope" in choices:
+        values["balcony_attached"] = choices["scope"] == "expand"
+    elif "window_demolition_boundary" in values:
+        values["balcony_attached"] = (
+            values["window_demolition_boundary"] == "BALCONY_BOUNDARY"
+        )
     if floor is not None:
         values["floor_count"] = floor
     if "sprinkler" in choices:

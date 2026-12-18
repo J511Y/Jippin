@@ -198,7 +198,7 @@ describe('현재 워크 첨부와 대화 복원', () => {
 
   it('검출된 벽과 창호가 없으면 버튼을 눌렀을 때만 상담 대화를 연다', () => {
     const view = render(restored([reply], {}, 'work', true));
-    const consult = () => screen.getByRole('button', { name: '전문가 상담' }) as HTMLButtonElement;
+    const consult = () => screen.getByRole('button', { name: '전문가에게 물어보기' }) as HTMLButtonElement;
     expect(consult().disabled).toBe(true);
     view.rerender(restored([reply]));
     expect(send).not.toHaveBeenCalled();
@@ -206,7 +206,7 @@ describe('현재 워크 첨부와 대화 복원', () => {
     expect(send).toHaveBeenCalledOnce();
     expect(send).toHaveBeenCalledWith('전문가 확인을 받고 싶어요.');
     view.rerender(restored([{ ...reply, dynamics: [{ kind: 'consultation-handoff', payload: {} }] }]));
-    expect(screen.queryByRole('button', { name: '전문가 상담' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '전문가에게 물어보기' })).toBeNull();
     expect(screen.queryByText('사진 고르기')).toBeNull();
   });
 
@@ -223,7 +223,7 @@ describe('현재 워크 첨부와 대화 복원', () => {
     { has_report: true }
   ])('분석 중이거나 다른 검토 단계가 있으면 상담을 중복 제안하지 않는다 %j', (fields) => {
     render(restored([reply], fields));
-    expect(screen.queryByRole('button', { name: '전문가 상담' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '전문가에게 물어보기' })).toBeNull();
   });
 
   it.each([
@@ -236,7 +236,7 @@ describe('현재 워크 첨부와 대화 복원', () => {
   ])('세션·첨부를 확정할 수 없으면 도면 버튼과 상담을 만들지 않는다 %j', (fields) => {
     render(restored([reply], fields));
     expect(screen.queryByRole('button', { name: '도면 보기' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '전문가 상담' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '전문가에게 물어보기' })).toBeNull();
     expect(search).not.toHaveBeenCalled();
   });
 });

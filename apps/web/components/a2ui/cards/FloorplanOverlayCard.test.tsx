@@ -204,12 +204,16 @@ describe('도면의 선택 안내', () => {
     expect(view.getByText('철거하고 싶은 벽을 눌러 주세요')).toBeTruthy();
     expect(group.contains(wall)).toBe(true);
     expect(group.contains(zoom)).toBe(false);
+    const reset = view.getByRole('button', { name: '원래 크기로' });
+    expect(reset.getAttribute('aria-disabled')).toBe('true');
+    expect(reset).toHaveProperty('disabled', false);
     expect(view.queryByText(/고를 수 없어요/)).toBeNull();
     expect(view.queryByText(/바깥 공기/)).toBeNull();
     fireEvent.keyDown(wall, { key: 'Enter' });
     expect(wall.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(zoom);
     expect(view.getByText('140%')).toBeTruthy();
+    expect(reset.hasAttribute('aria-disabled')).toBe(false);
     expect(wall.getAttribute('aria-pressed')).toBe('true');
     fireEvent.keyDown(wall, { key: ' ' });
     expect(wall.getAttribute('aria-pressed')).toBe('false');

@@ -29,13 +29,13 @@ const form: Extract<ReviewForm, {status:'questions'}> = {
   ]
 };
 
-function panel(review: ReviewForm | null, changes: Record<string, unknown> = {}) {
+function panel(review: ReviewForm | null, changes: Record<string, unknown> = {}, announce = false) {
   return (
     <ChatActionsProvider value={{
       sessionId:'session', busy:false, sendMessage:send,
       session:{ ...session, review_form: review, ...changes } as SessionResponse
     }}>
-      <ReviewPanel />
+      <ReviewPanel announce={announce} />
     </ChatActionsProvider>
   );
 }
@@ -53,14 +53,15 @@ describe('대장 확인과 선택 부위 검토', () => {
     resolveAnswer.mockResolvedValue(null);
     render(panel({ ...form, questions: form.questions.map(q => ({ ...q, allow_unconfirmed: q.key !== 'boundary' })) }));
     choose('실내와 발코니 사이');
-    choose('건너뛰기');
+    expect(screen.queryByText('건너뛰기')).toBeNull();
+    choose('잘 모르겠어요');
     fireEvent.click(screen.getByRole('radio', { name: '직접 적을게요' }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '확인이 필요해요' } });
     choose('다음');
     await screen.findByRole('button',{name:'리포트 만들기'});
     choose('리포트 만들기');
-    expect(send).toHaveBeenCalledWith(expect.stringContaining('스프링클러 건너뜀'), expect.any(Function),
-      { review: { revision: 'where', answers: { boundary: 'inner', sprinkler: '_skip', stairs: 'note:확인이 필요해요' } } });
+    expect(send).toHaveBeenCalledWith(expect.stringContaining('스프링클러 잘 모르겠어요'), expect.any(Function),
+      { review: { revision: 'where', answers: { boundary: 'inner', sprinkler: '_unsure', stairs: 'note:확인이 필요해요' } } });
   });
 
   it('직접 적은 창호 위치를 다시 고르지 않고 판정에 반영한다', async () => {
@@ -145,15 +146,19 @@ describe('대장 확인과 선택 부위 검토', () => {
       { review:{revision:'where',answers:{boundary:'outer'}} });
   });
 
-  it('불명확하거나 도면과 상충하는 답을 리포트로 확정하지 않는다', () => {
+  it('도면과 상충하는 답은 리포트로 확정하지 않고, 모른다는 답은 되묻지 않고 전문가 확인으로 넘긴다', () => {
     const view = render(panel({...form,extrinsic_window:true}));
     choose('실내와 발코니 사이');
     noReport();
     choose('다시 답하기'); choose('잘 모르겠어요');
     noReport();
     expect(send).not.toHaveBeenCalled();
-    choose('전문가에게 물어보기');
-    expect(send).toHaveBeenCalledWith('전문가 확인을 받고 싶어요.');
+    expect(screen.getByRole('heading', { name: '모르는 항목은 전문가와 확인할게요' })).toBeTruthy();
+    expect(screen.queryByText('답변 보완하기')).toBeNull();
+    expect(screen.queryByText(/확인이 필요해요/)).toBeNull();
+    choose('전문가 상담 이어가기');
+    expect(send).toHaveBeenCalledWith('창호 잘 모르겠어요\n이 항목을 전문가와 확인하고 싶어요.', expect.any(Function),
+      { review: { revision: 'where', answers: { boundary: '_unsure' } } });
     view.rerender(panel({status:'hold',message:'전유부 확인 필요'}));
     expect(screen.getByText('전유부 확인 필요')).toBeTruthy();
     noReport();
@@ -234,25 +239,86 @@ describe('지금 필요한 질문', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('건너뛴 필수 항목은 독립적인 질문 뒤에 다시 확인하고 한꺼번에 제출한다', () => {
-    render(panel({ ...form, questions: [...form.questions, {
-      key:'history', label:'허가 이력', title:'같은 부위인가요?', when:{},
+  it('모른다고 답한 필수 항목 뒤에도 남은 질문을 이어가고, 답을 고치면 리포트로 제출한다', () => {
+    render(panel({ ...form, questions: [...form.questions.map(q => ({ ...q, allow_unconfirmed: q.key !== 'boundary' })), {
+      key:'history', label:'허가 이력', title:'같은 부위인가요?', when:{}, allow_unconfirmed:false,
       options:[{value:'different', label:'다른 부위예요'}]
     }] }));
-    choose('건너뛰기');
+    choose('잘 모르겠어요');
     expect(screen.getByText('같은 부위인가요?')).toBeTruthy();
     choose('다른 부위예요');
     noReport();
     expect(send).not.toHaveBeenCalled();
-    choose('남은 질문 보기');
-    choose('바깥 창');
-    expect(screen.getByText('다른 부위예요')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '전문가 상담 이어가기' })).toBeTruthy();
     choose('창호 수정');
     choose('바깥 창');
     expect(screen.getByText('다른 부위예요')).toBeTruthy();
     choose('리포트 만들기');
     expect(send).toHaveBeenCalledWith('창호 바깥 창 · 허가 이력 다른 부위예요\n이 내용으로 리포트를 만들어 주세요.',
-      expect.any(Function), {review:{revision:'where', answers:{history:'different',boundary:'outer'}}});
+      expect.any(Function), {review:{revision:'where', answers:{boundary:'outer',history:'different'}}});
+  });
+
+  it('읽지 않은 창호가 있으면 모른다는 답을 도면 확인으로 한 번 넘기고, 그래도 모르면 그대로 받는다', async () => {
+    render(panel({ ...form, unread_window_ids: ['a'], questions: [{ ...form.questions[0]!, allow_unconfirmed: false }] }));
+    choose('잘 모르겠어요');
+    expect(send).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledWith('선택한 위치를 도면에서 확인해 주세요.', expect.any(Function));
+    expect(screen.getByText('어느 창인가요?')).toBeTruthy();
+    await waitFor(() => expect((screen.getByRole('button', { name: '다음' }) as HTMLButtonElement).disabled).toBe(false));
+    choose('다음');
+    expect(send).toHaveBeenCalledOnce();
+    expect(screen.getByRole('button', { name: '전문가 상담 이어가기' })).toBeTruthy();
+  });
+
+  it('도면을 다시 읽어 검토 항목이 새로 와도 모른다는 답을 두 번 도면 확인으로 넘기지 않는다', async () => {
+    const unread = { ...form, unread_window_ids: ['a'], questions: [{ ...form.questions[0]!, allow_unconfirmed: false }] };
+    const view = render(panel(unread));
+    choose('잘 모르겠어요');
+    expect(send).toHaveBeenCalledOnce();
+    await waitFor(() => expect((screen.getByRole('button', { name: '다음' }) as HTMLButtonElement).disabled).toBe(false));
+    view.rerender(panel({ ...unread, revision: 'again' }));
+    choose('잘 모르겠어요');
+    expect(send).toHaveBeenCalledOnce();
+    expect(screen.getByRole('button', { name: '전문가 상담 이어가기' })).toBeTruthy();
+  });
+
+  it('모르겠다고 직접 적은 답은 되묻지 않고, 모호한 서술은 한 번만 안내한 뒤 그대로 받는다', async () => {
+    resolveAnswer.mockResolvedValue(null);
+    const view = render(panel({ ...form, questions: [{ ...form.questions[0]!, allow_unconfirmed: false }] }));
+    fireEvent.click(screen.getByRole('radio', { name: '직접 적을게요' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '잘 모르겠어요' } });
+    choose('다음');
+    await screen.findByRole('button', { name: '전문가 상담 이어가기' });
+    expect(screen.queryByRole('alert')).toBeNull();
+    choose('전문가 상담 이어가기');
+    expect(send).toHaveBeenCalledWith('창호 잘 모르겠어요\n이 항목을 전문가와 확인하고 싶어요.', expect.any(Function),
+      { review: { revision: 'where', answers: { boundary: 'note:잘 모르겠어요' } } });
+    view.rerender(panel({ ...form, revision: 'unsure', questions: [{ ...form.questions[0]!, allow_unconfirmed: false }] }));
+    fireEvent.click(screen.getByRole('radio', { name: '직접 적을게요' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '잘 모르는데요' } });
+    choose('다음');
+    await screen.findByRole('button', { name: '전문가 상담 이어가기' });
+    expect(screen.queryByRole('alert')).toBeNull();
+    view.rerender(panel({ ...form, revision: 'again', questions: [{ ...form.questions[0]!, allow_unconfirmed: false }] }));
+    fireEvent.click(screen.getByRole('radio', { name: '직접 적을게요' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '거실 쪽 큰 창이에요' } });
+    choose('다음');
+    expect((await screen.findByRole('alert')).textContent).toContain('창밖');
+    choose('다음');
+    await screen.findByRole('button', { name: '전문가 상담 이어가기' });
+  });
+
+  it('공사 범위를 모르면 보수적으로 가정한 리포트로 진행하고, 첫 질문에서 답 없이 리포트를 만들 수는 없다', () => {
+    render(panel({ ...form, questions: [
+      { key:'scope', label:'공사', title:'발코니 확장 공사인가요?', when:{}, allow_unconfirmed:true,
+        options:[{value:'expand',label:'발코니 확장'},{value:'interior',label:'실내 벽만 철거'}] },
+      { ...form.questions[1]!, when:{scope:'expand'}, allow_unconfirmed:true }
+    ] }));
+    expect(screen.queryByText('현재 정보로 리포트 만들기')).toBeNull();
+    choose('잘 모르겠어요');
+    choose('리포트 만들기');
+    expect(send).toHaveBeenCalledWith('공사 잘 모르겠어요\n이 내용으로 리포트를 만들어 주세요.', expect.any(Function),
+      { review: { revision: 'where', answers: { scope: '_unsure' } } });
   });
 
   it('직접 적은 내용은 사용자 요청으로만 보내고 실패해도 초안을 유지한다', async () => {
@@ -295,10 +361,14 @@ describe('지금 필요한 질문', () => {
   });
 
   it('검증한 값 중 0·없음과 미확인을 구분하고 동 없는 건물에는 세대수로 표시한다', () => {
-    render(panel(null,{
+    const done = {
       register_state:{status:'completed',verified:true,is_violation:false,permit_count:0,dong_households:null},
       address:{unit_ho:'1203',building_identity:{dong_absent:true}}
-    }));
+    };
+    // 대화가 다음으로 넘어가고 물을 것이 없으면 완료 안내가 입력창 위를 따라다니지 않는다.
+    const view = render(panel(null, done));
+    expect(view.container.querySelector('.chat-review')).toBeNull();
+    view.rerender(panel(null, done, true));
     fireEvent.click(screen.getByRole('button',{name:/건축물대장을 확인했어요/}));
     expect(screen.getByText('0건')).toBeTruthy();
     expect(screen.getByText('없음')).toBeTruthy();

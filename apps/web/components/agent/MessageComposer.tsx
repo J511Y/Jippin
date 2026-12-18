@@ -164,7 +164,7 @@ export function MessageComposer({
         loading={busy && (!canStop || stopping)}
         onClick={canStop ? onStop : submit}
         radius="md"
-        size={48}
+        size={44}
         variant="filled"
       >
         {canStop ? <IconPlayerStopFilled size={20} aria-hidden /> : <IconArrowUp size={20} aria-hidden />}

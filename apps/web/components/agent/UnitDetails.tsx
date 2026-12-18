@@ -157,7 +157,7 @@ export function UnitDetails({ revision, disabled, register = false, onUnchanged 
           ) : (
             <>
               <div className="chat-unit__fields" data-single={absent || undefined}>
-                {!absent && <TextInput ref={buildingInput} label="동" placeholder="예) 101" value={dong}
+                {!absent && <TextInput ref={buildingInput} label="동" placeholder="예: 101" value={dong}
                   rightSection={<span aria-hidden>동</span>} rightSectionPointerEvents="none"
                   maxLength={8} disabled={locked} autoFocus={!!onUnchanged} autoComplete="off" size="md"
                   enterKeyHint="next" error={activeError === 'dong'}
@@ -165,7 +165,7 @@ export function UnitDetails({ revision, disabled, register = false, onUnchanged 
                   onChange={(e) => { setDong(e.currentTarget.value); setError(null); }} />}
                 <TextInput ref={unitInput} label={lineOnly ? '라인' : '호수'}
                   rightSection={<span aria-hidden>{lineOnly ? '라인' : '호'}</span>}
-                  rightSectionPointerEvents="none" placeholder={lineOnly ? '예) 03' : '예) 1203'}
+                  rightSectionPointerEvents="none" placeholder={lineOnly ? '예: 03' : '예: 1203'}
                   maxLength={7} inputMode="numeric" value={lineOnly ? line : unit}
                   autoComplete="off" autoFocus={absent && !!onUnchanged} disabled={locked} size="md" enterKeyHint="done"
                   error={activeError === 'unit'}
@@ -173,7 +173,7 @@ export function UnitDetails({ revision, disabled, register = false, onUnchanged 
                   onChange={(e) => { (lineOnly ? setLine : setUnit)(e.currentTarget.value); setError(null); }} />
               </div>
               {(activeError === 'unit' || activeError === 'dong') ? (
-                <Text id={hintId} className="chat-unit__help" role="alert" c="danger.7" size="sm">
+                <Text id={hintId} className="chat-unit__help" role="alert" c="danger.8" size="sm">
                   {error?.message}
                 </Text>
               ) : !register && (
