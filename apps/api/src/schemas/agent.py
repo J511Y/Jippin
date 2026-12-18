@@ -99,6 +99,7 @@ class AgentMessageItem(BaseModel):
                 else [],
             }
         return row
+
     # 이 메시지에 속한 작업 내역(새로고침 뒤에도 답변과 함께 남는다). 없으면 빈 배열.
     activity: list[AgentActivityStep] = Field(default_factory=list)
 
