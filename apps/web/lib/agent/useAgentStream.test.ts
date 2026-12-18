@@ -132,6 +132,88 @@ it('에이전트가 답변에 붙인 이어서 물을 질문을 복원과 실시
   expect(last.activity).toBeUndefined();
 });
 
+describe('턴별 작업 내역', () => {
+  const idle = (messages: unknown[] = []) => (method: string, url: string) => {
+    if (url === `${BASE}/runs/active`) return notActive();
+    if (url.startsWith(`${BASE}/messages`)) return json({ messages });
+    return unexpected(method, url);
+  };
+
+  it('새로고침하면 저장된 작업을 그 답변에 고객 문구로 복원하고 내부 단계는 숨긴다', async () => {
+    installFetch(idle([
+      { id: 'ask', role: 'user', content: '우리 집 주소예요.' },
+      { id: 'reply', role: 'assistant', content: '주소를 확인하지 못했어요.', activity: [
+        { id: 'a', tool: 'search_address', status: 'succeeded' },
+        { id: 'b', tool: 'emit_address_candidates', status: 'succeeded' },
+        { id: 'c', tool: 'suggest_followups', status: 'succeeded' },
+        { id: 'd', tool: 'some_future_tool', status: 'failed' },
+        { id: 'e', tool: 'confirm_address', status: 'failed' }
+      ] },
+      { id: 'plain', role: 'assistant', content: '안녕하세요.', activity: [
+        { id: 'f', tool: 'write_todos', status: 'succeeded' }
+      ] }
+    ]));
+    const { result } = renderHook(() => useAgentStream('s1'));
+    await waitFor(() => expect(result.current.historyState).toBe('ready'));
+    const [ask, replied, plain] = result.current.messages;
+    expect(ask?.activity).toBeUndefined();
+    expect(replied?.activity).toEqual([
+      { id: 'a', status: 'succeeded', text: '주소 검색을 마쳤어요' },
+      { id: 'e', status: 'failed', text: '주소 확인 단계를 마치지 못했어요' }
+    ]);
+    // 고객에게 보일 작업이 없던 턴에는 아무것도 붙이지 않는다.
+    expect(plain?.activity).toBeUndefined();
+    expect(JSON.stringify(result.current.messages)).not.toMatch(/confirm_address|some_future_tool/);
+  });
+
+  it('끝난 단계만 답변에 붙이고 아직 도는 단계는 다음 답변으로 넘긴다', async () => {
+    installFetch((method, url) => {
+      if (url === `${BASE}/runs`) return sse([
+        { type: 'tool_step', seq: 1, tool_name: 'search_address', status: 'started' },
+        { type: 'tool_step', seq: 2, tool_name: 'search_address', status: 'succeeded' },
+        { type: 'tool_step', seq: 3, tool_name: 'suggest_followups', status: 'started' },
+        { type: 'tool_step', seq: 4, tool_name: 'confirm_address', status: 'started' },
+        { type: 'message', seq: 5, role: 'assistant', content: '확인해 볼게요.', message_id: 'm1' },
+        { type: 'tool_step', seq: 6, tool_name: 'confirm_address', status: 'failed', error_code: 'ADDRESS_NOT_CONFIRMED' },
+        { type: 'message', seq: 7, role: 'assistant', content: '확인하지 못했어요.', message_id: 'm2' },
+        { type: 'done', seq: 8, run_status: 'succeeded' }
+      ], 'run');
+      return idle()(method, url);
+    });
+    const { result } = renderHook(() => useAgentStream('s1'));
+    await waitFor(() => expect(result.current.historyState).toBe('ready'));
+    await act(() => result.current.send('주소 찾아 주세요'));
+    const [, first, second] = result.current.messages;
+    expect(first?.activity?.map((s) => [s.status, s.text])).toEqual([['succeeded', '주소 검색을 마쳤어요']]);
+    expect(second?.activity?.map((s) => [s.status, s.text])).toEqual([['failed', '주소 확인 단계를 마치지 못했어요']]);
+    expect(result.current.activity).toEqual([]);
+  });
+
+  it('답변 없이 끝난 요청이 마친 작업은 다음 질문을 보내도 그 입력 아래에 남는다', async () => {
+    installFetch((method, url, n) => {
+      if (url === `${BASE}/runs`) return n === 1 ? sse([
+        { type: 'tool_step', seq: 1, tool_name: 'search_address', status: 'started' },
+        { type: 'tool_step', seq: 2, tool_name: 'search_address', status: 'succeeded' },
+        { type: 'tool_step', seq: 3, tool_name: 'segment_floorplan', status: 'started' },
+        { type: 'error', seq: 4, error_code: 'AGENT_RUN_TIMEOUT' },
+        { type: 'done', seq: 5, run_status: 'failed' }
+      ], 'first') : reply('answer', '다시 확인했어요.', 'second');
+      return idle()(method, url);
+    });
+    const { result } = renderHook(() => useAgentStream('s1'));
+    await waitFor(() => expect(result.current.historyState).toBe('ready'));
+    await act(() => result.current.send('첫 질문'));
+    expect(result.current.activity.map((s) => s.status)).toEqual(['succeeded', 'failed']);
+    await act(() => result.current.send('다시 보내요'));
+    const [first, second, answer] = result.current.messages;
+    // 결과를 듣지 못한 단계는 화면이 실패로 추정한 것이라 기록으로 남기지 않는다.
+    expect(first?.activity?.map((s) => s.text)).toEqual(['주소 검색을 마쳤어요']);
+    expect(second?.activity).toBeUndefined();
+    expect(answer?.activity).toBeUndefined();
+    expect(result.current.activity).toEqual([]);
+  });
+});
+
 describe('내 답변 멈추기', () => {
   it('토큰을 기다리는 중 멈추면 늦은 인증으로도 질문을 보내지 않는다', async () => {
     const calls = installFetch((method, url) => {

@@ -243,6 +243,8 @@ type HistoryItem = {
   ui_components?: Record<string, unknown>[];
   suggested_questions?: unknown;
   created_at?: string;
+  /** 이 메시지에 속한 작업 내역(서버가 답변·입력별로 묶어 준다). */
+  activity?: { id?: unknown; tool?: unknown; status?: unknown }[];
 };
 
 // 서버가 검증해 보낸 추천 질문만 받는다. 형태가 어긋나면 버린다.
@@ -253,6 +255,23 @@ function suggestedQuestions(value: unknown): string[] | undefined {
     .map((q) => q.trim())
     .slice(0, 3);
   return questions.length > 0 ? questions : undefined;
+}
+
+// 저장된 작업 내역을 라이브 활동과 같은 문구·숨김 분류로 바꾼다. 모르는 도구와 내부
+// 단계는 버린다 — 새로고침 전후에 같은 줄이 보이게 하는 유일한 변환 지점이다.
+function savedActivity(steps: HistoryItem['activity']): ChatActivityStep[] | undefined {
+  if (!Array.isArray(steps)) return undefined;
+  const shown: ChatActivityStep[] = [];
+  for (const step of steps) {
+    if (!step || typeof step.tool !== 'string' || toolDisplay(step.tool).hidden) continue;
+    const status = step.status === 'succeeded' ? 'succeeded' : 'failed';
+    shown.push({
+      id: typeof step.id === 'string' ? step.id : `${step.tool}-${shown.length}`,
+      status,
+      text: toolStepText(step.tool, status),
+    });
+  }
+  return shown.length > 0 ? shown : undefined;
 }
 
 // 영속된 transcript(`GET /agent/messages`)를 ChatMessage 로 변환한다. 실패는 null.
@@ -286,6 +305,7 @@ async function fetchHistory(
         m.role === 'assistant' ? ((m.ui_components ?? []) as A2uiComponent[]) : undefined,
       suggestedQuestions:
         m.role === 'assistant' ? suggestedQuestions(m.suggested_questions) : undefined,
+      activity: m.reply_retired === true ? undefined : savedActivity(m.activity),
     }));
   } catch {
     return null;
@@ -406,6 +426,8 @@ export interface ToolActivityStep {
   status: ToolStepStatusValue;
   /** 화이트라벨 문구(toolStepText 결과). raw 도구명은 절대 담지 않는다. */
   text: string;
+  /** 서버가 결과를 알려 주기 전에 연결이 끝나 화면이 실패로 둔 단계. 기록으로 남기지 않는다. */
+  unconfirmed?: boolean;
 }
 
 type ToolStepStatusValue = 'started' | 'succeeded' | 'failed';
@@ -547,6 +569,22 @@ export function useAgentStream(
     },
     [setActivitySynced],
   );
+
+  // 답변 없이 끝난 턴(오류·시간 초과·중지)이 마친 작업은 마지막 메시지(대개 그 턴을
+  // 시작한 입력) 아래에 남긴다 — 다음 전송이 활동을 비울 때 함께 사라지지 않게. 서버도 이력을 같은 자리에
+  // 붙여 주므로(#turn-activity) 새로고침 전후가 같다. 끝나지 않은 단계는 남기지 않는다.
+  const parkActivity = useCallback(() => {
+    const finished: ChatActivityStep[] = activityRef.current
+      .filter((s) => s.status !== 'started' && !s.unconfirmed && s.toolName !== WAIT_ACTIVE_RUN_STEP)
+      .map((s) => ({ id: s.id, status: s.status, text: s.text }));
+    setActivitySynced([]);
+    if (finished.length === 0) return;
+    setMessages((prev) => {
+      const last = prev.at(-1);
+      if (!last || last.replyRetired) return prev;
+      return [...prev.slice(0, -1), { ...last, activity: [...(last.activity ?? []), ...finished] }];
+    });
+  }, [setActivitySynced]);
 
   // resumable run id 를 복원하고, 언마운트/세션변경 시 진행 중 스트림을 중단한다 —
   // 옛 스트림이 프레임을 계속 흘리는 누수를 막는다(#stale-stream-leak). 메시지 등
@@ -708,7 +746,7 @@ export function useAgentStream(
       setError(null);
       setStatus('streaming');
       setToolActivity(null);
-      setActivitySynced([]);
+      parkActivity();
       setPlan([]);
       setStreamingText('');
 
@@ -875,7 +913,11 @@ export function useAgentStream(
               // 이 턴의 도구 활동을 메시지에 귀속시킨다 — 한 아바타 아래 [활동 → 본문]
               // 순서로 렌더되도록(도구가 본문보다 먼저 실행되므로). 귀속 후 임시 활동은
               // 비워, 다음 턴 도구가 새로 쌓이고 진행 중 블록이 중복 표시되지 않게 한다.
-              const turnActivity: ChatActivityStep[] = activityRef.current.map((s) => ({
+              // 아직 끝나지 않은 단계(답변 글과 도구 호출이 한 메시지로 온 경우)는 여기
+              // 붙이지 않고 진행 중 목록에 남긴다 — 붙이면 끝난 결과가 다음 답변에 한 번
+              // 더 생기고, 이 답변에는 영영 끝나지 않는 줄이 남는다(#pending-step-stays).
+              const unfinished = activityRef.current.filter((s) => s.status === 'started');
+              const turnActivity: ChatActivityStep[] = activityRef.current.filter((s) => s.status !== 'started').map((s) => ({
                 id: s.id,
                 status: s.status,
                 text: s.text,
@@ -898,9 +940,9 @@ export function useAgentStream(
                 const at = insertBeforeId ? prev.findIndex((m) => m.id === insertBeforeId) : -1;
                 return at < 0 ? [...prev, next] : [...prev.slice(0, at), next, ...prev.slice(at)];
               });
-              setActivitySynced([]);
+              setActivitySynced(unfinished);
               setPlan([]);
-              setToolActivity(null);
+              setToolActivity(unfinished.at(-1)?.text ?? null);
               assembled = '';
               setStreamingText('');
             } else if (ev.type === 'error') {
@@ -1183,7 +1225,7 @@ export function useAgentStream(
           setActivitySynced(
             remaining.map((s) =>
               s.status === 'started'
-                ? { ...s, status: 'failed', text: toolStepText(s.toolName, 'failed') }
+                ? { ...s, status: 'failed', text: toolStepText(s.toolName, 'failed'), unconfirmed: true }
                 : s,
             ),
           );
@@ -1196,6 +1238,7 @@ export function useAgentStream(
       assetId,
       setResumeId,
       setActivitySynced,
+      parkActivity,
       showWaiting,
       clearWaiting,
       advanceCursor,
@@ -1210,7 +1253,7 @@ export function useAgentStream(
     const reply = replyRef.current;
     if (reply?.stopped) return;
     setError(null);
-    setActivitySynced([]);
+    parkActivity();
     setStreamingText('');
     setToolActivity(null);
     setPlan([]);
@@ -1223,7 +1266,7 @@ export function useAgentStream(
 
     setStopping(true);
     void reply.stop();
-  }, [setActivitySynced]);
+  }, [parkActivity]);
 
   return {
     messages, historyState, streamingText, toolActivity, activity, plan, status, error, send,

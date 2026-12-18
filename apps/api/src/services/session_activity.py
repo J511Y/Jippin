@@ -7,6 +7,7 @@ import hmac
 import re
 import uuid
 import time
+from bisect import bisect_left, bisect_right
 from datetime import datetime
 from typing import Any, Literal
 
@@ -17,9 +18,12 @@ from sqlalchemy.exc import IntegrityError
 from ..auth.request_token import RequestUser
 from ..config import get_settings
 from ..errors import ZippinException
+from ..logging import get_logger
 from ..models import ChatToolCall
 from . import leads, main_flow
 from .session_register import RegisterSession
+
+log = get_logger("zippin.session_activity")
 
 LABELS = {
     "search_address": "주소 후보 찾기",
@@ -113,6 +117,118 @@ def _view(row: dict[str, Any], used: bool) -> ActivityStep:
         retry=retry,
         result=_result(row),
     )
+
+
+# --- 턴별 작업 내역 (대화 이력에 함께 내려 준다) -----------------------------
+#
+# 도구 원장(chat_tool_calls)에는 어느 답변에 속하는지 적혀 있지 않다(message_id 미기록,
+# 과거 행 포함). 그래서 읽을 때 시각으로 귀속한다 — 도구가 끝난 뒤 처음 저장된 메시지가
+# 답변이면 그 답변의 작업이고, 그 사이 답변 없이 다음 입력이 왔거나 더 이상 메시지가
+# 없으면(답변 없이 끝난 턴) 그 작업이 시작되기 직전의 메시지(대개 그 턴의 입력)에
+# 붙인다. 라이브 화면(useAgentStream)도 같은 규칙으로 붙이므로 새로고침 전후가 같다.
+
+_TURN_STEP_LIMIT = 2000
+
+
+def attach_steps(
+    steps: list[dict[str, Any]],
+    messages: list[dict[str, Any]],
+    *,
+    running: bool,
+) -> dict[uuid.UUID, list[dict[str, Any]]]:
+    """도구 행을 메시지에 귀속한다. 둘 다 시간순이어야 한다.
+
+    돌려주는 단계는 ``{"id", "tool", "status"}`` 뿐이다 — 입력·출력·오류 코드는 싣지
+    않는다. 표시 문구와 숨김 분류는 프론트 ``tool-labels`` 한 곳이 맡는다.
+    """
+
+    times = [message["created_at"] for message in messages]
+    owned: dict[uuid.UUID, list[dict[str, Any]]] = {}
+    for step in steps:
+        done = step["status"] in ("succeeded", "failed")
+        at = step.get("completed_at") or step["started_at"]
+        index = bisect_left(times, at)
+        following = messages[index] if index < len(messages) else None
+        if following is not None and following["role"] == "assistant":
+            owner = following["id"]
+        else:
+            # 답변 없이 끝난 턴. 끝나지 않은 호출은 지금 도는 중이거나 사용자가 멈춘
+            # 것이라 실패로 단정하지 않고 뺀다. 진행 중인 런의 작업은 그 답변과 함께 온다.
+            if not done or (following is None and running):
+                continue
+            earlier = bisect_right(times, step["started_at"])
+            if earlier == 0:
+                continue
+            owner = messages[earlier - 1]["id"]
+        owned.setdefault(owner, []).append(
+            {
+                "id": step["id"],
+                "tool": step["tool_name"],
+                "status": "succeeded" if step["status"] == "succeeded" else "failed",
+            }
+        )
+    return owned
+
+
+async def _turn_rows(
+    session_id: uuid.UUID,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
+    t = ChatToolCall.__table__
+    m = main_flow._CHAT_MESSAGES
+    r = main_flow._AGENT_RUNS
+    async with main_flow.get_engine().connect() as conn:
+        steps = await conn.execute(
+            sa.select(
+                t.c.id, t.c.tool_name, t.c.status, t.c.started_at, t.c.completed_at
+            )
+            .where(
+                t.c.session_id == session_id,
+                # 화면에서 따로 다시 실행한 행은 어느 답변의 작업도 아니다.
+                sa.func.coalesce(t.c["metadata"]["activity_retry"].astext, "false")
+                != "true",
+            )
+            .order_by(t.c.started_at.desc(), t.c.id.desc())
+            .limit(_TURN_STEP_LIMIT)
+        )
+        step_rows = [dict(row) for row in steps.mappings()][::-1]
+        if not step_rows:
+            return [], [], False
+        messages = await conn.execute(
+            sa.select(m.c.id, m.c.role, m.c.created_at)
+            .where(m.c.session_id == session_id, m.c.role.in_(("user", "assistant")))
+            .order_by(m.c.created_at.asc(), m.c.id.asc())
+        )
+        message_rows = [dict(row) for row in messages.mappings()]
+        running = (
+            await conn.execute(
+                sa.select(
+                    sa.exists().where(
+                        r.c.session_id == session_id,
+                        r.c.status.in_(("pending", "running")),
+                    )
+                )
+            )
+        ).scalar()
+    return step_rows, message_rows, bool(running)
+
+
+async def turn_activity(
+    session_id: uuid.UUID, rows: list[dict[str, Any]]
+) -> dict[uuid.UUID, list[dict[str, Any]]]:
+    """대화 이력 ``rows`` 의 메시지별 작업 내역. 소유권은 호출자가 이미 확인했다.
+
+    작업 내역은 부가 정보다 — 조회가 실패해도 대화 이력 자체는 내려가야 하므로 빈
+    결과로 물러난다.
+    """
+
+    if not rows:
+        return {}
+    try:
+        steps, messages, running = await _turn_rows(session_id)
+    except Exception as exc:  # noqa: BLE001 - 이력 복원을 막지 않는다
+        log.warning("turn_activity_unavailable", error_type=type(exc).__name__)
+        return {}
+    return attach_steps(steps, messages, running=running)
 
 
 async def _rows(

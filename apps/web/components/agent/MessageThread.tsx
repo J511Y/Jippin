@@ -4,8 +4,9 @@
  * 채팅 메시지 스레드 (CMP-DIRECT 채팅 UX 재설계).
  *
  * 한 어시스턴트 턴 = **하나의 아바타** 아래 [도구 활동 → 본문] 순서로 렌더한다(도구가
- * 본문보다 먼저 실행되므로 활동이 위). 활동은 그 턴의 메시지에 귀속되어(useAgentStream
- * 이 message 커밋 시 attach) 완료 후에도 본문 위에 남는다. 진행 중 턴(스트리밍)도 같은
+ * 본문보다 먼저 실행되므로 활동이 위). 활동은 그 턴의 메시지에 귀속되어(라이브는
+ * useAgentStream 이 message 커밋 시, 새로고침 뒤에는 대화 이력 API 가 붙인다) 완료 후에도
+ * 접힌 한 줄로 본문 위에 남는다. 진행 중 턴(스트리밍)도 같은
  * 한-아바타 블록으로 임시 활동 + 스트리밍 텍스트/타이핑을 보여 준다.
  */
 
@@ -28,7 +29,6 @@ import { ConsultationForms } from '@/components/leads/ConsultationForms';
 import { maskStreamingJson } from '@/lib/agent/streaming-text';
 import type { PlanTodo, ToolActivityStep } from '@/lib/agent/useAgentStream';
 
-import { SessionActivityHistory } from './SessionActivityHistory';
 import { ActivitySteps, canRetryAnalysis, showTodo } from './ActivitySteps';
 import { ChatMarkdown } from './ChatMarkdown';
 import { unitOf } from './ConversationContext';
@@ -399,7 +399,12 @@ export function MessageThread({
             <PreviousInputs key={message.id} messages={messages} start={index} />
           ) : message.role === 'user' ? (
             <UserBubble key={message.id} message={message} />
-          ) : (
+          ) : null;
+          // 답변 없이 끝난 요청이 마친 작업은 그 입력 바로 아래에 남긴다.
+          if (turn && message.activity?.length) {
+            return [turn, <AssistantTurn key={message.id + '-work'} bubbleKey={message.id + '-work'} activity={message.activity} />];
+          }
+          const reply = turn ?? (
             <AssistantTurn
               key={message.id}
               bubbleKey={message.id}
@@ -411,10 +416,10 @@ export function MessageThread({
               cards={moveInput && index === planIndex ? [] : hideJudgment ? turnCards?.filter(card => a2uiRootType(card.component) !== 'JudgmentSummary') : turnCards}
             />
           );
-          if (!moveInput || !input || !plan || index !== position) return [turn];
+          if (!moveInput || !input || !plan || index !== position) return [reply];
           // A stable sibling key moves the very same input, including edited
           // text, results and focus. Never re-mount a plan search or upload here.
-          return [turn, (
+          return [reply, (
             <CurrentAssistantTurn.Provider key={'plan-input-' + plan.id} value>
               <PlanUnitDraft.Provider value={unitDraft(messages, planIndex, currentHome?.road_address, currentHome?.apartment_name)}>
                 <Box className="chat-tools" id={anchor} tabIndex={-1}
@@ -475,7 +480,6 @@ export function MessageThread({
           </CurrentAssistantTurn.Provider>
         )}
 
-        {messages.length > 0 && actions?.sessionId && !actions.simulateUploads && <SessionActivityHistory key={actions.sessionId} sessionId={actions.sessionId} />}
         {!awaitingSession && <CurrentWorkPlan cards={cards} restoredWorkId={restoredWorkId} lastActivity={messages.at(-1)?.activity}
           announcing={messages.at(-1)?.role === 'assistant' && messages.at(-1)?.content.trim() === '건축물대장을 조회하고 있어요.'} />}
       </Stack>

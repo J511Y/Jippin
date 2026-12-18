@@ -2002,6 +2002,11 @@ body:has(.chat-shell[data-full-plan]) {
   display: none;
 }
 
+.chat-activity summary:focus-visible {
+  outline: 2px solid var(--jippin-brand-primary);
+  outline-offset: 2px;
+}
+
 .chat-activity svg,
 .chat-preparing svg,
 .chat-follow svg {
