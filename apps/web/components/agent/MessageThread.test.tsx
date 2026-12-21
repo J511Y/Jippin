@@ -106,3 +106,34 @@ describe('대화 중 상담 신청', () => {
     expect(screen.queryByText('기존 상담 신청서 보기')).toBeNull();
   });
 });
+
+describe('답변 대기 표시와 등장', () => {
+  const user: ChatMessage = { id: 'u', role: 'user', content: '거실 벽을 철거해도 될까요?', createdAt: '' };
+  const answer: ChatMessage = { id: 'a', role: 'assistant', content: '도면을 먼저 확인해야 해요.', createdAt: '' };
+  const live = (messages: ChatMessage[], streaming: boolean, streamingText = '') => (
+    <MessageThread messages={messages} streaming={streaming} streamingText={streamingText} activity={[]} error={null} />
+  );
+
+  it('답변이 확정된 직후에는 대기 표시를 다시 띄우지 않는다', () => {
+    const { rerender } = render(live([user], true));
+    expect(screen.getByText('질문을 읽고 있어요')).toBeTruthy();
+    rerender(live([user], true, '도면을 먼저'));
+    // 답변은 확정됐지만 종료 신호가 아직 오지 않은 순간.
+    rerender(live([user, answer], true));
+    expect(screen.queryByText('질문을 읽고 있어요')).toBeNull();
+    expect(screen.getByText('도면을 먼저 확인해야 해요.').closest('.chat-assistant')?.getAttribute('data-settled')).toBe('streamed');
+  });
+
+  it('불러온 이전 대화는 다시 등장시키지 않고 새 질문만 등장시킨다', () => {
+    const { rerender } = render(live([user, answer], false));
+    expect(screen.getByText(user.content).getAttribute('data-settled')).toBe('restored');
+    const next: ChatMessage = { ...user, id: 'u2', content: '비용은 얼마나 드나요?' };
+    rerender(live([user, answer, next], false));
+    expect(screen.getByText(next.content).hasAttribute('data-settled')).toBe(false);
+  });
+
+  it('스트리밍 중 닫히지 않은 굵게 표시를 글자로 보여 주지 않는다', () => {
+    render(live([user], true, '이 벽은 **내력벽'));
+    expect(screen.getByText('이 벽은 내력벽')).toBeTruthy();
+  });
+});

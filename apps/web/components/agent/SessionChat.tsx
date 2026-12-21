@@ -84,7 +84,6 @@ function Conversation({
     planLine: sessionRow?.work_attached ? planLineOf(sessionRow.address) : '',
     assetId: sessionRow?.selected_floorplan_asset_id
   });
-  const hasAddress = sessionRow ? Boolean(sessionRow.address_id) && sessionRow.work_can_search !== false : undefined;
   const hasConsultation = sessionRow?.status === 'handoff';
   const [reviewSync, setReviewSync] = useState<'current' | 'waiting' | 'failed'>('current');
   const floorplanReplaced = sessionRow ? sessionRow.floorplan_replaced === true : undefined;
@@ -399,7 +398,7 @@ function Conversation({
                   className="chat-scroll-btn"
                   onClick={scrollToBottom}
                   size={44}
-                  radius="xl"
+                  radius={999}
                   variant="default"
                   aria-label="맨 아래로 이동"
                 >
@@ -428,13 +427,8 @@ function Conversation({
                 variant="dock"
                 initialValue={pendingFirstMessage?.draft}
                 recoverText={error && last?.role === 'user' ? last.content : undefined}
-                placeholder={
-                  busy
-                    ? '다음 질문을 미리 적어 두세요'
-                    : !choosingAddress && hasAddress === false && !sessionRow?.work_detail_revision
-                      ? '주소나 아파트 이름을 적어 주세요'
-                      : '궁금한 점을 적어 주세요'
-                }
+                // 주소가 없다고 주소부터 요구하지 않는다. 일반 질문도 바로 받을 수 있다.
+                placeholder={busy ? '다음 질문을 미리 적어 두세요' : '궁금한 점을 적어 주세요'}
               />
               <div className="chat-dock__foot">
                 <Text size="xs" c="var(--jippin-brand-copy)">
@@ -481,7 +475,7 @@ function Compose({
               rel="noopener noreferrer"
               variant="outline"
               color="jippin"
-              radius="xl"
+              radius={999}
               mih={44}
               rightSection={<IconExternalLink size={16} aria-hidden />}
             >

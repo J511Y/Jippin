@@ -12,7 +12,7 @@
 
 import { Alert, Box, Button, Group, Stack, Text } from '@mantine/core';
 import { IconAlertTriangle, IconCheck } from '@tabler/icons-react';
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 
 import {
   A2uiSurface,
@@ -49,12 +49,27 @@ function focusCard(id: string) {
   revealInChat(target);
 }
 
-function PreparingReply() {
+function PreparingReply({ following = false }: { following?: boolean }) {
   return (
     <div className="chat-preparing" role="status">
-      <span className="chat-spinner" aria-hidden /> 질문을 읽고 있어요
+      <span className="chat-spinner" aria-hidden /> {following ? '이어서 확인하고 있어요' : '질문을 읽고 있어요'}
     </div>
   );
+}
+
+/**
+ * 이미 화면에 있던 것은 다시 등장시키지 않는다.
+ * streamed: 글을 스트리밍하다 확정된 답변 · worked: 작업 단계만 보이다 확정된 답변(글과 카드는 새로 뜬다)
+ * · restored: 이전 대화를 불러온 것(전부 그대로 둔다).
+ */
+type Settled = 'streamed' | 'worked' | 'restored';
+
+/** 스트리밍 중에는 닫히지 않은 굵게 표시(**)가 글자 그대로 보인다. 짝이 맞을 때까지 가린다. */
+function hideOpenBold(text: string) {
+  const marks = text.split('**').length - 1;
+  if (marks % 2 === 0) return text;
+  const open = text.lastIndexOf('**');
+  return text.slice(0, open) + text.slice(open + 2);
 }
 
 /**
@@ -71,7 +86,8 @@ function AssistantTurn({
   planAnchor,
   resumed = false,
   typing,
-  settled = false,
+  following = false,
+  settled,
   bubbleKey
 }: {
   activity?: ChatActivityStep[];
@@ -83,8 +99,9 @@ function AssistantTurn({
   planAnchor?: string;
   resumed?: boolean;
   typing?: boolean;
-  /** 스트리밍하던 답변이 그대로 확정된 턴. 이미 보이던 글이라 다시 등장시키지 않는다. */
-  settled?: boolean;
+  /** 답변을 하나 마친 뒤 이어지는 작업을 기다리는 중. */
+  following?: boolean;
+  settled?: Settled;
   bubbleKey: string;
 }) {
   // 방금 화면에 띄운 검색은 글로만 질문하는 동안 그대로 둔다. 과거 이력으로
@@ -96,9 +113,8 @@ function AssistantTurn({
   const hasDynamics = cards.length > 0;
   if (!hasActivity && !hasContent && !hasDynamics && !typing) return null;
   return (
-    <Group className="chat-assistant" data-settled={settled || undefined}
-      align="flex-start" gap="sm" wrap="nowrap" style={{ alignSelf: 'stretch' }}>
-      <Stack gap="xs" style={{ minWidth: 0, flex: 1 }}>
+    <div className="chat-assistant" data-settled={settled}>
+      <Stack gap="xs">
         {hasActivity && <ActivitySteps steps={activity ?? []} plan={plan} streaming={streaming} current={current} />}
         {/* 마크다운은 버블 크롬 없이 본문에 직접 렌더한다(영역 확보·카드 UI 축소). */}
         {hasContent ? <ChatMarkdown content={content!} /> : null}
@@ -142,15 +158,15 @@ function AssistantTurn({
             </Stack>
           </CurrentAssistantTurn.Provider>
         ) : null}
-        {!hasContent && !hasDynamics && !hasActivity && typing && <PreparingReply />}
+        {!hasContent && !hasDynamics && !hasActivity && typing && <PreparingReply following={following} />}
       </Stack>
-    </Group>
+    </div>
   );
 }
 
-function UserBubble({ message }: { message: ChatMessage }) {
+function UserBubble({ message, settled }: { message: ChatMessage; settled?: Settled }) {
   return (
-    <Box className="chat-user-text">
+    <Box className="chat-user-text" data-settled={settled}>
       {message.content}
     </Box>
   );
@@ -356,7 +372,7 @@ export function MessageThread({
 }: Props) {
   // 스트리밍 프리뷰는 JSON 덤프(내부 LLM 누수/모델 오동작)를 가린 표시용 텍스트를 쓴다 —
   // 카드는 완료 message 의 ui_components 채널로만 렌더한다(#raw-json-mask).
-  const displayText = maskStreamingJson(streamingText);
+  const displayText = hideOpenBold(maskStreamingJson(streamingText));
   const prefix = useId();
   // 대화 본문은 바로 보여 주되, 이전 도면·결과 카드는 세션을 한 번 확인한 뒤에만 복원한다.
   const cards = awaitingSession ? [] : presentThreadCards(messages, prefix);
@@ -378,22 +394,51 @@ export function MessageThread({
   // 진행 중(스트리밍) 턴을 보여 줄지: 임시 활동이 있거나 스트리밍 텍스트가 있거나,
   // 아직 둘 다 없지만 응답 대기 중일 때. 메시지가 커밋되면 활동은 메시지로 귀속되고
   // 임시 활동/스트리밍 텍스트가 비워져 이 블록은 사라진다(아바타 중복 방지).
-  const showTyping = streaming && !displayText && activity.length === 0;
-  const showInProgress = displayText.length > 0 || activity.length > 0 || showTyping;
-  // 스트리밍 턴은 확정되면 메시지로 다시 마운트된다. 그 답변은 이미 화면에 있던 것이라
-  // 등장 애니메이션을 다시 걸면 깜빡인다 — 직전까지 스트리밍하던 답변은 표시해 둔다.
   const lastMessage = messages.at(-1);
-  const [track, setTrack] = useState({ last: lastMessage?.id, streamed: showInProgress, settled: [] as string[] });
-  if (track.last !== lastMessage?.id) {
+  const idle = streaming && !displayText && activity.length === 0;
+  // 스트리밍 턴은 확정되면 메시지로 다시 마운트된다. 그 답변은 이미 화면에 있던 것이라
+  // 등장 애니메이션을 다시 걸면 깜빡인다 — 무엇이 보이던 답변인지 메시지별로 적어 둔다.
+  const shown: Settled | undefined = displayText ? 'streamed' : activity.length > 0 ? 'worked' : undefined;
+  const [track, setTrack] = useState(() => ({
+    last: lastMessage?.id,
+    shown,
+    running: streaming,
+    // 이 실행이 시작될 때의 마지막 메시지. 그 뒤에 답변이 확정됐는지 가르는 기준이다.
+    base: lastMessage?.id,
+    // 처음부터 있던 대화(새로고침·화면 복귀)는 한꺼번에 떠오르지 않게 그대로 둔다.
+    settled: Object.fromEntries(messages.map((m) => [m.id, 'restored'])) as Record<string, Settled>
+  }));
+  const started = streaming && !track.running;
+  const base = started ? lastMessage?.id : track.base;
+  if (track.last !== lastMessage?.id || track.running !== streaming || (shown && shown !== track.shown && track.shown !== 'streamed')) {
+    const changed = track.last !== lastMessage?.id;
+    const from = changed ? messages.findIndex((m) => m.id === track.last) : messages.length - 1;
+    const fresh = messages.slice(from + 1);
+    // 여러 메시지가 실행 없이 한꺼번에 들어오면 이전 대화를 불러온 것이다.
+    const kind = track.shown ?? (!streaming && !track.running && fresh.length > 1 ? 'restored' : undefined);
     setTrack({
       last: lastMessage?.id,
-      streamed: showInProgress,
+      shown: changed ? shown : track.shown === 'streamed' ? 'streamed' : shown ?? track.shown,
+      running: streaming,
+      base,
       // 한 번 확정된 답변은 다음 메시지가 와도 계속 표시해 둔다 — 표시가 풀리면 다시 등장한다.
-      settled: track.streamed && lastMessage?.role === 'assistant' ? [...track.settled, lastMessage.id] : track.settled
+      settled: kind && fresh.length
+        ? { ...track.settled, ...Object.fromEntries(fresh.map((m) => [m.id, kind])) }
+        : track.settled
     });
-  } else if (showInProgress && !track.streamed) {
-    setTrack({ ...track, streamed: true });
   }
+  // 답변이 확정된 직후 잠깐(종료 신호가 오기 전)은 대기 표시를 다시 띄우지 않는다.
+  // 그 뒤로도 실행이 이어지면 멈춘 것처럼 보이지 않게 늦게 한 번 알린다.
+  const answered = lastMessage?.role === 'assistant' && lastMessage.id !== base;
+  const [lateFor, setLateFor] = useState<string>();
+  useEffect(() => {
+    if (!idle || !answered || !lastMessage) return;
+    const timer = window.setTimeout(() => setLateFor(lastMessage.id), 1500);
+    return () => window.clearTimeout(timer);
+  }, [idle, answered, lastMessage]);
+  const following = answered && lateFor === lastMessage?.id;
+  const showTyping = idle && (!answered || following);
+  const showInProgress = displayText.length > 0 || activity.length > 0 || showTyping;
 
   return (
     <ConsultationForms>
@@ -406,11 +451,12 @@ export function MessageThread({
           const turn = retiredInput(message) ? (
             <PreviousInputs key={message.id} messages={messages} start={index} />
           ) : message.role === 'user' ? (
-            <UserBubble key={message.id} message={message} />
+            <UserBubble key={message.id} message={message} settled={track.settled[message.id]} />
           ) : null;
           // 답변 없이 끝난 요청이 마친 작업은 그 입력 바로 아래에 남긴다.
           if (turn && message.activity?.length) {
-            return [turn, <AssistantTurn key={message.id + '-work'} bubbleKey={message.id + '-work'} activity={message.activity} />];
+            return [turn, <AssistantTurn key={message.id + '-work'} bubbleKey={message.id + '-work'}
+              settled={track.settled[message.id]} activity={message.activity} />];
           }
           const reply = turn ?? (
             <AssistantTurn
@@ -419,7 +465,7 @@ export function MessageThread({
               current={current}
               planAnchor={!moveInput && index === planIndex ? anchor : undefined}
               resumed={resumedId === message.id}
-              settled={track.settled.includes(message.id)}
+              settled={track.settled[message.id]}
               activity={message.activity}
               content={hideJudgment || (blockReview && message.content.trim() === '리포트가 준비됐어요.') ? undefined : assistantText(message, current, registerVisible)}
               cards={moveInput && index === planIndex ? [] : hideJudgment ? turnCards?.filter(card => a2uiRootType(card.component) !== 'JudgmentSummary') : turnCards}
@@ -451,6 +497,7 @@ export function MessageThread({
             activity={activity}
             content={blockReview && '리포트가 준비됐어요.'.startsWith(displayText.trim()) ? undefined : displayText || undefined}
             typing={showTyping}
+            following={following}
           />
         ) : null}
 

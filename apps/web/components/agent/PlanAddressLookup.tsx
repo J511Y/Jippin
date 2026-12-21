@@ -117,7 +117,8 @@ export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScree
           {items.slice(0, expanded ? 10 : INITIAL_ADDRESS_COUNT).map((item, index) => {
             const road = item.road_addr_part1.trim();
             const name = item.bd_nm?.trim();
-            const label = name ? `${road} (${name})` : road;
+            // 도로명주소가 이미 건물 이름을 달고 오면 한 번만 적는다.
+            const label = name && !road.endsWith(`(${name})`) ? `${road} (${name})` : road;
             return (
               <li key={label}>
                 <UnstyledButton
