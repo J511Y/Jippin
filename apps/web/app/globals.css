@@ -684,8 +684,9 @@ a[data-faq-row]:focus-visible {
   outline-offset: 2px;
 }
 
+/* 로딩 중인 보내기 버튼은 브랜드 색 위에 스피너를 그대로 보여 준다(회색 빈 원이 되지 않게). */
 .chat-root .mantine-Button-root:disabled,
-.chat-composer .chat-composer__send:disabled {
+.chat-composer .chat-composer__send:disabled:not([data-loading]) {
   color: var(--jippin-brand-copy);
   background: var(--mantine-color-gray-1);
 }
@@ -695,7 +696,6 @@ a[data-faq-row]:focus-visible {
   flex: none;
   margin-bottom: 4px;
   overflow: visible;
-  transition: background-color 150ms ease, transform 150ms ease;
 }
 
 .chat-composer__send::after {
@@ -704,8 +704,14 @@ a[data-faq-row]:focus-visible {
   inset: -6px;
 }
 
-.chat-composer__send:enabled:active {
-  transform: scale(0.94);
+@media (prefers-reduced-motion: no-preference) {
+  .chat-composer__send {
+    transition: background-color 150ms ease, transform 150ms ease;
+  }
+
+  .chat-composer__send:enabled:active {
+    transform: scale(0.94);
+  }
 }
 
 .chat-start__paths {
@@ -1865,23 +1871,23 @@ body:has(.chat-shell[data-full-plan]) {
    고정 배치(도면 전체 보기)가 기준을 잃지 않게. 스트리밍하다 확정된 답변([data-settled])은
    이미 보이던 글이라 다시 등장시키지 않는다. */
 @media (prefers-reduced-motion: no-preference) {
-  .chat-thread > :not(.chat-assistant),
+  .chat-thread > :not(.chat-assistant, [data-settled]),
   .chat-thread > .chat-assistant:not([data-settled]),
-  .chat-assistant .chat-tools > *,
-  .chat-review,
+  .chat-assistant:not([data-settled='restored']) .chat-tools > *,
+  .chat-assistant[data-settled='worked'] .chat-markdown,
+  .chat-review:not([data-seen]),
   .chat-follow,
   .chat-stop-notice,
   .chat-preparing {
     animation: chat-rise-in 320ms cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
   }
 
-  .chat-activity__list li {
+  .chat-assistant:not([data-settled]) .chat-activity__list li {
     animation: chat-rise-in 240ms cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
   }
 
   /* 진행 중 → 완료로 바뀌는 순간 체크가 살짝 커지며 자리 잡는다. */
-  .chat-activity__list li > svg,
-  .chat-activity summary > svg:first-child {
+  .chat-assistant:not([data-settled]) .chat-activity__list li > svg {
     animation: chat-pop-in 220ms cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
   }
 
@@ -2109,6 +2115,11 @@ body:has(.chat-shell[data-full-plan]) {
 .chat-activity summary > svg:first-child,
 .chat-activity__list svg {
   color: var(--mantine-color-jippin-7);
+}
+
+/* 못 마친 작업은 접힌 줄에서도 완료(브랜드 색)와 구분되게 펼친 목록과 같은 색으로 둔다. */
+.chat-activity summary[data-state='failed'] > svg:first-child {
+  color: var(--mantine-color-danger-8);
 }
 
 .chat-activity[open] summary > svg:last-child {
@@ -2648,7 +2659,7 @@ details .chat-activity__list {
   border: 1px solid var(--jippin-brand-copy);
   width: 20px;
   height: 20px;
-  border-radius: var(--mantine-radius-xl);
+  border-radius: 999px;
 }
 
 .chat-plan__caption {

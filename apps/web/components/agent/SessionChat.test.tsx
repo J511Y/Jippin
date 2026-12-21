@@ -416,7 +416,7 @@ describe('사전검토 대화', () => {
     await waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
     expect(mocks.send).toHaveBeenCalledWith('발코니를 넓히고 싶어요');
     // 주소가 없는 세션은 입력창이 주소부터 묻는다(상단 단계 바는 없다).
-    await waitFor(() => expect(input().placeholder).toBe('주소나 아파트 이름을 적어 주세요'));
+    await waitFor(() => expect(input().placeholder).toBe('궁금한 점을 적어 주세요'));
     expect(screen.queryByRole('list', { name: '사전검토 순서' })).toBeNull();
   });
 
@@ -534,7 +534,7 @@ describe('사전검토 대화', () => {
   it('단지만 입력했을 때 주소를 다시 묻고 스크롤해도 리포트 링크를 유지한다', async () => {
     mocks.getSession.mockResolvedValueOnce({ id: 's', selected_floorplan_asset_id: null, address_id: 'a1', work_can_search: false, has_report: false });
     const view = render(<SessionChat key="s" sessionId="s" />);
-    await waitFor(() => expect(input().placeholder).toBe('주소나 아파트 이름을 적어 주세요'));
+    await waitFor(() => expect(input().placeholder).toBe('궁금한 점을 적어 주세요'));
     mocks.getSession.mockResolvedValueOnce({ id: 'other', selected_floorplan_asset_id: null, address_id: 'a2', has_report: true });
     view.rerender(<SessionChat key="other" sessionId="other" />);
     const link = await screen.findByRole('link', { name: '리포트 보기' });

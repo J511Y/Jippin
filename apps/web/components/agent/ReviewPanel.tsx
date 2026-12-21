@@ -1,8 +1,8 @@
 'use client';
 
 import { Button, Group, Stack, Text, Textarea, TextInput } from '@mantine/core';
-import { IconCheck, IconChevronDown, IconChevronUp, IconClock, IconFileDescription } from '@tabler/icons-react';
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { IconCheck, IconChevronDown, IconChevronUp, IconFileDescription } from '@tabler/icons-react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { resolveReviewAnswer } from '@/lib/sessions/api';
 import { selectedTargetsOf } from '@/lib/sessions/plan-selection';
@@ -492,7 +492,7 @@ function ReviewQuestions({ form, previousMemo, reread, onReread }: {
   );
 }
 
-function RegisterReview({ session, picking, previousMemo, announce }: { session: SessionResponse; picking: boolean; previousMemo?: string; announce: boolean }) {
+function RegisterReview({ session, picking, previousMemo, announce, seen }: { session: SessionResponse; picking: boolean; previousMemo?: string; announce: boolean; seen: boolean }) {
   const actions = useChatActions();
   const [edit, setEdit] = useState(false);
   const title = useId();
@@ -518,7 +518,7 @@ function RegisterReview({ session, picking, previousMemo, announce }: { session:
   // 할 일이 없는 완료 안내는 조회를 알린 턴에서만 보이고, 대화가 넘어가면 따라다니지 않는다.
   if (complete && !edit && !form && !retry && !announce) return null;
   return (
-    <section className="chat-review" aria-labelledby={title}
+    <section className="chat-review" aria-labelledby={title} data-seen={seen || undefined}
       data-query-only={pending && Boolean(address?.unit_ho) && !attached && !form || undefined}>
       <div className="chat-review__registration">
         <div className="chat-review__register-head">
@@ -531,7 +531,7 @@ function RegisterReview({ session, picking, previousMemo, announce }: { session:
             </button>
           ) : (
             <div role="status" className="chat-review__status" id={title}>
-              {pending ? <IconClock size={18} aria-hidden /> : <IconFileDescription size={18} aria-hidden />}
+              {pending ? <span className="chat-spinner" aria-hidden /> : <IconFileDescription size={18} aria-hidden />}
               <span>{retry ? '대장을 조회하지 못했어요. 도면은 그대로이니 대장만 다시 확인해 주세요.' : registerLabel(state)}
                 {identity && <small>{identity}</small>}</span>
             </div>
@@ -591,7 +591,15 @@ export function ReviewPanel({ picking = false, previousMemo, announce = false }:
   announce?: boolean;
 }) {
   const session = useChatActions()?.session;
+  // 대장 상태가 바뀌면 패널을 새로 그리지만(key), 이미 보이던 패널을 다시 등장시키지는 않는다.
+  const visible = Boolean(session && !session.has_report && (session.register_state || session.review_form));
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    if (!visible) return;
+    const timer = window.setTimeout(() => setSeen(true), 400);
+    return () => { window.clearTimeout(timer); setSeen(false); };
+  }, [visible]);
   if (!session || session.has_report) return null;
   return <RegisterReview key={session.work_detail_revision + '-' + session.register_state?.status}
-    session={session} picking={picking} previousMemo={previousMemo} announce={announce} />;
+    session={session} picking={picking} previousMemo={previousMemo} announce={announce} seen={seen} />;
 }

@@ -106,7 +106,7 @@ export function ActivitySteps({ steps, plan = [], streaming = false, current = f
   const trouble = failed.length > 0 || doing;
   return (
     <details className="chat-activity" onToggle={(event) => revealOpened(event.currentTarget)}>
-      <summary>
+      <summary data-state={trouble ? 'failed' : undefined}>
         {trouble ? <IconAlertTriangle size={17} aria-hidden /> : <IconCheck size={17} aria-hidden />}
         <span>{activitySummary(steps)}</span>
         <IconChevronDown size={17} aria-hidden />

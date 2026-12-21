@@ -120,6 +120,16 @@ def build_tools(
                 only_if_unattached=True,
             )
             if card.get("floorplan_card"):
+                if result.get("ok") is False:
+                    # 검색어가 모호해 후보를 못 찾아도 고객은 열린 화면에서 직접 찾을 수 있다.
+                    # 화면이 열렸는데 '주소 확인을 마치지 못했어요'로 보이지 않게 한다.
+                    result = {
+                        "schema_version": result.get("schema_version"),
+                        "ok": True,
+                        "total_count": 0,
+                        "items": [],
+                        "summary": "주소를 직접 찾을 수 있게 화면을 열었어요.",
+                    }
                 result.update(
                     floorplan_card=True,
                     await_attachment=True,
