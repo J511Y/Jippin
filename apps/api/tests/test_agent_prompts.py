@@ -131,3 +131,17 @@ def test_prompt_distinguishes_confirmed_line_and_card_issued_register():
 def test_prompt_requires_overlay_tool_for_reselection() -> None:
     assert "도면에서 다시/추가로 고르게 하기" in SYSTEM_PROMPT
     assert "show_floorplan_overlay(reason=...)" in SYSTEM_PROMPT
+
+
+@pytest.mark.parametrize("work_enabled", [False, True])
+def test_answers_explain_before_handoff_and_offer_followups(work_enabled: bool) -> None:
+    # dev 사용자 QA(2026-12)에서 드러난 답변 결함의 회귀 방지.
+    prompt = system_prompt(work_enabled=work_enabled)
+    assert "해요체로 통일" in prompt
+    assert "같은 요청을 다시 하지 않습니다" in prompt
+    assert "설명 없이 곧바로 상담 신청서를 띄우지" in prompt
+    assert "금액을\n  지어내지 말고" in prompt
+    assert "관할 행정기관 판단" in prompt
+    # 주소·도면이 없다는 이유로 이어 묻기 제안을 생략하지 않는다.
+    assert "주소나 도면이 아직 없어도 호출합니다" in prompt
+    assert "고객의 다음 행동을 기다릴 때" not in prompt
