@@ -246,6 +246,7 @@ async def translate_stream(
         "checkpoints",
         "debug",
     }
+    marker = followups.MarkerFilter()
     async for item in raw_stream:
         if (
             isinstance(item, tuple)
@@ -289,7 +290,10 @@ async def translate_stream(
                 continue
             text = _message_text(getattr(chunk, "content", ""))
             if text and not getattr(chunk, "tool_calls", None):
-                yield TokenSignal(text)
+                # 답변 끝 추천 질문 표식 줄은 버튼으로 따로 보여 주므로 본문에 흘리지 않는다.
+                text = marker.feed(text)
+                if text:
+                    yield TokenSignal(text)
             continue
 
         if mode == "custom":
@@ -314,6 +318,7 @@ async def translate_stream(
 
         if mode != "updates" or not isinstance(data, dict):
             continue
+        marker.reset()  # 모델 응답 하나가 끝났다 — 다음 응답은 새로 본다.
 
         for node_update in data.values():
             if not isinstance(node_update, dict):
@@ -358,7 +363,7 @@ async def _translate_message(
                 input=args,
             )
 
-    text = _message_text(getattr(msg, "content", ""))
+    text, marked = followups.split_marker(_message_text(getattr(msg, "content", "")))
     msg_type = getattr(msg, "type", None)
     has_text = bool(text) and msg_type in (None, "ai", "AIMessageChunk", "assistant")
     suggested = [tc for tc in tool_calls or [] if tc.get("name") == followups.TOOL_NAME]
@@ -370,10 +375,11 @@ async def _translate_message(
             lc_message_id=(str(msg_id) if msg_id else _stable_lc_id("assistant", text)),
             content=text,
             role="assistant",
+            # 표식 줄이 기본 경로다. 검증은 런너가 고객 질문과 함께 한 번 더 한다.
             suggested_questions=(
                 followups.sanitize((suggested[0].get("args") or {}).get("questions"))
                 if solo
-                else []
+                else marked
             ),
         )
     if suggested and not (solo and has_text):
