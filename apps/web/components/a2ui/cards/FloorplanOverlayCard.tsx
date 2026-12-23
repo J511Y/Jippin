@@ -689,7 +689,7 @@ function FloorplanSelection({
         ) : (
           <>
             <Text size="sm">첨부한 도면을 다시 불러와 주세요.</Text>
-            <Button h={48} onClick={onRetry}>도면 다시 불러오기</Button>
+            <Button size="md" h={48} onClick={onRetry}>도면 다시 불러오기</Button>
           </>
         )}
       </CardShell>
@@ -757,7 +757,7 @@ function FloorplanSelection({
             onClick={() => expand(large ? null : titleId)}
           >
             {large ? <IconMinimize size={17} aria-hidden /> : <IconMaximize size={17} aria-hidden />}
-            {large ? '작게 보기' : '크게 열기'}
+            {large ? '작게 보기' : '크게 보기'}
           </button>
         )}
       </div>
@@ -779,6 +779,11 @@ function FloorplanSelection({
               title="고를 수 없어요"
               items={[{ kind: 'bearing', label: '내력벽 후보', count: bearingWallRegions.length }]}
             />
+            {windowRegions.length > 0 && (
+              <Text className="plan-selection__window" size="xs">
+                바깥 공기와 바로 닿는 창은 철거할 수 없어요.
+              </Text>
+            )}
           </Stack>
         )}
 
@@ -819,6 +824,10 @@ function FloorplanSelection({
         {imageReady && hasSelectable && (
           <div className="plan-selection__selection">
             <VisuallyHidden role="status">{selection}</VisuallyHidden>
+            {/* 카드 제목과 같은 안내라 화면에는 반복하지 않고, 도면 영역의 설명으로만 잇는다. */}
+            {!submitError && !selected.size && (
+              <VisuallyHidden id={hintId}>도면에서 표시된 곳을 눌러 주세요.</VisuallyHidden>
+            )}
             {previousPick && (
               <button type="button" className="chat-inline-link" disabled={submitting || streaming}
                 onClick={() => {
@@ -842,6 +851,7 @@ function FloorplanSelection({
                       <span>{kindOf(id)}{kindOf(id) === '미확정 벽' && ' · 추가 확인'}</span>
                       <ActionIcon
                         variant="subtle"
+                        radius="xl"
                         c="var(--jippin-brand-copy)"
                         size={44}
                         aria-label={`${index + 1}번 ${kindOf(id)} 빼기`}
@@ -865,6 +875,7 @@ function FloorplanSelection({
             {offerHelp && (
               <Button
                 variant="outline"
+                size="md"
                 h={48}
                 disabled={streaming}
                 onClick={() => void actions.sendMessage('전문가 확인을 받고 싶어요.')}
@@ -872,12 +883,10 @@ function FloorplanSelection({
                 전문가에게 물어보기
               </Button>
             )}
-            {submitError ? (
+            {submitError && (
               <Text role="alert" size="sm" id={hintId} c="var(--mantine-color-danger-8)">
                 {submitError}
               </Text>
-            ) : hasSelectable && !selected.size && (
-              <Text size="sm" id={hintId}>도면에서 표시된 곳을 눌러 주세요.</Text>
             )}
             {hasSelectable && interactive && (
               <Button
@@ -891,11 +900,6 @@ function FloorplanSelection({
               >
                 {submitLabel}
               </Button>
-            )}
-            {windowRegions.length > 0 && (
-              <Text className="plan-selection__window" size="xs">
-                바깥 공기와 바로 닿는 창은 철거할 수 없어요.
-              </Text>
             )}
           </Stack>
         )}
@@ -1066,12 +1070,6 @@ function OverlayCanvas({
     <Box
       className="fp-overlay"
       data-hint={hint ? '1' : '0'}
-      style={{
-        borderRadius: 'var(--mantine-radius-lg)',
-        overflow: 'hidden',
-        border: '1px solid var(--jippin-brand-border)',
-        background: 'var(--mantine-color-white)'
-      }}
     >
       <svg
         ref={svgRef}
@@ -1268,7 +1266,10 @@ function OverlayCanvas({
             variant="subtle"
             size={44}
             aria-label="원래 크기로"
-            onClick={() => setView(full)}
+            // 누르면 스스로 꺼지는 버튼이라, 초점을 잃지 않게 disabled 대신 aria-disabled 를 쓴다.
+            aria-disabled={zoom <= MIN_ZOOM || undefined}
+            data-disabled={zoom <= MIN_ZOOM || undefined}
+            onClick={() => { if (zoom > MIN_ZOOM) setView(full); }}
           >
             <IconZoomReset size={18} />
           </ActionIcon>

@@ -23,6 +23,8 @@ export type ChatMessage = {
    * 한 턴 = 한 아바타 아래 [활동 → 본문] 순서로 렌더한다(도구가 먼저 실행되므로).
    */
   activity?: ChatActivityStep[];
+  /** 에이전트가 이 답변 뒤에 이어서 물을 만하다고 제안한 질문. 카드가 아니다. */
+  suggestedQuestions?: string[];
 };
 
 /** 도구 활동 한 단계. UI(MessageThread)가 스피너/체크/실패점으로 렌더한다. */

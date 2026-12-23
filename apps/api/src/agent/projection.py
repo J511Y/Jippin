@@ -24,6 +24,7 @@ from ..errors import ZippinException
 from ..logging import get_logger
 from ..services import main_flow
 from ..services.session_activity import retry_context
+from . import followups
 
 log = get_logger("zippin.agent.projection")
 
@@ -40,6 +41,8 @@ class AssistantMessage:
     role: str = "assistant"
     ui_components: list[dict[str, Any]] = field(default_factory=list)
     judgment_snapshot: dict[str, Any] | None = None
+    # 같은 응답에서 에이전트가 제안한 이어서 물을 질문(검증 후). 답변에만 붙는다.
+    suggested_questions: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -203,7 +206,14 @@ class ProjectionWriter:
                 content=ev.content,
                 ui_components=ev.ui_components,
                 judgment_snapshot=snapshot,
-                metadata={"lc_message_id": ev.lc_message_id},
+                metadata={
+                    "lc_message_id": ev.lc_message_id,
+                    **(
+                        {followups.METADATA_KEY: ev.suggested_questions}
+                        if ev.suggested_questions
+                        else {}
+                    ),
+                },
             )
             return row, True
         except IntegrityError:

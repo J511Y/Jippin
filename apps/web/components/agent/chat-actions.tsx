@@ -29,14 +29,12 @@ export function hasNoPlanTargets(session?: SessionResponse) {
 }
 
 export type SelectionDraft = { asset: string; count: number };
-export type AnswerDraft = { revision: string; last: string; count: number };
 
 export interface ChatActions {
   /** 대화 안에서만 쓰는 임시 선택과 확대 상태. 대화/서버로 보내지 않는다. */
   expandedPlan?: string | null;
   setExpandedPlan?: (id: string | null) => void;
   setSelectionDraft?: (selection: SelectionDraft | null) => void;
-  setAnswerDraft?: (answer: AnswerDraft | null) => void;
   /** 현재 세션 ID. */
   sessionId: string;
   session?: SessionResponse;

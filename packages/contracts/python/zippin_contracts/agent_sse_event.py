@@ -43,7 +43,7 @@ class TokenEvent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    schema_version: Literal["1.0.0"]
+    schema_version: Literal["1.1.0"]
     type: Literal["token"]
     seq: int = Field(..., ge=0)
     """
@@ -78,7 +78,7 @@ class ToolStepEvent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    schema_version: Literal["1.0.0"]
+    schema_version: Literal["1.1.0"]
     type: Literal["tool_step"]
     seq: int = Field(..., ge=0)
     tool_name: str = Field(..., min_length=1)
@@ -129,7 +129,7 @@ class StateChangeEvent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    schema_version: Literal["1.0.0"]
+    schema_version: Literal["1.1.0"]
     type: Literal["state_change"]
     seq: int = Field(..., ge=0)
     session_status: SessionStatus
@@ -152,6 +152,10 @@ class Role(Enum):
     tool = "tool"
 
 
+class SuggestedQuestion(RootModel[str]):
+    root: str = Field(..., max_length=30, min_length=1)
+
+
 class MessageEvent(BaseModel):
     """
     완료된 메시지 (영속화 후 전송).
@@ -160,7 +164,7 @@ class MessageEvent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    schema_version: Literal["1.0.0"]
+    schema_version: Literal["1.1.0"]
     type: Literal["message"]
     seq: int = Field(..., ge=0)
     role: Role
@@ -179,6 +183,10 @@ class MessageEvent(BaseModel):
     """
     A2UI 렌더링 payload (chat_messages.ui_components 와 정합).
     """
+    suggested_questions: list[SuggestedQuestion] | None = Field(None, max_length=3)
+    """
+    에이전트가 이 답변에 붙인 이어서 물을 질문(고객 말투, 서버 검증 후). 카드가 아니며 없으면 생략한다. 1.1.0 에서 추가.
+    """
 
 
 class ErrorEvent(BaseModel):
@@ -189,7 +197,7 @@ class ErrorEvent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    schema_version: Literal["1.0.0"]
+    schema_version: Literal["1.1.0"]
     type: Literal["error"]
     seq: int = Field(..., ge=0)
     error_code: str
@@ -234,7 +242,7 @@ class DoneEvent(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    schema_version: Literal["1.0.0"]
+    schema_version: Literal["1.1.0"]
     type: Literal["done"]
     seq: int = Field(..., ge=0)
     run_status: RunStatus

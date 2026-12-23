@@ -4,15 +4,15 @@
  * 채팅 메시지 스레드 (CMP-DIRECT 채팅 UX 재설계).
  *
  * 한 어시스턴트 턴 = **하나의 아바타** 아래 [도구 활동 → 본문] 순서로 렌더한다(도구가
- * 본문보다 먼저 실행되므로 활동이 위). 활동은 그 턴의 메시지에 귀속되어(useAgentStream
- * 이 message 커밋 시 attach) 완료 후에도 본문 위에 남는다. 진행 중 턴(스트리밍)도 같은
+ * 본문보다 먼저 실행되므로 활동이 위). 활동은 그 턴의 메시지에 귀속되어(라이브는
+ * useAgentStream 이 message 커밋 시, 새로고침 뒤에는 대화 이력 API 가 붙인다) 완료 후에도
+ * 접힌 한 줄로 본문 위에 남는다. 진행 중 턴(스트리밍)도 같은
  * 한-아바타 블록으로 임시 활동 + 스트리밍 텍스트/타이핑을 보여 준다.
  */
 
 import { Alert, Box, Button, Group, Stack, Text } from '@mantine/core';
-import { IconAlertTriangle, IconCheck, IconClock } from '@tabler/icons-react';
-import Image from 'next/image';
-import { useId, useMemo, useState } from 'react';
+import { IconAlertTriangle, IconCheck } from '@tabler/icons-react';
+import { useEffect, useId, useMemo, useState } from 'react';
 
 import {
   A2uiSurface,
@@ -28,7 +28,6 @@ import { ConsultationForms } from '@/components/leads/ConsultationForms';
 import { maskStreamingJson } from '@/lib/agent/streaming-text';
 import type { PlanTodo, ToolActivityStep } from '@/lib/agent/useAgentStream';
 
-import { SessionActivityHistory } from './SessionActivityHistory';
 import { ActivitySteps, canRetryAnalysis, showTodo } from './ActivitySteps';
 import { ChatMarkdown } from './ChatMarkdown';
 import { unitOf } from './ConversationContext';
@@ -50,25 +49,32 @@ function focusCard(id: string) {
   revealInChat(target);
 }
 
-function Avatar() {
-  return (
-    <Box aria-hidden visibleFrom="sm" className="chat-avatar">
-      <Image src="/logo.png" alt="" width={24} height={24} />
-    </Box>
-  );
-}
-
-function PreparingReply() {
+function PreparingReply({ following = false }: { following?: boolean }) {
   return (
     <div className="chat-preparing" role="status">
-      <IconClock size={17} aria-hidden /> 질문을 읽고 있어요
+      <span className="chat-spinner" aria-hidden /> {following ? '이어서 확인하고 있어요' : '질문을 읽고 있어요'}
     </div>
   );
 }
 
 /**
- * 어시스턴트 한 턴 — 아바타 1개 + [활동 → 본문(마크다운 버블 + A2UI) / 타이핑].
- * 확정 메시지와 진행 중 스트리밍 모두 이 컴포넌트로 렌더해 아바타가 턴마다 1개만 나온다.
+ * 이미 화면에 있던 것은 다시 등장시키지 않는다.
+ * streamed: 글을 스트리밍하다 확정된 답변 · worked: 작업 단계만 보이다 확정된 답변(글과 카드는 새로 뜬다)
+ * · restored: 이전 대화를 불러온 것(전부 그대로 둔다).
+ */
+type Settled = 'streamed' | 'worked' | 'restored';
+
+/** 스트리밍 중에는 닫히지 않은 굵게 표시(**)가 글자 그대로 보인다. 짝이 맞을 때까지 가린다. */
+function hideOpenBold(text: string) {
+  const marks = text.split('**').length - 1;
+  if (marks % 2 === 0) return text;
+  const open = text.lastIndexOf('**');
+  return text.slice(0, open) + text.slice(open + 2);
+}
+
+/**
+ * 어시스턴트 한 턴 — [활동 → 본문(마크다운 + A2UI) / 타이핑]. 아바타는 두지 않는다.
+ * 확정 메시지와 진행 중 스트리밍 모두 이 컴포넌트로 렌더한다.
  */
 function AssistantTurn({
   activity,
@@ -80,6 +86,8 @@ function AssistantTurn({
   planAnchor,
   resumed = false,
   typing,
+  following = false,
+  settled,
   bubbleKey
 }: {
   activity?: ChatActivityStep[];
@@ -91,6 +99,9 @@ function AssistantTurn({
   planAnchor?: string;
   resumed?: boolean;
   typing?: boolean;
+  /** 답변을 하나 마친 뒤 이어지는 작업을 기다리는 중. */
+  following?: boolean;
+  settled?: Settled;
   bubbleKey: string;
 }) {
   // 방금 화면에 띄운 검색은 글로만 질문하는 동안 그대로 둔다. 과거 이력으로
@@ -102,9 +113,8 @@ function AssistantTurn({
   const hasDynamics = cards.length > 0;
   if (!hasActivity && !hasContent && !hasDynamics && !typing) return null;
   return (
-    <Group className="chat-assistant" align="flex-start" gap="sm" wrap="nowrap" style={{ alignSelf: 'stretch' }}>
-      <Avatar />
-      <Stack gap="xs" style={{ minWidth: 0, flex: 1 }}>
+    <div className="chat-assistant" data-settled={settled}>
+      <Stack gap="xs">
         {hasActivity && <ActivitySteps steps={activity ?? []} plan={plan} streaming={streaming} current={current} />}
         {/* 마크다운은 버블 크롬 없이 본문에 직접 렌더한다(영역 확보·카드 UI 축소). */}
         {hasContent ? <ChatMarkdown content={content!} /> : null}
@@ -131,7 +141,8 @@ function AssistantTurn({
                   <Button
                     key={key}
                     variant="light"
-                    mih={44}
+                    size="md"
+                    mih={48}
                     style={{ alignSelf: 'flex-start' }}
                     aria-controls={id}
                     onClick={() => focusCard(id)}
@@ -147,15 +158,15 @@ function AssistantTurn({
             </Stack>
           </CurrentAssistantTurn.Provider>
         ) : null}
-        {!hasContent && !hasDynamics && !hasActivity && typing && <PreparingReply />}
+        {!hasContent && !hasDynamics && !hasActivity && typing && <PreparingReply following={following} />}
       </Stack>
-    </Group>
+    </div>
   );
 }
 
-function UserBubble({ message }: { message: ChatMessage }) {
+function UserBubble({ message, settled }: { message: ChatMessage; settled?: Settled }) {
   return (
-    <Box className="chat-user-text">
+    <Box className="chat-user-text" data-settled={settled}>
       {message.content}
     </Box>
   );
@@ -232,7 +243,9 @@ function PreviousInputs({ messages, start }: { messages: ChatMessage[]; start: n
 }
 
 /** 호수를 보완해 검색 카드의 주소가 만료돼도 서버가 유지한 첨부는 따로 열 수 있다. */
-function CurrentWorkPlan({ cards, restoredWorkId, lastActivity }: {
+function CurrentWorkPlan({ cards, restoredWorkId, lastActivity, announcing }: {
+  /** 대장 조회를 알린 턴. 이때는 대장 패널이 주소 수정을 맡는다. */
+  announcing: boolean;
   cards: ThreadCard[][];
   restoredWorkId?: string | null;
   lastActivity?: ChatActivityStep[];
@@ -269,9 +282,11 @@ function CurrentWorkPlan({ cards, restoredWorkId, lastActivity }: {
     saved && key && !hasOverlay(cards, key);
   const address = session.address;
   const place = address?.apartment_name || address?.road_address || address?.jibun_address;
-  // 라인으로만 찾은 경우에도 대장 패널이 오기 전에 호수를 보완할 수 있다.
-  const change = canContinue && session.work_enabled && !session.register_state &&
-    session.status !== 'handoff' && !!place;
+  // 라인으로만 찾은 경우에도 대장 패널이 오기 전에 호수를 보완할 수 있다. 대장 확인이 끝나
+  // 패널이 접힌 뒤에도(확인 질문이 오기 전) 주소를 고칠 길을 여기에 남긴다.
+  const register = session.register_state;
+  const change = canContinue && session.work_enabled && session.status !== 'handoff' && !!place &&
+    (!register || (register.status === 'completed' && register.verified && !session.review_form && !announcing));
   const edit = change && editingRevision === revision + ':' + asset;
   if (!change && !viewer && !help && !resume && !recover) return null;
   return (
@@ -311,9 +326,9 @@ function CurrentWorkPlan({ cards, restoredWorkId, lastActivity }: {
             </Button>
           )}
           {help && (
-            <Button variant="outline" mih={44} disabled={actions.busy}
+            <Button variant="outline" size="md" mih={48} disabled={actions.busy}
               onClick={() => void actions.sendMessage('전문가 확인을 받고 싶어요.')}>
-              전문가 상담
+              전문가에게 물어보기
             </Button>
           )}
         </Group>
@@ -357,7 +372,7 @@ export function MessageThread({
 }: Props) {
   // 스트리밍 프리뷰는 JSON 덤프(내부 LLM 누수/모델 오동작)를 가린 표시용 텍스트를 쓴다 —
   // 카드는 완료 message 의 ui_components 채널로만 렌더한다(#raw-json-mask).
-  const displayText = maskStreamingJson(streamingText);
+  const displayText = hideOpenBold(maskStreamingJson(streamingText));
   const prefix = useId();
   // 대화 본문은 바로 보여 주되, 이전 도면·결과 카드는 세션을 한 번 확인한 뒤에만 복원한다.
   const cards = awaitingSession ? [] : presentThreadCards(messages, prefix);
@@ -379,7 +394,50 @@ export function MessageThread({
   // 진행 중(스트리밍) 턴을 보여 줄지: 임시 활동이 있거나 스트리밍 텍스트가 있거나,
   // 아직 둘 다 없지만 응답 대기 중일 때. 메시지가 커밋되면 활동은 메시지로 귀속되고
   // 임시 활동/스트리밍 텍스트가 비워져 이 블록은 사라진다(아바타 중복 방지).
-  const showTyping = streaming && !displayText && activity.length === 0;
+  const lastMessage = messages.at(-1);
+  const idle = streaming && !displayText && activity.length === 0;
+  // 스트리밍 턴은 확정되면 메시지로 다시 마운트된다. 그 답변은 이미 화면에 있던 것이라
+  // 등장 애니메이션을 다시 걸면 깜빡인다 — 무엇이 보이던 답변인지 메시지별로 적어 둔다.
+  const shown: Settled | undefined = displayText ? 'streamed' : activity.length > 0 ? 'worked' : undefined;
+  const [track, setTrack] = useState(() => ({
+    last: lastMessage?.id,
+    shown,
+    running: streaming,
+    // 이 실행이 시작될 때의 마지막 메시지. 그 뒤에 답변이 확정됐는지 가르는 기준이다.
+    base: lastMessage?.id,
+    // 처음부터 있던 대화(새로고침·화면 복귀)는 한꺼번에 떠오르지 않게 그대로 둔다.
+    settled: Object.fromEntries(messages.map((m) => [m.id, 'restored'])) as Record<string, Settled>
+  }));
+  const started = streaming && !track.running;
+  const base = started ? lastMessage?.id : track.base;
+  if (track.last !== lastMessage?.id || track.running !== streaming || (shown && shown !== track.shown && track.shown !== 'streamed')) {
+    const changed = track.last !== lastMessage?.id;
+    const from = changed ? messages.findIndex((m) => m.id === track.last) : messages.length - 1;
+    const fresh = messages.slice(from + 1);
+    // 여러 메시지가 실행 없이 한꺼번에 들어오면 이전 대화를 불러온 것이다.
+    const kind = track.shown ?? (!streaming && !track.running && fresh.length > 1 ? 'restored' : undefined);
+    setTrack({
+      last: lastMessage?.id,
+      shown: changed ? shown : track.shown === 'streamed' ? 'streamed' : shown ?? track.shown,
+      running: streaming,
+      base,
+      // 한 번 확정된 답변은 다음 메시지가 와도 계속 표시해 둔다 — 표시가 풀리면 다시 등장한다.
+      settled: kind && fresh.length
+        ? { ...track.settled, ...Object.fromEntries(fresh.map((m) => [m.id, kind])) }
+        : track.settled
+    });
+  }
+  // 답변이 확정된 직후 잠깐(종료 신호가 오기 전)은 대기 표시를 다시 띄우지 않는다.
+  // 그 뒤로도 실행이 이어지면 멈춘 것처럼 보이지 않게 늦게 한 번 알린다.
+  const answered = lastMessage?.role === 'assistant' && lastMessage.id !== base;
+  const [lateFor, setLateFor] = useState<string>();
+  useEffect(() => {
+    if (!idle || !answered || !lastMessage) return;
+    const timer = window.setTimeout(() => setLateFor(lastMessage.id), 1500);
+    return () => window.clearTimeout(timer);
+  }, [idle, answered, lastMessage]);
+  const following = answered && lateFor === lastMessage?.id;
+  const showTyping = idle && (!answered || following);
   const showInProgress = displayText.length > 0 || activity.length > 0 || showTyping;
 
   return (
@@ -393,28 +451,35 @@ export function MessageThread({
           const turn = retiredInput(message) ? (
             <PreviousInputs key={message.id} messages={messages} start={index} />
           ) : message.role === 'user' ? (
-            <UserBubble key={message.id} message={message} />
-          ) : (
+            <UserBubble key={message.id} message={message} settled={track.settled[message.id]} />
+          ) : null;
+          // 답변 없이 끝난 요청이 마친 작업은 그 입력 바로 아래에 남긴다.
+          if (turn && message.activity?.length) {
+            return [turn, <AssistantTurn key={message.id + '-work'} bubbleKey={message.id + '-work'}
+              settled={track.settled[message.id]} activity={message.activity} />];
+          }
+          const reply = turn ?? (
             <AssistantTurn
               key={message.id}
               bubbleKey={message.id}
               current={current}
               planAnchor={!moveInput && index === planIndex ? anchor : undefined}
               resumed={resumedId === message.id}
+              settled={track.settled[message.id]}
               activity={message.activity}
               content={hideJudgment || (blockReview && message.content.trim() === '리포트가 준비됐어요.') ? undefined : assistantText(message, current, registerVisible)}
               cards={moveInput && index === planIndex ? [] : hideJudgment ? turnCards?.filter(card => a2uiRootType(card.component) !== 'JudgmentSummary') : turnCards}
             />
           );
-          if (!moveInput || !input || !plan || index !== position) return [turn];
+          if (!moveInput || !input || !plan || index !== position) return [reply];
           // A stable sibling key moves the very same input, including edited
           // text, results and focus. Never re-mount a plan search or upload here.
-          return [turn, (
+          return [reply, (
             <CurrentAssistantTurn.Provider key={'plan-input-' + plan.id} value>
               <PlanUnitDraft.Provider value={unitDraft(messages, planIndex, currentHome?.road_address, currentHome?.apartment_name)}>
                 <Box className="chat-tools" id={anchor} tabIndex={-1}
                   data-current-tools={index === messages.length - 1 || undefined}
-                  ms={{ sm: 'calc(24px + var(--mantine-spacing-sm))' }} mt="calc(-1 * var(--mantine-spacing-sm))">
+                  mt="calc(-1 * var(--mantine-spacing-sm))">
                   <A2uiSurface component={input.component} />
                 </Box>
               </PlanUnitDraft.Provider>
@@ -422,11 +487,32 @@ export function MessageThread({
           )];
         })}
 
+        {/* 진행 중인 답변은 대화 바로 뒤에 둔다 — 완료될 때 위로 튀지 않게. */}
+        {showInProgress ? (
+          <AssistantTurn
+            bubbleKey="__streaming__"
+            plan={todos}
+            streaming={streaming}
+            current
+            activity={activity}
+            content={blockReview && '리포트가 준비됐어요.'.startsWith(displayText.trim()) ? undefined : displayText || undefined}
+            typing={showTyping}
+            following={following}
+          />
+        ) : null}
+
+        {error ? (
+          <Alert color="danger" variant="light" radius="md" icon={<IconAlertTriangle aria-hidden />}>
+            {error}
+          </Alert>
+        ) : null}
+
         {plan?.role === 'assistant' && position < messages.length - 1 &&
           messages.at(-1)?.role === 'assistant' && !showInProgress && !streaming && !error ? (
           <Button
             variant="light"
-            mih={44}
+            size="md"
+            mih={48}
             style={{ alignSelf: 'flex-start' }}
             aria-controls={anchor}
             onClick={() => {
@@ -450,26 +536,8 @@ export function MessageThread({
           </CurrentAssistantTurn.Provider>
         )}
 
-        {messages.length > 0 && actions?.sessionId && !actions.simulateUploads && <SessionActivityHistory key={actions.sessionId} sessionId={actions.sessionId} />}
-        {!awaitingSession && <CurrentWorkPlan cards={cards} restoredWorkId={restoredWorkId} lastActivity={messages.at(-1)?.activity} />}
-
-        {showInProgress ? (
-          <AssistantTurn
-            bubbleKey="__streaming__"
-            plan={todos}
-            streaming={streaming}
-            current
-            activity={activity}
-            content={blockReview && '리포트가 준비됐어요.'.startsWith(displayText.trim()) ? undefined : displayText || undefined}
-            typing={showTyping}
-          />
-        ) : null}
-
-        {error ? (
-          <Alert color="danger" variant="light" radius="md" icon={<IconAlertTriangle aria-hidden />}>
-            {error}
-          </Alert>
-        ) : null}
+        {!awaitingSession && <CurrentWorkPlan cards={cards} restoredWorkId={restoredWorkId} lastActivity={messages.at(-1)?.activity}
+          announcing={messages.at(-1)?.role === 'assistant' && messages.at(-1)?.content.trim() === '건축물대장을 조회하고 있어요.'} />}
       </Stack>
     </ConsultationForms>
   );

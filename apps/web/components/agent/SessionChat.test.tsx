@@ -116,16 +116,16 @@ describe('사전검토 대화', () => {
       ...unit, status: 'floorplan_selected', work_attached: true, judgment_schema:{}
     } as SessionResponse;
     mocks.history.mockReturnValue([
-      { id:'earlier', role:'assistant', content:'첨부한 도면이에요.', activity:[failed] },
+      { id:'earlier', role:'assistant', content:'첨부한 도면이에요.', activity:[{ id:'found', status:'succeeded', text:'주소를 확인했어요' }, failed] },
       { id:'ask', role:'user', content:'확인해 주세요.' },
       { id:'now', role:'assistant', content:'사진은 그대로예요.', activity:[failed] }
     ]);
     const view = render(<SessionChat sessionId="s" initialSession={initial} />);
     const summary = view.container.querySelector('details.chat-activity');
     expect(summary?.hasAttribute('open')).toBe(false);
+    expect(summary?.querySelector('summary')?.textContent).toBe('작업 2개 중 1개를 마치지 못했어요');
     fireEvent.click(screen.getByRole('button', { name:'도면만 다시 분석' }));
     expect(mocks.send).toHaveBeenCalledExactlyOnceWith('도면을 첨부했어요. 분석해 주세요.');
-    expect(screen.getByRole('list', {name:'지금 검토하는 내용'}).textContent).toContain('가상로 10 1203호');
     view.unmount();
     render(<SessionChat sessionId="s" initialSession={{ ...initial, selected_floorplan_asset_id:'changed' }} />);
     expect(screen.queryByRole('button', {name:'도면만 다시 분석'})).toBeNull();
@@ -133,11 +133,17 @@ describe('사전검토 대화', () => {
 
   it('답변 뒤에만 이어서 묻기를 표시하고 입력 중인 질문은 보존한다', () => {
     const initial = { id:'s', status:'draft', selected_floorplan_asset_id:null } as SessionResponse;
-    const say = (content: string) => mocks.history.mockReturnValue([{id:'a',role:'assistant',content}]);
-    say('궁금한 점이 있나요?');
+    // 질문은 에이전트가 답변에 붙여 보낸 것만 쓴다(고정 문구 없음).
+    const suggestedQuestions = ['어떤 도면을 준비하면 되나요?', '행위허가는 어떻게 받나요?'];
+    const say = (content: string, questions?: string[]) => mocks.history.mockReturnValue(
+      [{id:'a',role:'assistant',content,suggestedQuestions:questions}]);
+    say('궁금한 점이 있나요?', suggestedQuestions);
     const view = render(<SessionChat sessionId="s" initialSession={initial} />);
     expect(screen.queryByRole('region', {name:'이어서 묻기'})).toBeNull();
     say('평면도가 필요해요.');
+    view.rerender(<SessionChat sessionId="s" initialSession={initial} />);
+    expect(screen.queryByRole('region', {name:'이어서 묻기'})).toBeNull();
+    say('평면도가 필요해요.', suggestedQuestions);
     view.rerender(<SessionChat sessionId="s" initialSession={initial} />);
     fireEvent.change(input(), {target:{value:'다음에 보낼 질문'}});
     fireEvent.click(screen.getByRole('button',{name:'어떤 도면을 준비하면 되나요?'}));
@@ -409,25 +415,33 @@ describe('사전검토 대화', () => {
     submit();
     await waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
     expect(mocks.send).toHaveBeenCalledWith('발코니를 넓히고 싶어요');
-    expect(screen.getByText('주소 확인').getAttribute('aria-current')).toBe('step');
+    // 주소가 없는 세션은 입력창이 주소부터 묻는다(상단 단계 바는 없다).
+    await waitFor(() => expect(input().placeholder).toBe('궁금한 점을 적어 주세요'));
+    expect(screen.queryByRole('list', { name: '사전검토 순서' })).toBeNull();
   });
 
-  it('도면 없이도 질문으로 시작하고, 저장된 주소가 있으면 도면 단계가 표시된다', async () => {
+  it('도면 없이도 질문으로 시작하고, 저장된 주소가 있으면 주소를 다시 묻지 않는다', async () => {
     mocks.createSession.mockResolvedValue({ id: 's1' });
-    mocks.getSession.mockResolvedValue({ id: 's1', selected_floorplan_asset_id: null, address_id: 'a1', has_report: false });
+    mocks.getSession.mockResolvedValue({
+      id: 's1', selected_floorplan_asset_id: null, address_id: 'a1', has_report: false,
+      address: { apartment_name: '별빛아파트' }
+    });
     render(<SessionChat />);
     fireEvent.click(screen.getByRole('button', { name: /도면이 없어요/ }));
     await waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
-    expect(screen.getByText('도면 선택').getAttribute('aria-current')).toBe('step');
+    // 세션 조회가 반영되면 안내 문구가 바뀐다. 입력창 위에 칩은 두지 않는다.
+    await waitFor(() => expect(input().placeholder).toBe('궁금한 점을 적어 주세요'));
+    expect(screen.queryByRole('list', { name: '지금 검토하는 내용' })).toBeNull();
   });
 
-  it('도면이 저장되어도 리포트가 준비되기 전까지는 사전검토로 표시한다', async () => {
+  it('도면이 저장되어도 리포트가 준비되기 전까지는 리포트 링크를 보여 주지 않는다', async () => {
     mocks.getSession.mockResolvedValue({
       id: 's',
       address_id: 'a1', selected_floorplan_asset_id: 'f', has_report: false
     });
     render(<SessionChat sessionId="s" />);
-    expect((await screen.findByText('사전검토')).getAttribute('aria-current')).toBe('step');
+    // 세션 조회가 반영될 때까지 기다린다(주소가 있으면 안내 문구가 바뀐다).
+    await waitFor(() => expect(input().placeholder).toBe('궁금한 점을 적어 주세요'));
     expect(screen.queryByText('리포트 보기')).toBeNull();
   });
 
@@ -452,7 +466,7 @@ describe('사전검토 대화', () => {
     } as SessionResponse;
     render(<SessionChat sessionId="s" initialSession={initial} />);
     expect(screen.queryByRole('button', { name: '첨부된 도면 분석하기' })).toBeNull();
-    expect(screen.getByRole('button', { name: '전문가 상담' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '전문가에게 물어보기' })).toBeTruthy();
     expect(mocks.send).not.toHaveBeenCalled();
   });
 
@@ -466,8 +480,7 @@ describe('사전검토 대화', () => {
     mocks.getSession.mockResolvedValueOnce({ ...initial, id: 'other', has_report: false });
     view.rerender(<SessionChat key="other" sessionId="other" initialSession={initial} />);
     expect(screen.queryByRole('link', { name: '리포트 보기' })).toBeNull();
-    expect((await screen.findByText('도면 선택')).getAttribute('aria-current')).toBe('step');
-    expect(mocks.getSession).toHaveBeenCalledOnce();
+    await waitFor(() => expect(mocks.getSession).toHaveBeenCalledOnce());
     expect(mocks.getSession).toHaveBeenCalledWith('other');
     expect(mocks.send).not.toHaveBeenCalled();
   });
@@ -518,10 +531,10 @@ describe('사전검토 대화', () => {
     expect(mocks.send).not.toHaveBeenCalled();
   });
 
-  it('단지만 입력했을 때 주소 단계에 머무르고 스크롤해도 리포트 링크를 유지한다', async () => {
+  it('단지만 입력했을 때 주소를 다시 묻고 스크롤해도 리포트 링크를 유지한다', async () => {
     mocks.getSession.mockResolvedValueOnce({ id: 's', selected_floorplan_asset_id: null, address_id: 'a1', work_can_search: false, has_report: false });
     const view = render(<SessionChat key="s" sessionId="s" />);
-    expect((await screen.findByText('주소 확인')).getAttribute('aria-current')).toBe('step');
+    await waitFor(() => expect(input().placeholder).toBe('궁금한 점을 적어 주세요'));
     mocks.getSession.mockResolvedValueOnce({ id: 'other', selected_floorplan_asset_id: null, address_id: 'a2', has_report: true });
     view.rerender(<SessionChat key="other" sessionId="other" />);
     const link = await screen.findByRole('link', { name: '리포트 보기' });

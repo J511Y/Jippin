@@ -1,8 +1,8 @@
 'use client';
 
 import { Button, Group, Stack, Text, Textarea, TextInput } from '@mantine/core';
-import { IconCheck, IconChevronDown, IconChevronUp, IconClock, IconFileDescription } from '@tabler/icons-react';
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { IconCheck, IconChevronDown, IconChevronUp, IconFileDescription } from '@tabler/icons-react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { resolveReviewAnswer } from '@/lib/sessions/api';
 import { selectedTargetsOf } from '@/lib/sessions/plan-selection';
@@ -43,11 +43,11 @@ function RegisterFacts({ state, single }: { state: RegisterState; single: boolea
   );
 }
 
-function ExpertHelp() {
+function ExpertHelp({ variant = 'outline' }: { variant?: 'outline' | 'filled' }) {
   const actions = useChatActions();
   if (!actions) return null;
   return (
-    <Button variant="outline" mih={44} disabled={actions.busy}
+    <Button variant={variant} size="md" mih={48} disabled={actions.busy}
       onClick={() => void actions.sendMessage('전문가 확인을 받고 싶어요.')}>
       전문가에게 물어보기
     </Button>
@@ -111,17 +111,19 @@ function QuestionOptions({
   );
 }
 
-function ReviewQuestions({ form, previousMemo }: { form: Questions; previousMemo?: string }) {
+function ReviewQuestions({ form, previousMemo, reread, onReread }: {
+  form: Questions; previousMemo?: string;
+  /** 도면 재확인은 한 번만. 재확인으로 revision 이 바뀌어 다시 만들어져도 남도록 부모가 든다. */
+  reread: boolean; onReread: () => void;
+}) {
   const actions = useChatActions();
   const [answers, setAnswers] = useState<Answers>({});
   const [written, setWritten] = useState<Answers>({});
   const [clarify, setClarify] = useState(false);
-  const [deferred, setDeferred] = useState<string[]>([]);
   const [choice, setChoice] = useState('');
   const [note, setNote] = useState('');
   const [floorInput, setFloorInput] = useState('');
   const [error, setError] = useState('');
-  const [unsure, setUnsure] = useState(false);
   const [sent, setSent] = useState(false);
   const [sending, setSending] = useState(false);
   const inFlight = useRef(false);
@@ -142,7 +144,7 @@ function ReviewQuestions({ form, previousMemo }: { form: Questions; previousMemo
   const total = form.questions.filter((q) => matches(q, true)).length;
   const answered = visible.filter((q) => answers[q.key]);
   const remaining = visible.filter((q) => !answers[q.key]);
-  const current = remaining.find((q) => !deferred.includes(q.key));
+  const current = remaining[0];
   const summary = answered.map((q) => ({
     key: q.key, label: q.label,
     value: answers[q.key]?.startsWith('note:') ? answers[q.key]?.slice(5)
@@ -151,17 +153,12 @@ function ReviewQuestions({ form, previousMemo }: { form: Questions; previousMemo
       : q.key === 'floor' ? answers.floor + '층'
       : q.options.find((o) => o.value === answers[q.key])?.label
   }));
-  const unresolved = answered.find(q => q.allow_unconfirmed === false &&
+  // 보수적으로 가정할 수 없는 항목의 '모름'은 되묻지 않고 답변과 함께 전문가 확인으로 넘긴다.
+  const unresolved = answered.find(q => q.allow_unconfirmed !== true &&
     (answers[q.key] === '_unsure' || answers[q.key] === '_skip' || answers[q.key]?.startsWith('note:')));
   const writtenAnswers = Object.fromEntries(summary.filter(a => written[a.key] && written[a.key] !== a.value).map(a => [a.key, written[a.key]!]));
-  const setDraft = actions?.setAnswerDraft;
-  const latest = summary.at(-1)?.value;
-  useLayoutEffect(() => {
-    if (!latest || !setDraft) return;
-    setDraft({ revision: form.revision, last: latest, count: answered.length });
-    return () => setDraft(null);
-  }, [form.revision, latest, answered.length, setDraft]);
-  const conflict = answers.history === 'same' || (form.extrinsic_window && answers.boundary === 'inner');
+  const sameWork = answers.history === 'same';
+  const conflict = sameWork || (form.extrinsic_window && answers.boundary === 'inner');
   const plan = selectedTargetsOf(actions?.session?.judgment_schema);
   const targetsOf = (key?: string) => plan.filter((target) =>
     key === 'boundary' ? target.kind === 'window' && (!form.uncertain_window_ids || Boolean(target.id && form.uncertain_window_ids.includes(target.id))) : key === 'scope' && target.kind === 'wall');
@@ -196,7 +193,6 @@ function ReviewQuestions({ form, previousMemo }: { form: Questions; previousMemo
     setNote('');
     setError('');
     setSent(false);
-    setUnsure(false);
     focusHeading.current = true;
   }
 
@@ -209,7 +205,6 @@ function ReviewQuestions({ form, previousMemo }: { form: Questions; previousMemo
     reset(noteAnswer ? '_write' : last.key === 'floor' ? '' : value, last.key === 'floor' && /^\d+$/.test(value) ? value : '');
     if (written[last.key]) { setChoice('_write'); setNote(written[last.key] ?? ''); }
     else if (noteAnswer) setNote(value.slice(5));
-    setDeferred(deferred.filter((key) => key !== last.key));
     const next = { ...answers };
     delete next[last.key];
     setAnswers(next);
@@ -220,7 +215,7 @@ function ReviewQuestions({ form, previousMemo }: { form: Questions; previousMemo
     root.current?.querySelector<HTMLElement>(selector)?.focus();
   }
 
-  async function send(message: string, review = false, values = answers) {
+  async function send(message: string, review = false, values = answers, mark = true) {
     if (!actions || locked || inFlight.current) return;
     inFlight.current = true;
     setSending(true);
@@ -236,7 +231,7 @@ function ReviewQuestions({ form, previousMemo }: { form: Questions; previousMemo
         await actions.sendMessage(message, fail, { review: { revision: form.revision, answers: values, ...(Object.keys(writtenAnswers).length && {written: writtenAnswers}) } });
       } else {
         await actions.sendMessage(message, fail);
-        if (!failed) setSent(true);
+        if (!failed && mark) setSent(true);
       }
     } catch {
       fail();
@@ -254,32 +249,36 @@ function ReviewQuestions({ form, previousMemo }: { form: Questions; previousMemo
 
   async function next() {
     if (!current || locked || sent || inFlight.current) return;
-    if (current.allow_unconfirmed !== undefined && (choice === '_unsure' || choice === '_write')) {
-      if (choice === '_write' && !note.trim()) return invalid('답변을 적어 주세요.', 'textarea');
+    if (choice === '_unsure') {
+      // 모른다는 답도 답이다. 읽지 않은 창호가 남아 있으면 도면에서 한 번 대신 확인한다.
+      if (current.key === 'boundary' && form.unread_window_ids?.length && !reread) {
+        onReread();
+        void send('선택한 위치를 도면에서 확인해 주세요.', false, answers, false);
+        return;
+      }
+      save('_unsure');
+      return;
+    }
+    if (current.allow_unconfirmed !== undefined && choice === '_write') {
+      if (!note.trim()) return invalid('답변을 적어 주세요.', 'textarea');
       const original = note.trim().replace(/\s+/g, ' ');
-      if (choice === '_write' && actions && !inFlight.current) {
+      if (actions && !inFlight.current) {
         inFlight.current = true;
         setSending(true);
+        let failed = false;
         try {
           const value = await resolveReviewAnswer(actions.sessionId, form.revision, current.key, original);
           if (value) { save(value, original); return; }
-          if (!current.allow_unconfirmed) {
-            setClarify(true);
-            invalid(promptFor(current.key), 'textarea');
-            return;
-          }
-        } catch {
+        } catch { failed = true; }
+        finally { inFlight.current = false; setSending(false); }
+        // 모르겠다고 적은 답은 되묻지 않는다. 그 밖의 서술은 한 번만 안내하고 두 번째에는 그대로 받는다.
+        if (!clarify && !/모르|모름|모릅|몰라/.test(original) && (failed || !current.allow_unconfirmed)) {
           setClarify(true);
-          invalid('답변을 확인하지 못했어요. 작성한 내용으로 다시 시도하거나 상담을 이어가세요.', 'textarea');
+          invalid(failed ? '답변을 확인하지 못했어요. 다시 누르면 적은 내용 그대로 넘어가요.' : promptFor(current.key), 'textarea');
           return;
-        } finally { inFlight.current = false; setSending(false); }
+        }
       }
-      save(choice === '_unsure' ? choice : 'note:' + original);
-      return;
-    }
-    if (choice === '_unsure') {
-      setUnsure(true);
-      focusHeading.current = true;
+      save('note:' + original);
       return;
     }
     if (choice === '_write') {
@@ -329,8 +328,7 @@ function ReviewQuestions({ form, previousMemo }: { form: Questions; previousMemo
         const value = q.options.find(o => o.label === raw)?.value ??
           await resolveReviewAnswer(actions.sessionId, form.revision, q.key, raw);
         if (value) { values[q.key] = value; originals[q.key] = raw; }
-        else if (q.allow_unconfirmed) values[q.key] = 'note:' + raw;
-        else { setChoice('_write'); setNote(raw); setClarify(true); break; }
+        else values[q.key] = 'note:' + raw;
       }
       setAnswers(values);
       setWritten(originals);
@@ -354,7 +352,7 @@ function ReviewQuestions({ form, previousMemo }: { form: Questions; previousMemo
   }
 
   function submit() {
-    if (remaining.length || (!summary.length && !form.drawing_boundary) || conflict || unsure || summary.some((a) => !a.value)) return;
+    if (remaining.length || (!summary.length && !form.drawing_boundary) || conflict || summary.some((a) => !a.value)) return;
     // 검증된 답과 대화 내용이 일치해야 서버가 리포트를 생성한다.
     const text = summary.map(({ key, label, value }) => label + ' ' + value + (writtenAnswers[key] ? ' (직접 입력: ' + writtenAnswers[key] + ')' : '')).join(' · ') +
       (unresolved ? '\n이 항목을 전문가와 확인하고 싶어요.' : '\n이 내용으로 리포트를 만들어 주세요.');
@@ -366,7 +364,7 @@ function ReviewQuestions({ form, previousMemo }: { form: Questions; previousMemo
   const heading = (title: string) => <h3 tabIndex={-1} id={headingId}>{title}</h3>;
   const prior = visible.slice(0, count - 1).filter((q) => answers[q.key]).at(-1);
   const previous = prior && (
-    <Button type="button" variant="outline" mih={48} disabled={locked}
+    <Button type="button" variant="outline" size="md" mih={48} disabled={locked}
       onClick={() => back(answered.indexOf(prior))}>이전 질문</Button>
   );
 
@@ -374,44 +372,39 @@ function ReviewQuestions({ form, previousMemo }: { form: Questions; previousMemo
     <div className="chat-review__questions" ref={root}>
       {previousMemo && !answered.length && <Group gap="sm">
         <Text size="sm">앞서 적어 주신 답변이 있어요.</Text>
-        <Button h={48} disabled={locked} onClick={() => void reuseMemo()}>이전 답변으로 검토 계속</Button>
-        <Button variant="outline" mih={44} disabled={locked}
+        <Button variant="light" size="md" mih={48} disabled={locked} onClick={() => void reuseMemo()}>이전 답변으로 검토 계속</Button>
+        <Button variant="outline" size="md" mih={48} disabled={locked}
           onClick={() => void actions?.sendMessage(previousMemo + '\n이전 답변으로 상담을 이어가고 싶어요.')}>이전 답변으로 상담하기</Button>
       </Group>}
       {form.drawing_boundary && <Text size="sm">{form.drawing_boundary === 'EXTERIOR'
         ? '도면에서 선택한 창호 중 외부에 직접 닿는 창을 확인했어요.'
         : '도면에서 선택한 창호가 실내와 발코니 사이에 있는 것을 확인했어요.'}</Text>}
-      {conflict || unsure ? (
+      {conflict ? (
         <>
-          {heading(unsure ? '전문가와 함께 확인할까요?' : '답변을 다시 확인해 주세요')}
+          {heading(sameWork ? '전문가 확인이 필요해요' : '답변을 다시 확인해 주세요')}
           <Text size="sm" role="status">
-            {unsure ? '확인한 답변은 남아 있어요. 이 항목은 전문가와 확인할 수 있어요.'
-              : answers.history === 'same' ? '기존 허가와 같은 부위는 전문가 확인이 필요해요.'
+            {sameWork ? '기존 허가와 같은 부위는 자동으로 검토하기 어려워요.'
               : '도면과 답변이 달라요. 창호 위치를 다시 확인해 주세요.'}
           </Text>
           <Group gap="sm">
-            <Button h={48} disabled={locked} onClick={() => unsure ? reset() : back(answered.findIndex((q) =>
-                q.key === (answers.history === 'same' ? 'history' : 'boundary')))}>
+            {sameWork && <ExpertHelp variant="filled" />}
+            <Button variant={sameWork ? 'outline' : 'filled'} size="md" mih={48} disabled={locked}
+              onClick={() => back(answered.findIndex((q) => q.key === (sameWork ? 'history' : 'boundary')))}>
               다시 답하기
             </Button>
-            <ExpertHelp />
+            {!sameWork && <ExpertHelp />}
           </Group>
         </>
       ) : current ? (
         <>
-          {!choice && !floorInput && !unresolved && current.allow_unconfirmed && remaining.every(q => q.allow_unconfirmed) && (
-            <Group gap="sm"><Button h={48} disabled={locked} onClick={reportWithKnownAnswers}>현재 정보로 리포트 만들기</Button>
+          {!choice && !floorInput && !unresolved && current.key !== 'scope' && current.allow_unconfirmed && remaining.every(q => q.allow_unconfirmed) && (
+            <Group gap="sm"><Button variant="light" size="md" mih={48} disabled={locked} onClick={reportWithKnownAnswers}>현재 정보로 리포트 만들기</Button>
               <Text size="sm">모르는 설비는 리포트에 확인할 일로 남겨요.</Text></Group>
           )}
           <div className="chat-review__position">
             <Text size="sm" fw={600} aria-live="polite">
               질문 {count} / {visible.length < total ? '최대 ' : ''}{total}
             </Text>
-            <button type="button" className="chat-inline-link" disabled={locked} onClick={() => {
-              if (current.allow_unconfirmed !== undefined) { save('_skip'); return; }
-              setDeferred([...deferred, current.key]);
-              reset();
-            }}>건너뛰기</button>
           </div>
           <progress value={count} max={total} aria-label="질문 진행" />
           {targets.length > 0 && (
@@ -430,14 +423,14 @@ function ReviewQuestions({ form, previousMemo }: { form: Questions; previousMemo
             </Text>
           </div>
           {current.key === 'boundary' && Boolean(form.unread_window_ids?.length) && (
-            <Group><Button variant="outline" mih={44} disabled={locked}
+            <Group><Button variant="outline" size="md" mih={48} disabled={locked}
               onClick={() => void actions?.sendMessage('선택한 위치를 도면에서 확인해 주세요.')}>도면에서 위치 확인</Button></Group>
           )}
           {current.key === 'history' && form.history.filter(Boolean).map((item, index) =>
             <Text size="sm" key={index}>{item}</Text>)}
           <form aria-labelledby={headingId} noValidate onSubmit={(e) => { e.preventDefault(); next(); }}>
             {current.key === 'floor' && (
-              <TextInput size="md" aria-label="세대 층" placeholder="예) 12" rightSection="층"
+              <TextInput size="md" aria-label="세대 층" placeholder="예: 12" rightSection="층"
                 value={floorInput} inputMode="numeric" w={124} maxLength={3} disabled={locked}
                 error={Boolean(error && !choice)}
                 attributes={{ input: { 'aria-describedby': error && !choice ? errorId : undefined } }}
@@ -450,38 +443,32 @@ function ReviewQuestions({ form, previousMemo }: { form: Questions; previousMemo
             {choice === '_write' && (
               <Textarea value={note} rows={2} resize="vertical" label={current.allow_unconfirmed === undefined ? "궁금한 점" : "내 답변"}
                 maxLength={current.allow_unconfirmed !== undefined ? 160 : AGENT_MESSAGE_MAX_CHARS - (current.label + ' 질문이에요. ').length}
-                description={current.allow_unconfirmed ? "적어 주신 내용으로 다음 단계에 반영해요." : current.allow_unconfirmed === false ? "아는 대로 적어 주세요." : "대화로 보내고, 확인한 답은 위에서 골라 주세요."}
+                description={current.allow_unconfirmed ? "적어 주신 내용으로 다음 단계에 반영해요." : current.allow_unconfirmed === false ? "아는 만큼만 적어도 괜찮아요." : "대화로 보내고, 확인한 답은 위에서 골라 주세요."}
                 disabled={locked} error={!!error}
                 attributes={error ? { input: { 'aria-describedby': errorId } } : undefined}
                 onChange={(e) => { setNote(e.currentTarget.value); setError(''); setSent(false); }} />
             )}
             {feedback}
-            {clarify && choice === '_write' && <Button variant="outline" mih={44} disabled={locked}
+            {clarify && choice === '_write' && <Button variant="outline" size="md" mih={48} disabled={locked}
               onClick={() => void actions?.sendMessage([...summary.map(a => a.label + ' ' + (written[a.key] || a.value)), current.label + ' ' + note.trim()].join(' · ') + '\n이전 답변으로 상담을 이어가고 싶어요.')}>이 내용으로 상담하기</Button>}
             <Group gap="sm">
               {previous}
               {sent ? <Text role="status" size="sm">대화로 보냈어요. 답을 확인한 뒤 골라 주세요.</Text>
-                : <Button size="md" h={48} type="submit" disabled={locked}>
+                : <Button size="md" mih={48} type="submit" disabled={locked}>
                   {choice === '_write' && current.allow_unconfirmed === undefined ? '대화로 보내기' : '다음'}
                 </Button>}
             </Group>
           </form>
         </>
-      ) : remaining.length || (!summary.length && !form.drawing_boundary) ? (
+      ) : !summary.length && !form.drawing_boundary ? (
         <>
-          {heading('남은 질문을 확인해 주세요')}
-          <Text size="sm">고른 답은 그대로예요. 리포트를 만들려면 건너뛴 항목도 필요해요.</Text>
-          <Group gap="sm">
-            <Button h={48} disabled={locked} onClick={() => { setDeferred([]); reset(); }}>
-              남은 질문 보기
-            </Button>
-            <ExpertHelp />
-          </Group>
+          <Text size="sm">확인 항목을 불러오지 못했어요.</Text>
+          <Group gap="sm"><ExpertHelp /></Group>
         </>
       ) : (
         <>
-          {heading(unresolved ? unresolved.label + ' 확인이 필요해요' : '이대로 리포트를 만들까요?')}
-          {unresolved && <Text size="sm">이 항목만 더 알려 주거나, 작성한 내용으로 상담을 이어가세요.</Text>}
+          {heading(unresolved ? '모르는 항목은 전문가와 확인할게요' : '이대로 리포트를 만들까요?')}
+          {unresolved && <Text size="sm">고른 답은 그대로 전달해요.</Text>}
           <dl className="chat-review__answers">
             {summary.map(({ key, label, value }, index) => (
               <div key={key}>
@@ -497,8 +484,7 @@ function ReviewQuestions({ form, previousMemo }: { form: Questions; previousMemo
           </dl>
           {feedback}
           <Group>
-            <Button size="md" h={48} disabled={locked} onClick={unresolved ? () => back(answered.indexOf(unresolved)) : submit}>{unresolved ? '답변 보완하기' : '리포트 만들기'}</Button>
-            {unresolved && <Button variant="outline" h={48} disabled={locked} onClick={submit}>전문가 상담 이어가기</Button>}
+            <Button size="md" mih={48} disabled={locked} onClick={submit}>{unresolved ? '전문가 상담 이어가기' : '리포트 만들기'}</Button>
           </Group>
         </>
       )}
@@ -506,12 +492,13 @@ function ReviewQuestions({ form, previousMemo }: { form: Questions; previousMemo
   );
 }
 
-function RegisterReview({ session, picking, previousMemo }: { session: SessionResponse; picking: boolean; previousMemo?: string }) {
+function RegisterReview({ session, picking, previousMemo, announce, seen }: { session: SessionResponse; picking: boolean; previousMemo?: string; announce: boolean; seen: boolean }) {
   const actions = useChatActions();
   const [edit, setEdit] = useState(false);
   const title = useId();
   const facts = useId();
   const [expanded, setExpanded] = useState(false);
+  const [reread, setReread] = useState(false);
   const state = session.register_state;
   const form = session.review_form;
   const attached = Boolean(session.selected_floorplan_asset_id);
@@ -528,8 +515,10 @@ function RegisterReview({ session, picking, previousMemo }: { session: SessionRe
     (single ? '' : address.building_dong?.replace(/동$/, '') + '동 ') + address.unit_ho.replace(/호$/, '') + '호';
   const editing = attached && (mandatory || edit);
   if (!state && !form) return null;
+  // 할 일이 없는 완료 안내는 조회를 알린 턴에서만 보이고, 대화가 넘어가면 따라다니지 않는다.
+  if (complete && !edit && !form && !retry && !announce) return null;
   return (
-    <section className="chat-review" aria-labelledby={title}
+    <section className="chat-review" aria-labelledby={title} data-seen={seen || undefined}
       data-query-only={pending && Boolean(address?.unit_ho) && !attached && !form || undefined}>
       <div className="chat-review__registration">
         <div className="chat-review__register-head">
@@ -542,7 +531,7 @@ function RegisterReview({ session, picking, previousMemo }: { session: SessionRe
             </button>
           ) : (
             <div role="status" className="chat-review__status" id={title}>
-              {pending ? <IconClock size={18} aria-hidden /> : <IconFileDescription size={18} aria-hidden />}
+              {pending ? <span className="chat-spinner" aria-hidden /> : <IconFileDescription size={18} aria-hidden />}
               <span>{retry ? '대장을 조회하지 못했어요. 도면은 그대로이니 대장만 다시 확인해 주세요.' : registerLabel(state)}
                 {identity && <small>{identity}</small>}</span>
             </div>
@@ -573,7 +562,7 @@ function RegisterReview({ session, picking, previousMemo }: { session: SessionRe
         </Stack>
       ) : retry ? (
         <Group className="chat-review__body" gap="xs">
-          <Button size="md" h={48} disabled={locked}
+          <Button size="md" mih={48} disabled={locked}
             onClick={() => void actions?.sendMessage(retry.text, undefined, retry.choice)}>
             대장만 다시 확인
           </Button>
@@ -581,7 +570,7 @@ function RegisterReview({ session, picking, previousMemo }: { session: SessionRe
         </Group>
       ) : complete && form?.status === 'questions' && (form.questions.length > 0 || form.drawing_boundary) ? (
         <div hidden={picking}>
-          <ReviewQuestions key={form.revision} form={form} previousMemo={previousMemo} />
+          <ReviewQuestions key={form.revision} form={form} previousMemo={previousMemo} reread={reread} onReread={() => setReread(true)} />
         </div>
       ) : !pending && form?.status === 'questions' ? (
         <Group gap="xs" className="chat-review__body">
@@ -596,9 +585,21 @@ function RegisterReview({ session, picking, previousMemo }: { session: SessionRe
 }
 
 /** Session data, never an assistant's proposed result, determines which action is available. */
-export function ReviewPanel({ picking = false, previousMemo }: { picking?: boolean; previousMemo?: string }) {
+export function ReviewPanel({ picking = false, previousMemo, announce = false }: {
+  picking?: boolean; previousMemo?: string;
+  /** 마지막 대화가 대장 조회 안내일 때만 true. 완료 안내를 그 턴에만 보여 준다. */
+  announce?: boolean;
+}) {
   const session = useChatActions()?.session;
+  // 대장 상태가 바뀌면 패널을 새로 그리지만(key), 이미 보이던 패널을 다시 등장시키지는 않는다.
+  const visible = Boolean(session && !session.has_report && (session.register_state || session.review_form));
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    if (!visible) return;
+    const timer = window.setTimeout(() => setSeen(true), 400);
+    return () => { window.clearTimeout(timer); setSeen(false); };
+  }, [visible]);
   if (!session || session.has_report) return null;
   return <RegisterReview key={session.work_detail_revision + '-' + session.register_state?.status}
-    session={session} picking={picking} previousMemo={previousMemo} />;
+    session={session} picking={picking} previousMemo={previousMemo} announce={announce} seen={seen} />;
 }

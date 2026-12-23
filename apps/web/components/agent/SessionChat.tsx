@@ -16,7 +16,6 @@ import {
   IconArrowDown,
   IconArrowLeft,
   IconArrowRight,
-  IconCheck,
   IconExternalLink,
   IconReportAnalytics
 } from '@tabler/icons-react';
@@ -24,7 +23,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { a2uiRootType, awaitingAddressPick } from '@/components/a2ui/presentation';
-import { ChatActionsProvider, isSessionSnapshot, type AnswerDraft, type SelectionDraft } from '@/components/agent/chat-actions';
+import { ChatActionsProvider, isSessionSnapshot, type SelectionDraft } from '@/components/agent/chat-actions';
 import { trackPrecheckSessionStart } from '@/lib/analytics/sessions-funnel';
 import { ensureAnonymousSession } from '@/lib/leads/ensure-anonymous-session';
 import { useAgentStream } from '@/lib/agent/useAgentStream';
@@ -35,7 +34,7 @@ import { USAGE_GUIDE_URLS } from '@/lib/site';
 import { MessageComposer } from './MessageComposer';
 import { MessageThread } from './MessageThread';
 import { PlanAddressLookup } from './PlanAddressLookup';
-import { ConversationContext, planLineOf } from './ConversationContext';
+import { planLineOf } from './ConversationContext';
 import { FollowUpQuestions } from './FollowUpQuestions';
 import { ReviewPanel } from './ReviewPanel';
 
@@ -50,30 +49,6 @@ const EXAMPLE_QUESTIONS = [
   '거실 벽을 철거하고 싶어요',
   '도면이 없어요. 어떻게 시작하나요?'
 ];
-
-// 서버에 저장된 주소와 도면을 기준으로 현재 위치를 표시한다.
-const STEPS = ['주소 확인', '도면 선택', '사전검토'];
-
-function SessionSteps({ hasAddress, hasFloorplan }: { hasAddress: boolean; hasFloorplan: boolean }) {
-  const current = !hasAddress ? 0 : !hasFloorplan ? 1 : 2;
-  return (
-    <Box className="chat-column chat-progress">
-      <ol className="chat-steps" aria-label="사전검토 순서">
-        {STEPS.map((label, i) => {
-          const complete = (i === 0 && hasAddress) || (i === 1 && hasFloorplan);
-          return (
-            <li key={label} aria-current={i === current ? 'step' : undefined}>
-              <span className="chat-steps__number" data-complete={complete}>
-                {complete ? <IconCheck size={18} aria-label="완료" /> : String(i + 1).padStart(2, '0')}
-              </span>
-              {label}
-            </li>
-          );
-        })}
-      </ol>
-    </Box>
-  );
-}
 
 // 도면 추론 엔드포인트 keep-alive 재핑 간격 — 서버 scale-to-zero idle(15분)보다 짧게
 // 잡아 세션이 활성인 동안 잠들지 않게 한다(백엔드 /health 핑이 idle 타이머를 리셋).
@@ -95,13 +70,12 @@ function Conversation({
   pendingFirstMessage?: FirstMessage | null;
   onConsumePending?: () => void;
 }) {
-  // undefined = 첫 조회 중, null = 확인 실패. 첨부·리포트·단계는 같은 응답에서만 읽는다.
+  // undefined = 첫 조회 중, null = 확인 실패. 첨부·리포트는 같은 응답에서만 읽는다.
   const initial = initialSession && isSessionSnapshot(initialSession, sessionId) ? initialSession : undefined;
   const [sessionRow, setSessionRow] = useState<SessionResponse | null | undefined>(initial);
   const [expandedPlan, showPlan] = useState<string | null>(null);
   const scrollBeforePlan = useRef<number | null>(null);
   const [selection, setSelectionDraft] = useState<SelectionDraft | null>(null);
-  const [answer, setAnswerDraft] = useState<AnswerDraft | null>(null);
   const trap = useFocusTrap(!!expandedPlan);
   const {
     messages, streamingText, activity, plan, status, error, send, historyState,
@@ -110,7 +84,6 @@ function Conversation({
     planLine: sessionRow?.work_attached ? planLineOf(sessionRow.address) : '',
     assetId: sessionRow?.selected_floorplan_asset_id
   });
-  const hasAddress = sessionRow ? Boolean(sessionRow.address_id) && sessionRow.work_can_search !== false : undefined;
   const hasConsultation = sessionRow?.status === 'handoff';
   const [reviewSync, setReviewSync] = useState<'current' | 'waiting' | 'failed'>('current');
   const floorplanReplaced = sessionRow ? sessionRow.floorplan_replaced === true : undefined;
@@ -290,7 +263,7 @@ function Conversation({
         sessionId,
         session: sessionRow ?? undefined,
         sendMessage: send,
-        expandedPlan, setExpandedPlan, setSelectionDraft, setAnswerDraft,
+        expandedPlan, setExpandedPlan, setSelectionDraft,
         busy,
         refreshSession,
         selectedFloorplanAssetId,
@@ -335,8 +308,6 @@ function Conversation({
                 리포트 보기
               </Button>
             </Box>
-          ) : hasAddress !== undefined ? (
-            <SessionSteps hasAddress={hasAddress} hasFloorplan={Boolean(selectedFloorplanAssetId)} />
           ) : null}
 
           <Box
@@ -347,7 +318,11 @@ function Conversation({
             aria-label="사전검토 대화"
             tabIndex={0}
           >
-            <Box className="chat-column" ref={columnRef}>
+            {/* 지난 작업을 펼치면 본문이 길어진다. 맨 아래를 따라가던 중이어도 방금 누른
+                줄이 위로 밀려나지 않게, 펼치는 동안은 자동 스크롤을 멈춘다. */}
+            <Box className="chat-column" ref={columnRef} onClickCapture={(event) => {
+              if ((event.target as Element).closest?.('.chat-activity summary')) following.current = false;
+            }}>
               {historyState === 'failed' && !busy ? (
                 <Alert color="danger" icon={<IconAlertTriangle aria-hidden />} mb="sm">
                   이전 대화를 모두 불러오지 못했어요. 연결을 확인한 뒤 새로고침해 주세요.
@@ -371,30 +346,35 @@ function Conversation({
                 error={error}
               />
               {sessionRow === null && !busy ? (
-                <Group gap="xs">
-                  <Text role="alert">도면과 검토 상태를 불러오지 못했어요.</Text>
-                  <Button variant="light" mih={44} aria-label="검토 상태 다시 확인" onClick={() => {
-                    setSessionRow(undefined);
-                    void refreshSession();
-                  }}>
-                    다시 확인
-                  </Button>
-                </Group>
+                <Alert color="danger" variant="light" radius="md" icon={<IconAlertTriangle aria-hidden />}>
+                  <Group gap="xs" justify="space-between">
+                    <Text size="sm">도면과 검토 상태를 불러오지 못했어요.</Text>
+                    <Button variant="light" size="md" mih={48} aria-label="검토 상태 다시 확인" onClick={() => {
+                      setSessionRow(undefined);
+                      void refreshSession();
+                    }}>
+                      다시 확인
+                    </Button>
+                  </Group>
+                </Alert>
               ) : sessionRow === undefined && !busy && historyState === 'ready' && messages.length > 0 ? (
                 <Text role="status">검토 상태를 확인하고 있어요.</Text>
               ) : null}
               {reviewSync === 'failed' && !busy && (
-                <Group gap="xs">
-                  <Text role="alert">최신 검토 상태를 불러오지 못했어요.</Text>
-                  <Button variant="light" mih={44} onClick={() => {
-                    setReviewSync('waiting');
-                    void refreshSession();
-                  }}>검토 상태 다시 확인</Button>
-                </Group>
+                <Alert color="danger" variant="light" radius="md" icon={<IconAlertTriangle aria-hidden />}>
+                  <Group gap="xs" justify="space-between">
+                    <Text size="sm">최신 검토 상태를 불러오지 못했어요.</Text>
+                    <Button variant="light" size="md" mih={48} onClick={() => {
+                      setReviewSync('waiting');
+                      void refreshSession();
+                    }}>검토 상태 다시 확인</Button>
+                  </Group>
+                </Alert>
               )}
               {reviewSync === 'waiting' && !busy && <Text role="status">최신 검토 상태를 확인하고 있어요.</Text>}
               <div hidden={handoffOpen || blockReview}>
-                <ReviewPanel previousMemo={previousMemo} />
+                <ReviewPanel previousMemo={previousMemo}
+                  announce={last?.role === 'assistant' && last.content.trim() === '건축물대장을 조회하고 있어요.'} />
               </div>
               {!blockReview && handoffOpen && sessionRow?.review_form?.status === 'questions' && !hasReport && (
                 <button type="button" className="chat-inline-link" onClick={() => setReopenedReview(last.id)}>검토 질문으로 돌아가기</button>
@@ -412,8 +392,18 @@ function Conversation({
 
           <Box className="chat-dock">
             <Box className="chat-column">
-              {!choosingAddress && sessionRow && (
-                <ConversationContext session={sessionRow} draft={selection} answer={blockReview ? null : answer} />
+              {/* 도크 위에 띄운다. 벽을 고르는 동안에는 제출 바를 가리지 않게 숨긴다. */}
+              {!atBottom && !expandedPlan && !selection && (
+                <ActionIcon
+                  className="chat-scroll-btn"
+                  onClick={scrollToBottom}
+                  size={44}
+                  radius={999}
+                  variant="default"
+                  aria-label="맨 아래로 이동"
+                >
+                  <IconArrowDown size={18} />
+                </ActionIcon>
               )}
               <MessageComposer
                 onStop={stop}
@@ -437,29 +427,13 @@ function Conversation({
                 variant="dock"
                 initialValue={pendingFirstMessage?.draft}
                 recoverText={error && last?.role === 'user' ? last.content : undefined}
-                placeholder={
-                  busy
-                    ? '다음 질문을 미리 적어 두세요'
-                    : !choosingAddress && hasAddress === false && !sessionRow?.work_detail_revision
-                      ? '주소나 아파트 이름을 적어 주세요'
-                      : '궁금한 점을 적어 주세요'
-                }
+                // 주소가 없다고 주소부터 요구하지 않는다. 일반 질문도 바로 받을 수 있다.
+                placeholder={busy ? '다음 질문을 미리 적어 두세요' : '궁금한 점을 적어 주세요'}
               />
               <div className="chat-dock__foot">
                 <Text size="xs" c="var(--jippin-brand-copy)">
                   시공 전에는 전문가 확인이 필요해요.
                 </Text>
-                {!atBottom && !expandedPlan && (
-                  <ActionIcon
-                    className="chat-scroll-btn"
-                    onClick={scrollToBottom}
-                    size={44}
-                    variant="subtle"
-                    aria-label="맨 아래로 이동"
-                  >
-                    <IconArrowDown size={18} />
-                  </ActionIcon>
-                )}
               </div>
             </Box>
           </Box>
@@ -493,13 +467,15 @@ function Compose({
             <h1 id="chat-intro-title">
               {searching ? '어느 아파트인가요?' : '어떤 공사를 생각하고 계세요?'}
             </h1>
+            {/* 우리집 체크와 같은 사양(outline·pill) — 2026-10-14 운영자 지시. */}
             <Button
               component="a"
               href={USAGE_GUIDE_URLS.precheck}
               target="_blank"
               rel="noopener noreferrer"
-              variant="subtle"
+              variant="outline"
               color="jippin"
+              radius={999}
               mih={44}
               rightSection={<IconExternalLink size={16} aria-hidden />}
             >
@@ -543,7 +519,7 @@ function Compose({
                 focusOnMount={mode === 'back' || Boolean(initialQuestion)}
                 busy={starting}
                 variant="compose"
-                placeholder="예) 거실 벽을 철거해도 될까요?"
+                placeholder="예: 거실 벽을 철거해도 될까요?"
                 examples={EXAMPLE_QUESTIONS}
               />
             )}

@@ -84,7 +84,7 @@ export function QuizCard({ items }: { items: QuizItem[] }) {
           <Text fw={700} style={{ wordBreak: 'keep-all' }}>
             퀴즈를 다 풀었어요! {answeredCount}문제 중 {correctCount}개 맞혔어요.
           </Text>
-          <Button variant="light" color="jippin" radius="md" onClick={restart}>
+          <Button variant="light" color="jippin" radius="md" mih={44} onClick={restart}>
             다시 풀기
           </Button>
         </Stack>
@@ -166,7 +166,7 @@ export function QuizCard({ items }: { items: QuizItem[] }) {
               <Text size="sm" c="dimmed">
                 {answeredCount}문제 중 {correctCount}개 맞혔어요
               </Text>
-              <Button variant="light" color="jippin" radius="md" size="sm" onClick={next}>
+              <Button variant="light" color="jippin" radius="md" size="sm" mih={44} onClick={next}>
                 {cursor + 1 < order.length ? '다음 문제' : '결과 보기'}
               </Button>
             </div>

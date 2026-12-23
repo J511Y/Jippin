@@ -82,7 +82,8 @@ export function MessageComposer({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+    // 높이는 테두리까지 포함한 값이라 scrollHeight 에 테두리 두께를 더해야 마지막 줄이 잘리지 않는다.
+    el.style.height = `${Math.min(el.scrollHeight + el.offsetHeight - el.clientHeight, 200)}px`;
   }, []);
 
   useEffect(() => {
@@ -90,6 +91,14 @@ export function MessageComposer({
   }, [value, autosize]);
 
   const canStop = busy && !!onStop;
+  // 멈추려고 누른 순간 답변이 끝나면 같은 자리의 버튼이 '보내기'로 바뀐다. 그 직후의 클릭이
+  // 적어 둔 초안을 보내지 않게 잠깐 막는다. Enter 전송은 막지 않는다.
+  const idleSince = useRef(0);
+  const couldStop = useRef(canStop);
+  useEffect(() => {
+    if (couldStop.current && !canStop) idleSince.current = Date.now();
+    couldStop.current = canStop;
+  }, [canStop]);
   const exampleDisabled = busy || disabled || Boolean(value.trim());
 
   const submit = useCallback(() => {
@@ -162,12 +171,12 @@ export function MessageComposer({
         color="jippin"
         disabled={disabled || (busy && (!canStop || stopping))}
         loading={busy && (!canStop || stopping)}
-        onClick={canStop ? onStop : submit}
-        radius="md"
-        size={48}
+        onClick={canStop ? onStop : () => { if (Date.now() - idleSince.current > 400) submit(); }}
+        radius={999}
+        size={32}
         variant="filled"
       >
-        {canStop ? <IconPlayerStopFilled size={20} aria-hidden /> : <IconArrowUp size={20} aria-hidden />}
+        {canStop ? <IconPlayerStopFilled size={14} aria-hidden /> : <IconArrowUp size={18} aria-hidden />}
       </ActionIcon>
     </Box>
   );

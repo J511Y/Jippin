@@ -9,20 +9,15 @@
  * 와닿지 않아, 같은 도면의 전체와 잘린 예시를 나란히 보여 주고(전체 사진은 확대·핀치줌)
  * 촬영 조건(전체가 보이게·선명하게)을 함께 안내한다.
  *
- * 라이트박스는 yet-another-react-lightbox(+zoom/captions 플러그인) — 핀치·휠·더블탭 줌,
- * 키보드(Esc/←→), 포커스 트랩을 갖춘 가벼운 MIT 라이브러리. 이미지는 public 정적
+ * 확대는 세션 공용 뷰어(PlanLightbox) — 핀치·휠·더블탭 줌, 키보드(Esc/←→), 포커스 트랩. 이미지는 public 정적
  * 자산(썸네일 긴 변 640px / 확대 1600px)이라 세션·서명 URL 과 무관하고, 별도 요청 없이
  * 카드마다 같은 예시를 보여 준다.
  */
 
-import { useReducedMotion } from '@mantine/hooks';
 import { IconCheck, IconX, IconZoomIn } from '@tabler/icons-react';
 import { useState } from 'react';
-import Lightbox from 'yet-another-react-lightbox';
-import Captions from 'yet-another-react-lightbox/plugins/captions';
-import Zoom from 'yet-another-react-lightbox/plugins/zoom';
-import 'yet-another-react-lightbox/styles.css';
-import 'yet-another-react-lightbox/plugins/captions.css';
+
+import { PlanLightbox } from './PlanLightbox';
 
 export interface FloorplanSample {
   /** 확대(라이트박스) 이미지 — 긴 변 1600px. */
@@ -63,25 +58,20 @@ export const FLOORPLAN_SAMPLES: readonly FloorplanSample[] = [
   }
 ];
 
-/** 라이트박스 컨트롤 라벨 — 기본 영문(Close/Next…)을 생활어로. */
+/** 공용 뷰어 라벨에서 '도면'을 '예시'로 바꿔 읽어 준다. */
 const LIGHTBOX_LABELS = {
   Previous: '이전 예시',
   Next: '다음 예시',
-  Close: '닫기',
-  'Zoom in': '확대',
-  'Zoom out': '축소',
   Lightbox: '평면도 예시 크게 보기',
   'Photo gallery': '평면도 예시',
   Slide: '예시',
-  Carousel: '예시 목록',
-  '{index} of {total}': '{total}장 중 {index}번째'
+  Carousel: '예시 목록'
 };
 
 export function FloorplanSampleGuide() {
   // 열려 있는 예시의 index. -1 = 닫힘.
   const [index, setIndex] = useState(-1);
 
-  const motion = useReducedMotion();
   const sample = FLOORPLAN_SAMPLES[0]!;
   const photo = (cropped = false) => (
     <span className="a2ui-sample__frame" data-crop={cropped || undefined}>
@@ -106,10 +96,9 @@ export function FloorplanSampleGuide() {
           <span className="chat-photo__caption"><IconX size={18} aria-hidden />일부가 잘렸어요</span>
         </div>
       </div>
-      <Lightbox
-        open={index >= 0}
-        index={index < 0 ? 0 : index}
-        close={() => setIndex(-1)}
+      <PlanLightbox
+        index={index}
+        onClose={() => setIndex(-1)}
         slides={FLOORPLAN_SAMPLES.map((s) => ({
           src: s.src,
           alt: s.alt,
@@ -118,13 +107,6 @@ export function FloorplanSampleGuide() {
           title: s.label,
           description: s.description
         }))}
-        plugins={[Zoom, Captions]}
-        animation={motion ? { fade: 0, swipe: 0, zoom: 0 } : undefined}
-        // 핀치·휠·더블탭 줌. 확대 원본이 1600px 이라 픽셀비 4 까지 허용한다.
-        zoom={{ maxZoomPixelRatio: 4, scrollToZoom: true }}
-        carousel={{ finite: true }}
-        controller={{ closeOnBackdropClick: true }}
-        captions={{ descriptionTextAlign: 'start' }}
         labels={LIGHTBOX_LABELS}
       />
     </div>

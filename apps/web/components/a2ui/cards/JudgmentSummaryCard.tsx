@@ -579,7 +579,7 @@ function Judgment({ payload }: { payload: JudgmentSummaryPayload }) {
           </div>
         )}
         {past && (!showConsult || receipt) && (
-          <button type="button" className="chat-inline-link" onClick={() => setReopen(false)}>접기</button>
+          <button type="button" className="chat-inline-link" data-flush onClick={() => setReopen(false)}>접기</button>
         )}
         <Text className="a2ui-legal">{LEGAL_NOTICE_TEXT}</Text>
       </div>

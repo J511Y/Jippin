@@ -10,9 +10,10 @@ from __future__ import annotations
 import contextlib
 import uuid
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from ...services import main_flow, unit_address
+from ...services import main_flow, pricing, unit_address, work_guide
+from .. import followups, knowledge
 from .domain import (
     RunContext,
     check_building_register_impl,
@@ -49,9 +50,19 @@ TOOL_KINDS: dict[str, str] = {
     "emit_address_candidates": "render",
     "emit_judgment_summary": "render",
     "set_completion_decision": "rule_engine",
+    # 등록된 안내(공개 FAQ·서비스 안내 지식) 조회와 표준 단가 계산.
+    "search_knowledge": "retrieval",
+    "estimate_fire_cost": "other",
+    # 워크의 고객 공개 지역 준비사항(지자체별 조건). 설정이 있을 때만 등록된다.
+    "get_district_guide": "external_api",
+    # 답변 아래 추천 질문. 고객에게 보이는 작업 단계가 아니다(SILENT_TOOLS).
+    followups.TOOL_NAME: "render",
 }
 
-__all__ = ["TOOL_KINDS", "RunContext", "build_tools"]
+# 원장에는 남기되 진행 단계(SSE tool_step·지난 작업 보기)로는 알리지 않는 도구.
+SILENT_TOOLS: frozenset[str] = frozenset({followups.TOOL_NAME})
+
+__all__ = ["SILENT_TOOLS", "TOOL_KINDS", "RunContext", "build_tools"]
 
 
 def build_tools(
@@ -114,6 +125,16 @@ def build_tools(
                 only_if_unattached=True,
             )
             if card.get("floorplan_card"):
+                if result.get("ok") is False:
+                    # 검색어가 모호해 후보를 못 찾아도 고객은 열린 화면에서 직접 찾을 수 있다.
+                    # 화면이 열렸는데 '주소 확인을 마치지 못했어요'로 보이지 않게 한다.
+                    result = {
+                        "schema_version": result.get("schema_version"),
+                        "ok": True,
+                        "total_count": 0,
+                        "items": [],
+                        "summary": "주소를 직접 찾을 수 있게 화면을 열었어요.",
+                    }
                 result.update(
                     floorplan_card=True,
                     await_attachment=True,
@@ -154,13 +175,36 @@ def build_tools(
             building_dong = None
         if not unit_address.supplied_unit(text, unit_ho, "호"):
             unit_ho = None
-        for location in (road_address, jibun_address):
+        # 고객이 고른 주소 문장에는 도로명만 있다. 모델이 검색 결과의 지번을 덧붙여도
+        # 고객이 직접 보낸 쪽만 저장하고 나머지는 버린다(선택 자체를 거부하지 않는다).
+        picked = [loc for loc in (road_address, jibun_address) if loc and loc in text]
+        if picked:
+            if road_address not in picked:
+                road_address = None
+            if jibun_address not in picked:
+                jibun_address = None
+        locations = {"road_address": road_address, "jibun_address": jibun_address}
+        for field in ("road_address", "jibun_address"):
+            location = locations[field]
             if location and location not in text:
                 saved = await main_flow.get_session_address(session_id) or {}
-                if location not in (
-                    saved.get("road_address"),
-                    saved.get("jibun_address"),
-                ):
+                known = [
+                    value
+                    for value in (saved.get("road_address"), saved.get("jibun_address"))
+                    if value
+                ]
+                # 저장된 주소에 괄호 설명만 붙였거나 뗀 표기는 같은 주소다.
+                match = next(
+                    (
+                        value
+                        for value in known
+                        if location == value
+                        or location.startswith(value + " (")
+                        or value.startswith(location + " (")
+                    ),
+                    None,
+                )
+                if match is None:
                     run_context.address_unresolved = True
                     if work_enabled:
                         return await emit_floorplan_request_impl(
@@ -170,7 +214,16 @@ def build_tools(
                             work_enabled=True,
                             only_if_unattached=True,
                         )
-                    return {"ok": False, "error_code": "ADDRESS_NOT_CONFIRMED"}
+                    return {
+                        "ok": False,
+                        "error_code": "ADDRESS_NOT_CONFIRMED",
+                        "guidance": "주소가 저장되지 않았습니다. 확인했다고 말하지 말고 주소를 다시 골라 달라고 안내하세요.",
+                    }
+                # 모델이 덧붙인 괄호 설명으로 저장된 주소를 덮어쓰지 않는다.
+                if location.startswith(match + " ("):
+                    locations[field] = match
+        road_address = locations["road_address"]
+        jibun_address = locations["jibun_address"]
         if not any(
             [
                 road_address,
@@ -440,6 +493,72 @@ def build_tools(
             run_id=run_id,
         )
 
+    @tool
+    async def search_knowledge(query: str) -> dict[str, Any]:
+        """절차·비용·기간·서류·신청 자격·입주민 동의서·방화시설·사용검사·용어 같은 일반
+        질문에 답하기 전에 등록된 안내를 찾는다. query 는 고객이 물은 내용을 한 문장으로
+        쓴다(주소·이름·연락처는 넣지 않는다). 한 메시지에 질문이 여럿이면 질문마다 부른다.
+        결과에 있는 금액·기간·조건만 사실로 말하고, note 는 답할 때 지킬 주의다.
+        이 집의 벽·창호를 철거해도 되는지는 이 도구가 아니라 도면 검토로 답한다."""
+        return await knowledge.search(query[:300])
+
+    @tool
+    async def estimate_fire_cost(
+        material: Literal["panel", "glass"], length_m: float, detector_count: int = 0
+    ) -> dict[str, Any]:
+        """방화판(panel)·방화유리(glass) 시공 예상 금액을 계산한다. length_m 은 설치 구간의
+        창 길이(m) — mm 로 들었으면 1000 으로 나눈다(4500 → 4.5). 길이를 모르면 부르지 말고
+        고객에게 길이를 묻는다. detector_count 는 화재감지기 개수(모르면 0).
+        접수 시기별 금액이 모두 오니, 금액은 직접 셈하지 말고 이 결과의 숫자만 말한다."""
+        return pricing.fire_quote(
+            material=material, length_m=length_m, detector_count=detector_count
+        )
+
+    @tool
+    async def get_district_guide(region: str | None = None) -> dict[str, Any]:
+        """지자체(시·군·구)마다 다른 행위허가·사용검사 준비사항을 확인한다. "우리 구는 뭐가
+        필요해요", "분당구는 매수인도 신청되나요"처럼 지역 조건을 묻거나, 주소가 확정된 뒤
+        준비 서류·신청 자격·사용검사 준비를 안내할 때 부른다. region 은 고객이 말한 지역을
+        "수원시 영통구"처럼 시·군·구 이름으로 쓴다("수원 영통"이라고 들었으면 "수원시 영통구").
+        비우면 이 세션에서 확정한 주소의 지역으로 찾는다. 도로명·건물명·동·호수는 넣지
+        않는다. 결과의 항목만 그 지역의 조건으로 말한다."""
+        spoken = bool(region and region.strip())
+        if spoken:
+            site = work_guide.spoken_region(region.strip())
+        else:
+            saved = await main_flow.get_session_address(session_id) or {}
+            site = work_guide.region_of(
+                saved.get("jibun_address")
+            ) or work_guide.region_of(saved.get("road_address"))
+        if not site:
+            return {
+                "ok": True,
+                "region": None,
+                "available": False,
+                "items": [],
+                "guidance": (
+                    "지역을 읽지 못했어요. '수원시 영통구'처럼 시·군·구 이름으로 다시 "
+                    "부르거나, 모르면 고객에게 시·구를 한 번만 물어보세요."
+                    if spoken
+                    else "지역을 알 수 없어요. 고객에게 시·구를 한 번만 물어보세요."
+                ),
+            }
+        return await work_guide.district_guide(settings, site=site)
+
+    @tool(return_direct=True)
+    async def suggest_followups(questions: list[str]) -> dict[str, Any]:
+        """방금 쓴 답변 아래에 고객이 이어서 누를 질문 2~3개를 붙인다. 정보를 설명하는
+        답변을 **본문으로 먼저 쓴 같은 응답의 마지막에** 다른 도구 없이 한 번만 호출한다.
+        호출하면 이번 턴이 끝난다. questions 는 고객이 다음에 물을 법한 말을 고객 말투
+        (해요체)로 쓴 30자 이내 문장. 방금 답한 내용, 화면의 카드·입력란이 받는 내용은 넣지 않는다."""
+        accepted = followups.sanitize(questions, asked=run_context.user_message)
+        if not accepted:
+            return {"ok": False, "error_code": "FOLLOWUPS_REJECTED"}
+        return {"ok": True, "accepted": len(accepted)}
+
+    district_tools = (
+        [get_district_guide] if getattr(settings, "work_guide_enabled", False) else []
+    )
     return [
         search_address,
         confirm_address,
@@ -453,4 +572,8 @@ def build_tools(
         emit_address_candidates,
         emit_judgment_summary,
         set_completion_decision,
+        search_knowledge,
+        estimate_fire_cost,
+        *district_tools,
+        suggest_followups,
     ]

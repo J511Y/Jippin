@@ -57,7 +57,13 @@ describe('첫 질문과 주소 검색 복구', () => {
     expect(screen.getByRole('button', { name: '멈추는 중' }).hasAttribute('disabled')).toBe(true);
     rerender(view(false));
     expect(input.value).toBe('다음 질문');
+    // 멈추려던 클릭이 방금 바뀐 '보내기' 버튼에 떨어져도 초안을 보내지 않는다.
     fireEvent.click(screen.getByRole('button', { name: '메시지 보내기' }));
+    expect(send).not.toHaveBeenCalled();
+    const later = Date.now() + 1000;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
+    fireEvent.click(screen.getByRole('button', { name: '메시지 보내기' }));
+    vi.restoreAllMocks();
     expect(send).toHaveBeenCalledExactlyOnceWith('다음 질문');
     expect(stop).toHaveBeenCalledTimes(1);
   });

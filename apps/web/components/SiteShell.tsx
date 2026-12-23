@@ -299,7 +299,7 @@ export function SiteShell({ children }: { children: ReactNode }) {
           // 마케팅 랜딩(홈·가격·사전검토 랜딩)은 풀블리드 섹션을 직접 제어한다.
           children
         ) : isChatRoute(pathname) ? (
-          // clip은 새 스크롤 영역을 만들지 않는다. 데스크톱 푸터로 이동해도 진행 단계와
+          // clip은 새 스크롤 영역을 만들지 않는다. 데스크톱 푸터로 이동해도
           // 리포트 링크가 페이지 상단 헤더 아래에 고정되고, 대화 본문은 별도로 스크롤된다.
           <Container
             size="lg"
