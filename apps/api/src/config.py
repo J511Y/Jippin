@@ -83,6 +83,32 @@ class Settings(BaseSettings):
             )
         )
 
+    # 워크의 고객 공개 지역 준비사항 조회(POST {url}/api/jippin/district-guide).
+    # 둘 다 있어야 에이전트가 조회 도구를 갖는다. 토큰은 워크 JIPPIN_GUIDE_TOKEN 과 같은 값.
+    work_guide_url: str = ""
+    work_guide_token: str = Field(default="", repr=False)
+
+    @property
+    def work_guide_enabled(self) -> bool:
+        url = urlparse(self.work_guide_url)
+        token = self.work_guide_token
+        return bool(
+            url.hostname
+            and not (url.username or url.password or url.query or url.fragment)
+            and (
+                url.scheme == "https"
+                or (
+                    self.app_env in {"development", "test"}
+                    and url.scheme == "http"
+                    and url.hostname in {"localhost", "127.0.0.1", "::1"}
+                )
+            )
+            and len(token) >= 32
+            and token.isascii()
+            and token.isprintable()
+            and not any(c.isspace() for c in token)
+        )
+
     # 상담 리드(consultation leads) — CMP-DIRECT.
     # 도로명주소 API 승인키(business.juso.go.kr). 미설정 시 주소 검색 endpoint 가 503.
     juso_confm_key: str | None = Field(default=None)

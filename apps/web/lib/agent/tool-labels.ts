@@ -71,6 +71,11 @@ const TOOL_DISPLAY: Record<string, ToolDisplay> = {
     active: '집핀 안내 자료를 찾아보고 있어요',
     done: '안내 자료를 확인했어요'
   },
+  get_district_guide: {
+    label: '지역 준비사항 확인',
+    active: '이 지역의 준비사항을 확인하고 있어요',
+    done: '지역 준비사항을 확인했어요'
+  },
   estimate_fire_cost: {
     label: '예상 금액 계산',
     active: '예상 금액을 계산하고 있어요',

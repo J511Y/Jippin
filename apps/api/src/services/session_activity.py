@@ -36,6 +36,7 @@ LABELS = {
     "emit_judgment_summary": "사전검토 결과 정리",
     "search_knowledge": "안내 자료 확인",
     "estimate_fire_cost": "예상 금액 계산",
+    "get_district_guide": "지역 준비사항 확인",
 }
 # suggest_followups(답변 아래 추천 질문)는 고객에게 보이는 작업 단계가 아니다.
 # 여기에 넣지 않아야 지난 작업 목록에서 빠진다.

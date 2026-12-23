@@ -30,7 +30,7 @@ describe('toolStepText', () => {
     }
     for (const name of ['search_address', 'confirm_address', 'check_building_register',
       'get_building_register', 'segment_floorplan', 'show_floorplan_overlay', 'evaluate_rules',
-      'search_knowledge', 'estimate_fire_cost']) {
+      'search_knowledge', 'estimate_fire_cost', 'get_district_guide']) {
       expect(toolDisplay(name).hidden, name).toBeFalsy();
       for (const status of ['started', 'succeeded', 'failed'] as const) {
         expect(toolStepText(name, status)).not.toMatch(/[a-z_]{3,}|처리/);

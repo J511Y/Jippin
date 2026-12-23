@@ -74,17 +74,29 @@ def test_build_tools_does_not_register_internal_floorplan_lookup() -> None:
     from src.agent.tools import RunContext, build_tools
     from src.config import Settings
 
-    tools = build_tools(
-        session_id=uuid.uuid4(),
-        owner_user_id=uuid.uuid4(),
-        owner_is_anonymous=True,
-        run_context=RunContext(),
-        run_id=uuid.uuid4(),
-        settings=Settings(),
-    )
-    names = {t.name for t in tools}
+    def registered(settings: Settings) -> set[str]:
+        return {
+            t.name
+            for t in build_tools(
+                session_id=uuid.uuid4(),
+                owner_user_id=uuid.uuid4(),
+                owner_is_anonymous=True,
+                run_context=RunContext(),
+                run_id=uuid.uuid4(),
+                settings=settings,
+            )
+        }
+
+    names = registered(Settings(_env_file=None))
     assert "lookup_floorplan_candidates" not in names
-    assert names == set(TOOL_KINDS)
+    # 워크 지역 준비사항 조회는 주소·토큰을 설정했을 때만 등록된다.
+    assert names == set(TOOL_KINDS) - {"get_district_guide"}
+    configured = Settings(
+        _env_file=None,
+        work_guide_url="https://work.example.test",
+        work_guide_token="t" * 40,
+    )
+    assert registered(configured) == set(TOOL_KINDS)
 
 
 def test_prompt_guides_unit_floorplan_upload() -> None:

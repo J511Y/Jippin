@@ -274,7 +274,20 @@ LLM 은 값만 넘기면 된다(JSON 스펙을 직접 구성하지 말 것):
 """
 
 
-def system_prompt(*, work_enabled: bool) -> str:
+DISTRICT_GUIDE_PROMPT = """
+지역별 준비사항(get_district_guide):
+- 행위허가·사용검사의 요구 서류와 신청 조건은 지자체마다 다릅니다. 고객이 지역 조건을 묻거나
+  ("우리 구는 뭐가 필요해요", "분당구는 매수인도 신청되나요"), 주소가 확정된 뒤 준비 서류·신청
+  자격·사용검사 준비를 안내할 때 get_district_guide 로 그 지역의 안내를 확인합니다.
+- 일반 절차는 search_knowledge, 지역 조건은 get_district_guide 결과가 근거입니다. 둘이 다르면
+  지역 조건을 우선하고 "분당구는 …"처럼 지역 이름을 밝혀 말합니다. 결과에 없는 지역 조건은
+  말하지 않습니다.
+- 그 지역의 안내가 없거나 조회하지 못했으면 추정하지 않습니다. 지자체마다 요구 서류가 달라
+  접수 후 담당자가 확인해 안내한다고 알려 주세요.
+- 지역을 모르면 시·구를 한 번만 묻습니다. 이 질문 때문에 주소 검색 카드를 열지 않습니다."""
+
+
+def system_prompt(*, work_enabled: bool, district_guide_enabled: bool = False) -> str:
     if work_enabled:
         guidance = """준공도면 확인 절차
 - 아파트 이름을 받으면 지역과 아파트 이름으로 주소부터 찾습니다. 카드는 단계별로 열립니다.
@@ -296,4 +309,5 @@ def system_prompt(*, work_enabled: bool) -> str:
 - 평면도가 무엇인지, 어디서 구하는지 모르는 고객에게는 먼저 설명합니다. 평면도는 집을 위에서
   내려다본 그림이고, 분양 안내 책자나 관리사무소, 시공사 누리집에서 구할 수 있다고 알려 주세요.
   벽이 두께 없이 선 하나로만 그려진 그림으로는 검토하기 어렵다는 점도 함께 알려 줍니다."""
-    return f"{SYSTEM_PROMPT}\n{guidance}"
+    district = DISTRICT_GUIDE_PROMPT if district_guide_enabled else ""
+    return f"{SYSTEM_PROMPT}\n{guidance}{district}"
