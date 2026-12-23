@@ -66,12 +66,33 @@ def test_region_of_keeps_only_administrative_units(
     assert region_of(address) == expected
 
 
-def test_spoken_region_drops_unit_numbers() -> None:
-    assert spoken_region("분당구 101동 1001호") == {
-        "site": {"sido": None, "sigungu": "분당구", "eupmyeondong": None}
-    }
-    assert spoken_region("수원 영통 12-3") == {"address": "수원 영통"}
-    assert spoken_region("1") is None
+@pytest.mark.parametrize(
+    ("spoken", "expected"),
+    [
+        ("분당구 101동 1001호", (None, "분당구", None)),
+        ("수원시 영통구", (None, "수원시 영통구", None)),
+        # 구를 둔 시는 '시'를 떼고 말해도 읽는다.
+        ("수원 영통구 봉영로 100 래미안 203동", (None, "수원시 영통구", None)),
+        ("경기 성남 분당구 정자동 178-1", ("경기", "성남시 분당구", "정자동")),
+        ("포항 남구", (None, "포항시 남구", None)),
+        # 구 이름을 접미사 없이 말하면 시까지만 읽는다 — 추측해서 붙이지 않는다.
+        ("수원 영통 12-3", (None, "수원시", None)),
+        ("서울 강남구 테헤란로 152 강남파이낸스센터", ("서울", "강남구", None)),
+    ],
+)
+def test_spoken_region_keeps_only_administrative_units(
+    spoken: str, expected: tuple[str | None, str | None, str | None]
+) -> None:
+    assert spoken_region(spoken) == dict(
+        zip(("sido", "sigungu", "eupmyeondong"), expected, strict=True)
+    )
+
+
+@pytest.mark.parametrize(
+    "spoken", ["래미안 퍼스티지", "봉영로 100", "영통", "우리 동네요", "1", ""]
+)
+def test_spoken_region_sends_nothing_it_cannot_read(spoken: str) -> None:
+    assert spoken_region(spoken) is None
 
 
 def _transport(handler):
@@ -109,6 +130,18 @@ async def test_sends_only_the_region_and_returns_public_items() -> None:
     assert str(seen[0].url) == "https://work.example.test/api/jippin/district-guide"
     assert seen[0].headers["authorization"] == f"Bearer {TOKEN}"
     assert json.loads(seen[0].content) == {"site": site}
+
+    # 행정구역 세 필드 밖의 값은 넘어온 dict 에 있어도 보내지 않는다.
+    work_guide.reset_cache()
+    await district_guide(
+        SETTINGS,
+        site={**site, "roadAddr": "정자일로 95", "unit": "101-1001"},
+        transport=_transport(handler),
+    )
+    assert json.loads(seen[1].content) == {"site": site}
+    work_guide.reset_cache()
+    seen.clear()
+    await district_guide(SETTINGS, site=site, transport=_transport(handler))
     assert result["available"] is True
     assert result["items"] == [
         {
@@ -133,7 +166,7 @@ async def test_region_without_public_items_is_not_reported_as_no_conditions() ->
         )
 
     result = await district_guide(
-        SETTINGS, address="춘천시", transport=_transport(handler)
+        SETTINGS, site=region_of("춘천시"), transport=_transport(handler)
     )
     assert result["available"] is False and result["region"] == "강원 춘천시"
     assert "단정하지 말고" in result["guidance"]
@@ -147,7 +180,7 @@ async def test_unreadable_region_asks_once() -> None:
         )
 
     result = await district_guide(
-        SETTINGS, address="우리 동네", transport=_transport(handler)
+        SETTINGS, site=region_of("친구 집"), transport=_transport(handler)
     )
     assert result["region"] is None
     assert "시·구를 한 번만" in result["guidance"]
@@ -173,7 +206,7 @@ async def test_failures_tell_the_model_not_to_guess(response: httpx.Response) ->
 
     for _ in range(2):
         result = await district_guide(
-            SETTINGS, address="분당구", transport=_transport(handler)
+            SETTINGS, site=region_of("분당구"), transport=_transport(handler)
         )
         assert result["ok"] is False
         assert result["error_code"] == "WORK_GUIDE_UNAVAILABLE"
@@ -187,7 +220,7 @@ async def test_network_errors_do_not_raise() -> None:
         raise httpx.ConnectTimeout("slow", request=request)
 
     result = await district_guide(
-        SETTINGS, address="분당구", transport=_transport(handler)
+        SETTINGS, site=region_of("분당구"), transport=_transport(handler)
     )
     assert result["ok"] is False
 
@@ -277,7 +310,7 @@ async def test_tool_uses_the_session_region_without_the_unit(monkeypatch) -> Non
     tool = _tools(monkeypatch, enabled=True)["get_district_guide"]
 
     await tool.ainvoke({})
-    await tool.ainvoke({"region": "수원 영통구 래미안 203동"})
+    await tool.ainvoke({"region": "수원 영통구 봉영로 100 래미안 203동"})
 
     assert sent == [
         {
@@ -287,13 +320,24 @@ async def test_tool_uses_the_session_region_without_the_unit(monkeypatch) -> Non
                 "eupmyeondong": "정자동",
             }
         },
-        {"address": "수원 영통구 래미안"},
+        {"site": {"sido": None, "sigungu": "수원시 영통구", "eupmyeondong": None}},
     ]
+    leaked = ("178", "정자일로", "1001", "101동", "가나아파트")
+    leaked += ("봉영로", "100", "래미안", "203동")
     for body in sent:
-        assert not any(
-            word in json.dumps(body, ensure_ascii=False)
-            for word in ("178", "정자일로", "1001", "101동", "203동", "가나아파트")
-        )
+        assert not any(word in json.dumps(body, ensure_ascii=False) for word in leaked)
+
+
+async def test_tool_does_not_send_a_region_it_cannot_read(monkeypatch) -> None:
+    async def must_not_call(*_: Any, **__: Any) -> dict[str, Any]:
+        raise AssertionError("워크를 부르면 안 된다")
+
+    monkeypatch.setattr(work_guide, "district_guide", must_not_call)
+    tool = _tools(monkeypatch, enabled=True)["get_district_guide"]
+
+    result = await tool.ainvoke({"region": "래미안 퍼스티지 203동"})
+    assert result["region"] is None
+    assert "시·군·구 이름으로 다시" in result["guidance"]
 
 
 async def test_tool_asks_for_the_region_when_none_is_known(monkeypatch) -> None:

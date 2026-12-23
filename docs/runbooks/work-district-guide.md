@@ -9,12 +9,13 @@
 ```
 에이전트 get_district_guide ──▶ apps/api/src/services/work_guide.py
         └─ POST {WORK_GUIDE_URL}/api/jippin/district-guide   (Authorization: Bearer WORK_GUIDE_TOKEN)
-              본문: {"site": {"sido", "sigungu", "eupmyeondong"}}  또는  {"address": "수원 영통"}
+              본문: {"site": {"sido", "sigungu", "eupmyeondong"}}
               응답: {ok, region, available, items[{stage, text, effectiveFrom}], updatedAt, needRegion}
 ```
 
-- **보내는 것은 행정구역뿐이다.** 세션 주소에서 시도·시군구·읍면동만 떼어 보낸다(`region_of`).
-  도로명·번지·건물명·동·호와 사용자 식별자는 보내지 않는다.
+- **보내는 것은 행정구역뿐이다.** 세션 주소(`region_of`)든 고객이 말한 지역(`spoken_region`)이든
+  시도·시군구·읍면동으로 읽힌 조각만 구조화해서 보낸다. 자유 문장은 보내지 않는다 — 도로명·번지·
+  건물명·동·호와 사용자 식별자는 워크로 가지 않고, 행정구역을 읽지 못하면 워크를 부르지 않는다.
 - **받는 것은 고객 공개 항목뿐이다.** 워크가 지자체를 확실히 가리지 못하면 `available:false`이고,
   에이전트는 지역 조건을 추정하지 않고 "접수 후 담당자 확인"으로 안내한다.
 - 같은 지역의 응답은 프로세스 메모리에 10분 둔다. 실패는 캐시하지 않는다.
@@ -36,7 +37,7 @@
 
 ## 확인
 
-- 워크: 토큰 없이 부르면 401, 토큰과 `{"address":"수원 영통구"}`로 부르면 `available:true`.
+- 워크: 토큰 없이 부르면 401, 토큰과 `{"site":{"sigungu":"수원시 영통구"}}`로 부르면 `available:true`.
 - 집핀: 대화에서 "분당구는 준비할 게 따로 있나요?"라고 물으면 진행 표시에 "이 지역의 준비사항을
   확인하고 있어요"가 뜬다. API 로그에 `work_guide_unavailable`이 찍히면 주소·토큰을 확인한다.
 

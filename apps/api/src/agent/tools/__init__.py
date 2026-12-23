@@ -518,26 +518,32 @@ def build_tools(
     async def get_district_guide(region: str | None = None) -> dict[str, Any]:
         """지자체(시·군·구)마다 다른 행위허가·사용검사 준비사항을 확인한다. "우리 구는 뭐가
         필요해요", "분당구는 매수인도 신청되나요"처럼 지역 조건을 묻거나, 주소가 확정된 뒤
-        준비 서류·신청 자격·사용검사 준비를 안내할 때 부른다. region 은 고객이 말한 지역
-        이름("수원 영통구")이고, 비우면 이 세션에서 확정한 주소의 지역으로 찾는다.
-        건물명·동·호수는 넣지 않는다. 결과의 항목만 그 지역의 조건으로 말한다."""
-        if region and region.strip():
-            body = work_guide.spoken_region(region.strip())
+        준비 서류·신청 자격·사용검사 준비를 안내할 때 부른다. region 은 고객이 말한 지역을
+        "수원시 영통구"처럼 시·군·구 이름으로 쓴다("수원 영통"이라고 들었으면 "수원시 영통구").
+        비우면 이 세션에서 확정한 주소의 지역으로 찾는다. 도로명·건물명·동·호수는 넣지
+        않는다. 결과의 항목만 그 지역의 조건으로 말한다."""
+        spoken = bool(region and region.strip())
+        if spoken:
+            site = work_guide.spoken_region(region.strip())
         else:
             saved = await main_flow.get_session_address(session_id) or {}
             site = work_guide.region_of(
                 saved.get("jibun_address")
             ) or work_guide.region_of(saved.get("road_address"))
-            body = {"site": site} if site else None
-        if not body:
+        if not site:
             return {
                 "ok": True,
                 "region": None,
                 "available": False,
                 "items": [],
-                "guidance": "지역을 알 수 없어요. 고객에게 시·구를 한 번만 물어보세요.",
+                "guidance": (
+                    "지역을 읽지 못했어요. '수원시 영통구'처럼 시·군·구 이름으로 다시 "
+                    "부르거나, 모르면 고객에게 시·구를 한 번만 물어보세요."
+                    if spoken
+                    else "지역을 알 수 없어요. 고객에게 시·구를 한 번만 물어보세요."
+                ),
             }
-        return await work_guide.district_guide(settings, **body)
+        return await work_guide.district_guide(settings, site=site)
 
     @tool(return_direct=True)
     async def suggest_followups(questions: list[str]) -> dict[str, Any]:
