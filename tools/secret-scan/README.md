@@ -20,6 +20,10 @@ git commit -m "..."        # ← jippin-secret-scan 훅이 자동 실행
 # 수동 — 전체 트리 스캔
 python tools/secret-scan/scan.py
 
+# 지정한 파일만 / JSON 출력
+python tools/secret-scan/scan.py --files README.md AGENTS.md
+python tools/secret-scan/scan.py --json
+
 # 패턴 정의가 자기 자신을 잡는지 self-test
 python tools/secret-scan/scan.py --selftest
 ```
@@ -52,15 +56,17 @@ python tools/secret-scan/scan.py --selftest
 `patterns.yml` 의 `allowlist:` 섹션이 정당한 예외를 정의한다.
 
 - 패턴 정의 자체(`patterns.yml`) — 시그니처 포함
-- 스캐너 코드(`scan.py`) — self-test fixture
+- 스캐너 코드(`scan.py`) — self-test fixture (`tests/**` 도 등록돼 있으나 지금은 폴더가 없다)
+- 본 README, `.gitleaks.toml` — 패턴 형태를 예시·미러로 포함
 - 런북(`docs/runbooks/neon-credential-rotation.md`) — `npg_FAKE_*` / `npg_REDACTED_*` 같은 placeholder 만 허용
 - 보안 정책(`docs/runbooks/security-policy.md`)
+- CEO 브리프(`docs/brief/CEO_PROJECT_BRIEF.md`) — `****` 로 가린 DB URL 예시만 허용
 - `.env.example`, `infra/compose/.env.example`
 
 예외 추가 절차:
 1. `patterns.yml` 의 `allowlist:` 에 `path` / `pattern_id` / `regex` / `reason` 명시.
 2. PR 본문에 "왜 정당한 예외인지" 1 문단 작성.
-3. CODEOWNERS 가 Security Engineer 리뷰 강제.
+3. Security Engineer 리뷰를 받는다. (레포에 CODEOWNERS 파일이 없어 자동으로 강제되지 않는다 — PR 작성자가 직접 요청한다.)
 
 ---
 
@@ -85,8 +91,8 @@ python tools/secret-scan/scan.py --selftest
 [FAIL] secret-scan: 시크릿 또는 의심 패턴이 발견되었습니다.
   총 1 건. 커밋/머지가 차단되었습니다.
 
-  -- apps/api/app/core/config.py --
-    [CRITICAL] apps/api/app/core/config.py:42:18 pattern=neon-password matched='npg_***c5'
+  -- apps/api/src/config.py --
+    [CRITICAL] apps/api/src/config.py:42:18 pattern=neon-password matched='npg_***c5'
       what: Neon Serverless Postgres 비밀번호 (`npg_*`)
       fix : Neon Console 에서 즉시 비밀번호 회전 (`docs/runbooks/neon-credential-rotation.md`).
 ```
