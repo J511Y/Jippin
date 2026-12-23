@@ -60,7 +60,8 @@ def build_agent(
 
     settings = get_settings()
     instructions = system_prompt(
-        work_enabled=getattr(settings, "work_floorplan_enabled", False)
+        work_enabled=getattr(settings, "work_floorplan_enabled", False),
+        district_guide_enabled=getattr(settings, "work_guide_enabled", False),
     )
     if session_context:
         instructions = f"{instructions}\n\n{session_context}"

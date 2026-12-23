@@ -66,6 +66,21 @@ const TOOL_DISPLAY: Record<string, ToolDisplay> = {
     active: '결과를 정리하고 있어요',
     done: '결과를 정리했어요'
   },
+  search_knowledge: {
+    label: '안내 자료 확인',
+    active: '집핀 안내 자료를 찾아보고 있어요',
+    done: '안내 자료를 확인했어요'
+  },
+  get_district_guide: {
+    label: '지역 준비사항 확인',
+    active: '이 지역의 준비사항을 확인하고 있어요',
+    done: '지역 준비사항을 확인했어요'
+  },
+  estimate_fire_cost: {
+    label: '예상 금액 계산',
+    active: '예상 금액을 계산하고 있어요',
+    done: '예상 금액을 계산했어요'
+  },
   // 카드 방출 도구 — 카드 자체가 보이는 결과라 활동 타임라인엔 숨긴다.
   emit_floorplan_request: { label: '', active: '', done: '', hidden: true },
   emit_address_candidates: { label: '', active: '', done: '', hidden: true },

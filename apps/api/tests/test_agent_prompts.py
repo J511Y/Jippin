@@ -74,17 +74,29 @@ def test_build_tools_does_not_register_internal_floorplan_lookup() -> None:
     from src.agent.tools import RunContext, build_tools
     from src.config import Settings
 
-    tools = build_tools(
-        session_id=uuid.uuid4(),
-        owner_user_id=uuid.uuid4(),
-        owner_is_anonymous=True,
-        run_context=RunContext(),
-        run_id=uuid.uuid4(),
-        settings=Settings(),
-    )
-    names = {t.name for t in tools}
+    def registered(settings: Settings) -> set[str]:
+        return {
+            t.name
+            for t in build_tools(
+                session_id=uuid.uuid4(),
+                owner_user_id=uuid.uuid4(),
+                owner_is_anonymous=True,
+                run_context=RunContext(),
+                run_id=uuid.uuid4(),
+                settings=settings,
+            )
+        }
+
+    names = registered(Settings(_env_file=None))
     assert "lookup_floorplan_candidates" not in names
-    assert names == set(TOOL_KINDS)
+    # 워크 지역 준비사항 조회는 주소·토큰을 설정했을 때만 등록된다.
+    assert names == set(TOOL_KINDS) - {"get_district_guide"}
+    configured = Settings(
+        _env_file=None,
+        work_guide_url="https://work.example.test",
+        work_guide_token="t" * 40,
+    )
+    assert registered(configured) == set(TOOL_KINDS)
 
 
 def test_prompt_guides_unit_floorplan_upload() -> None:
@@ -140,8 +152,8 @@ def test_answers_explain_before_handoff_and_offer_followups(work_enabled: bool) 
     assert "해요체로 통일" in prompt
     assert "같은 요청을 다시 하지 않습니다" in prompt
     assert "설명 없이 곧바로 상담 신청서를 띄우지" in prompt
-    assert "금액을\n  지어내지 말고" in prompt
+    assert "어디에도 없는 금액은 지어내지 말고" in prompt
     assert "관할 행정기관 판단" in prompt
     # 주소·도면이 없다는 이유로 이어 묻기 제안을 생략하지 않는다.
-    assert "주소나 도면이 아직 없어도 호출합니다" in prompt
+    assert "주소나 도면이 아직 없어도 적습니다" in prompt
     assert "고객의 다음 행동을 기다릴 때" not in prompt

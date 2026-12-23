@@ -90,6 +90,34 @@ def test_allowed_after_plain_answers_only() -> None:
     assert not followups.allowed_after("  ", [])
 
 
+# --- 표식 줄 ------------------------------------------------------------------
+
+
+def test_split_marker_takes_trailing_lines_off_the_answer() -> None:
+    body = "비내력벽은 철거할 수 있어요.\n\n- 다만 허가가 필요해요."
+    text = f"{body}\n\n§ {QUESTIONS[0]}\n  § {QUESTIONS[1]}\n"
+    assert followups.split_marker(text) == (body, QUESTIONS)
+    # 한 줄에 | 로 이어 적어도 받는다.
+    assert followups.split_marker(f"{body}\n§ {' | '.join(QUESTIONS)}") == (
+        body,
+        QUESTIONS,
+    )
+    # 줄 처음이 아닌 § 와 표식 없는 답변은 건드리지 않는다.
+    assert followups.split_marker("건축법 § 11 을 봐요.") == (
+        "건축법 § 11 을 봐요.",
+        [],
+    )
+    assert followups.split_marker(body) == (body, [])
+
+
+def test_marker_filter_hides_the_tail_across_token_boundaries() -> None:
+    hide = followups.MarkerFilter()
+    deltas = ["철거할 수 ", "있어요.\n", "\n ", "§ 행위허가는", " 어떻게 받나요?\n§ 또"]
+    assert "".join(hide.feed(d) for d in deltas) == "철거할 수 있어요.\n\n "
+    hide.reset()
+    assert hide.feed("법 § 11") == "법 § 11"
+
+
 # --- 도구 등록 ----------------------------------------------------------------
 
 
@@ -202,6 +230,37 @@ async def test_translate_continues_when_called_without_an_answer_or_with_other_t
     plain = await _signals(_ai("비내력벽은 철거할 수 있어요."))
     assert [type(s) for s in plain] == [AssistantMessage]
     assert plain[0].suggested_questions == []
+
+
+async def test_translate_reads_questions_from_marker_lines_and_hides_tokens() -> None:
+    answer = "비내력벽은 철거할 수 있어요."
+    text = f"{answer}\n\n§ {QUESTIONS[0]}\n§ {QUESTIONS[1]}"
+    chunks = [
+        ("messages", (SimpleNamespace(content=part, type="ai", tool_calls=[]), {}))
+        for part in (answer, "\n\n§ ", QUESTIONS[0])
+    ] + [("updates", {"agent": {"messages": [_ai(text)]}})]
+    signals = [s async for s in translate_stream(_aiter(chunks), tool_kinds=TOOL_KINDS)]
+    assert [getattr(s, "delta", None) for s in signals[:-1]] == [answer, "\n\n"]
+    assert isinstance(signals[-1], AssistantMessage)
+    assert signals[-1].content == answer
+    assert signals[-1].suggested_questions == QUESTIONS
+
+
+async def test_runner_attaches_marker_questions_without_a_tool_call(
+    fake: FakeMainFlowDb,
+) -> None:
+    answer = "비내력벽은 철거할 수 있어요."
+    text = f"{answer}\n\n§ {QUESTIONS[0]}\n§ {QUESTIONS[1]}"
+    agent = _FakeAgent([("updates", {"agent": {"messages": [_ai(text)]}})])
+    session_id, owner, events, _ = await _run(fake, agent)
+
+    messages = [data for ev, data in events if ev == "message"]
+    assert messages[0]["content"] == answer
+    assert messages[0]["suggested_questions"] == QUESTIONS
+    assert not fake.chat_tool_calls
+    history = await _history(session_id, owner)
+    assert history[-1].content == answer
+    assert history[-1].suggested_questions == QUESTIONS
 
 
 # --- 런너: SSE + 영속 + 복원 ---------------------------------------------------

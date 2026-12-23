@@ -10,10 +10,10 @@ from __future__ import annotations
 import contextlib
 import uuid
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from ...services import main_flow, unit_address
-from .. import followups
+from ...services import main_flow, pricing, unit_address, work_guide
+from .. import followups, knowledge
 from .domain import (
     RunContext,
     check_building_register_impl,
@@ -50,6 +50,11 @@ TOOL_KINDS: dict[str, str] = {
     "emit_address_candidates": "render",
     "emit_judgment_summary": "render",
     "set_completion_decision": "rule_engine",
+    # 등록된 안내(공개 FAQ·서비스 안내 지식) 조회와 표준 단가 계산.
+    "search_knowledge": "retrieval",
+    "estimate_fire_cost": "other",
+    # 워크의 고객 공개 지역 준비사항(지자체별 조건). 설정이 있을 때만 등록된다.
+    "get_district_guide": "external_api",
     # 답변 아래 추천 질문. 고객에게 보이는 작업 단계가 아니다(SILENT_TOOLS).
     followups.TOOL_NAME: "render",
 }
@@ -488,6 +493,58 @@ def build_tools(
             run_id=run_id,
         )
 
+    @tool
+    async def search_knowledge(query: str) -> dict[str, Any]:
+        """절차·비용·기간·서류·신청 자격·입주민 동의서·방화시설·사용검사·용어 같은 일반
+        질문에 답하기 전에 등록된 안내를 찾는다. query 는 고객이 물은 내용을 한 문장으로
+        쓴다(주소·이름·연락처는 넣지 않는다). 한 메시지에 질문이 여럿이면 질문마다 부른다.
+        결과에 있는 금액·기간·조건만 사실로 말하고, note 는 답할 때 지킬 주의다.
+        이 집의 벽·창호를 철거해도 되는지는 이 도구가 아니라 도면 검토로 답한다."""
+        return await knowledge.search(query[:300])
+
+    @tool
+    async def estimate_fire_cost(
+        material: Literal["panel", "glass"], length_m: float, detector_count: int = 0
+    ) -> dict[str, Any]:
+        """방화판(panel)·방화유리(glass) 시공 예상 금액을 계산한다. length_m 은 설치 구간의
+        창 길이(m) — mm 로 들었으면 1000 으로 나눈다(4500 → 4.5). 길이를 모르면 부르지 말고
+        고객에게 길이를 묻는다. detector_count 는 화재감지기 개수(모르면 0).
+        접수 시기별 금액이 모두 오니, 금액은 직접 셈하지 말고 이 결과의 숫자만 말한다."""
+        return pricing.fire_quote(
+            material=material, length_m=length_m, detector_count=detector_count
+        )
+
+    @tool
+    async def get_district_guide(region: str | None = None) -> dict[str, Any]:
+        """지자체(시·군·구)마다 다른 행위허가·사용검사 준비사항을 확인한다. "우리 구는 뭐가
+        필요해요", "분당구는 매수인도 신청되나요"처럼 지역 조건을 묻거나, 주소가 확정된 뒤
+        준비 서류·신청 자격·사용검사 준비를 안내할 때 부른다. region 은 고객이 말한 지역을
+        "수원시 영통구"처럼 시·군·구 이름으로 쓴다("수원 영통"이라고 들었으면 "수원시 영통구").
+        비우면 이 세션에서 확정한 주소의 지역으로 찾는다. 도로명·건물명·동·호수는 넣지
+        않는다. 결과의 항목만 그 지역의 조건으로 말한다."""
+        spoken = bool(region and region.strip())
+        if spoken:
+            site = work_guide.spoken_region(region.strip())
+        else:
+            saved = await main_flow.get_session_address(session_id) or {}
+            site = work_guide.region_of(
+                saved.get("jibun_address")
+            ) or work_guide.region_of(saved.get("road_address"))
+        if not site:
+            return {
+                "ok": True,
+                "region": None,
+                "available": False,
+                "items": [],
+                "guidance": (
+                    "지역을 읽지 못했어요. '수원시 영통구'처럼 시·군·구 이름으로 다시 "
+                    "부르거나, 모르면 고객에게 시·구를 한 번만 물어보세요."
+                    if spoken
+                    else "지역을 알 수 없어요. 고객에게 시·구를 한 번만 물어보세요."
+                ),
+            }
+        return await work_guide.district_guide(settings, site=site)
+
     @tool(return_direct=True)
     async def suggest_followups(questions: list[str]) -> dict[str, Any]:
         """방금 쓴 답변 아래에 고객이 이어서 누를 질문 2~3개를 붙인다. 정보를 설명하는
@@ -499,6 +556,9 @@ def build_tools(
             return {"ok": False, "error_code": "FOLLOWUPS_REJECTED"}
         return {"ok": True, "accepted": len(accepted)}
 
+    district_tools = (
+        [get_district_guide] if getattr(settings, "work_guide_enabled", False) else []
+    )
     return [
         search_address,
         confirm_address,
@@ -512,5 +572,8 @@ def build_tools(
         emit_address_candidates,
         emit_judgment_summary,
         set_completion_decision,
+        search_knowledge,
+        estimate_fire_cost,
+        *district_tools,
         suggest_followups,
     ]
