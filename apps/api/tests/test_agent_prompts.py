@@ -140,7 +140,7 @@ def test_answers_explain_before_handoff_and_offer_followups(work_enabled: bool) 
     assert "해요체로 통일" in prompt
     assert "같은 요청을 다시 하지 않습니다" in prompt
     assert "설명 없이 곧바로 상담 신청서를 띄우지" in prompt
-    assert "금액을\n  지어내지 말고" in prompt
+    assert "어디에도 없는 금액은 지어내지 말고" in prompt
     assert "관할 행정기관 판단" in prompt
     # 주소·도면이 없다는 이유로 이어 묻기 제안을 생략하지 않는다.
     assert "주소나 도면이 아직 없어도 적습니다" in prompt

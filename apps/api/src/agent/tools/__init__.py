@@ -10,10 +10,10 @@ from __future__ import annotations
 import contextlib
 import uuid
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from ...services import main_flow, unit_address
-from .. import followups
+from ...services import main_flow, pricing, unit_address
+from .. import followups, knowledge
 from .domain import (
     RunContext,
     check_building_register_impl,
@@ -50,6 +50,9 @@ TOOL_KINDS: dict[str, str] = {
     "emit_address_candidates": "render",
     "emit_judgment_summary": "render",
     "set_completion_decision": "rule_engine",
+    # 등록된 안내(공개 FAQ·서비스 안내 지식) 조회와 표준 단가 계산.
+    "search_knowledge": "retrieval",
+    "estimate_fire_cost": "other",
     # 답변 아래 추천 질문. 고객에게 보이는 작업 단계가 아니다(SILENT_TOOLS).
     followups.TOOL_NAME: "render",
 }
@@ -488,6 +491,27 @@ def build_tools(
             run_id=run_id,
         )
 
+    @tool
+    async def search_knowledge(query: str) -> dict[str, Any]:
+        """절차·비용·기간·서류·신청 자격·입주민 동의서·방화시설·사용검사·용어 같은 일반
+        질문에 답하기 전에 등록된 안내를 찾는다. query 는 고객이 물은 내용을 한 문장으로
+        쓴다(주소·이름·연락처는 넣지 않는다). 한 메시지에 질문이 여럿이면 질문마다 부른다.
+        결과에 있는 금액·기간·조건만 사실로 말하고, note 는 답할 때 지킬 주의다.
+        이 집의 벽·창호를 철거해도 되는지는 이 도구가 아니라 도면 검토로 답한다."""
+        return await knowledge.search(query[:300])
+
+    @tool
+    async def estimate_fire_cost(
+        material: Literal["panel", "glass"], length_m: float, detector_count: int = 0
+    ) -> dict[str, Any]:
+        """방화판(panel)·방화유리(glass) 시공 예상 금액을 계산한다. length_m 은 설치 구간의
+        창 길이(m) — mm 로 들었으면 1000 으로 나눈다(4500 → 4.5). 길이를 모르면 부르지 말고
+        고객에게 길이를 묻는다. detector_count 는 화재감지기 개수(모르면 0).
+        접수 시기별 금액이 모두 오니, 금액은 직접 셈하지 말고 이 결과의 숫자만 말한다."""
+        return pricing.fire_quote(
+            material=material, length_m=length_m, detector_count=detector_count
+        )
+
     @tool(return_direct=True)
     async def suggest_followups(questions: list[str]) -> dict[str, Any]:
         """방금 쓴 답변 아래에 고객이 이어서 누를 질문 2~3개를 붙인다. 정보를 설명하는
@@ -512,5 +536,7 @@ def build_tools(
         emit_address_candidates,
         emit_judgment_summary,
         set_completion_decision,
+        search_knowledge,
+        estimate_fire_cost,
         suggest_followups,
     ]
