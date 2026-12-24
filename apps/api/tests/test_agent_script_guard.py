@@ -135,10 +135,13 @@ async def test_translate_stream_cleans_tokens_and_the_final_message() -> None:
 
 
 async def test_fully_garbled_final_answer_asks_the_customer_to_resend() -> None:
-    chunks = [("updates", {"agent": {"messages": [_answer("адрес выберите?")]}})]
+    garbled = "адрес выберите?\n\n§ 비용은 얼마나 드나요?\n§ 기간은 얼마나 걸리나요?"
+    chunks = [("updates", {"agent": {"messages": [_answer(garbled)]}})]
     signals = [s async for s in translate_stream(_aiter(chunks), tool_kinds={})]
     (message,) = [s for s in signals if isinstance(s, AssistantMessage)]
     assert message.content == script_guard.FALLBACK
+    # 답이 지워졌는데 이어 물을 질문만 남지 않는다.
+    assert message.suggested_questions == []
     assert not script_guard.has_stray(script_guard.FALLBACK)
 
 

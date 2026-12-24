@@ -389,6 +389,7 @@ async def _translate_message(
             # 통째로 비면 고객이 아무 말도 받지 못하니 다시 물어 달라고 알린다.
             if not text and not tool_calls:
                 text = script_guard.FALLBACK
+                marked = []  # 답이 지워졌는데 이어 물을 질문만 남기지 않는다.
         has_text = bool(text)
     suggested = [tc for tc in tool_calls or [] if tc.get("name") == followups.TOOL_NAME]
     # 추천 질문은 본문과 같은 응답에서 단독으로 호출됐을 때만 그 답변에 붙인다.
