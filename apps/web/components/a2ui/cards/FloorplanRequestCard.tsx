@@ -45,7 +45,7 @@ import {
 import { AttachedWorkPlan } from './AttachedWorkPlan';
 import { CardHeader, CardRule, CardShell } from './CardShell';
 import { FloorplanSampleGuide } from './FloorplanSampleGuide';
-import { WorkFloorplans } from './WorkFloorplans';
+import { NO_PLAN_HELP_MESSAGE, WorkFloorplans } from './WorkFloorplans';
 
 export type FloorplanRequestPayload = {
   reason?: string;
@@ -503,7 +503,7 @@ function SessionPlanRequest({ payload }: { payload: FloorplanRequestPayload }) {
                 <div className="chat-photo__links">
                   {currentTurn && !hasPriorFloorplan && !actions?.simulateUploads && (
                     <button className="chat-inline-link" type="button" disabled={disabled}
-                      onClick={() => void actions?.sendMessage('직접 올릴 평면도가 없어요. 도면 없이 상담하는 방법을 알려 주세요.')}>
+                      onClick={() => void actions?.sendMessage(NO_PLAN_HELP_MESSAGE)}>
                       평면도가 없어요 — 전문가에게 물어보기
                     </button>
                   )}

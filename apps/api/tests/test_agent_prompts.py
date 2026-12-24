@@ -54,6 +54,11 @@ def test_no_plan_and_privacy_followup_guidance_is_scoped() -> None:
     assert "실물 준공도면만" in enabled and "참고도" not in enabled
     assert "경우에만 업로드" in enabled
     assert "이 질문만으로 도구를 다시 호출하지" in enabled
+    # 운영 검토(2026-12): "도면은 없어요"에 주소 조회를 건너뛰고 상담 신청서를 띄웠다.
+    assert "상담으로 보내지 말고 주소로\n  준공도면부터 찾습니다" in enabled
+    assert "아직 찾아보지 않았는데" in enabled
+    # 올리기 화면의 '평면도가 없어요' 버튼이 보내는 말은 그대로 상담으로 잇는다.
+    assert "도면 없이 상담하는 방법을 묻거나" in enabled
     assert "평면도 찾기와 첫 구조 비교" not in disabled
     assert "확인 전 철거를 권하지" in disabled
 
@@ -157,3 +162,10 @@ def test_answers_explain_before_handoff_and_offer_followups(work_enabled: bool) 
     # 주소·도면이 없다는 이유로 이어 묻기 제안을 생략하지 않는다.
     assert "주소나 도면이 아직 없어도 적습니다" in prompt
     assert "고객의 다음 행동을 기다릴 때" not in prompt
+
+
+def test_contact_questions_are_answered_from_registered_contacts() -> None:
+    # 운영 검토(2026-12): 대표 전화가 공개돼 있는데 "알려드릴 수 없어요"라고 답했다.
+    assert "대표 전화와 이메일을" in SYSTEM_PROMPT
+    assert '"알려드릴 수 없어요"라고 답하지 않습니다' in SYSTEM_PROMPT
+    assert "통화 가능 시간처럼 등록되지 않은 내용은 지어내지" in SYSTEM_PROMPT
