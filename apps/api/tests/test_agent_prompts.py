@@ -134,7 +134,13 @@ def test_prompt_requires_explicit_review_before_report() -> None:
     assert "리포트 만들기" in SYSTEM_PROMPT
     assert "라인은 호수가 아닙니다" in SYSTEM_PROMPT
     assert "REVIEW_INCOMPLETE" in SYSTEM_PROMPT
-    assert "대장 없이" not in SYSTEM_PROMPT
+    # 대장 없이 검토하는 것은 고객이 검토 화면의 버튼으로만 정한다. 모델이 대신 정하거나
+    # 먼저 권하지 않는다(호수를 알려 주기 어렵다는 고객에게만 한 번 안내).
+    assert "건너뛰는 것은 고객이 그 버튼으로만 정합니다" in SYSTEM_PROMPT
+    assert (
+        "호수를 알려 주기 어렵다는 고객에게 호수를 거듭 요구하지 마세요"
+        in SYSTEM_PROMPT
+    )
 
 
 def test_prompt_distinguishes_confirmed_line_and_card_issued_register():

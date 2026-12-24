@@ -31,7 +31,7 @@ def _data(value: str) -> str:
     return f"«{cleaned}»"
 
 
-def _unit_context(address: dict[str, Any]) -> str:
+def _unit_context(address: dict[str, Any]) -> str | None:
     """도면 검색과 대장 발급에 사용하는 검증 결과를 그대로 전달한다."""
     dong = unit_address.dong_number(address.get("building_dong"))
     unit = unit_address.unit_number(address.get("unit_ho"))
@@ -50,6 +50,10 @@ def _unit_context(address: dict[str, Any]) -> str:
         if known
         else []
     )
+    if unit_address.register_skipped(address):
+        # 고객이 대장 없이 검토하기로 했다. '대장 발급과 리포트 보류'를 함께 두지 않는다
+        # (대장 줄이 따로 안내한다).
+        return "- " + " ".join(parts) if parts else None
     if not unit_address.can_search(address):
         missing = []
         if unit_address.dong_absent(address) and not unit_address.has_building(address):
@@ -302,8 +306,8 @@ def build_session_state_context(
             lines.append(
                 f"- 확정 주소: {_data(addr_txt)} — 이미 받았으니 다시 묻지 말 것."
             )
-        if address:
-            lines.append(_unit_context(address))
+        if address and (unit_line := _unit_context(address)):
+            lines.append(unit_line)
         floor = address.get("floor_no")
         area = address.get("exclusive_area_m2")
         extra = []
@@ -320,6 +324,8 @@ def build_session_state_context(
         )
     req = current_request(judgment, address)
     detail = report_content.current_register(judgment, address)
+    # 확인한 대장이 있으면 건너뛰기 선택보다 대장이 우선한다(review.form 과 같은 순서).
+    register_skipped = bool(address) and unit_address.register_skipped(address)
     if detail:
         floor_value = _data(str(detail.get("unit_floor") or "미확인"))
         if detail.get("exclusive_verified"):
@@ -348,6 +354,12 @@ def build_session_state_context(
         lines.append(
             "- 현재 세대의 대장 조회 진행 중. 결과가 자동 반영되므로 대장 도구를 호출하지 말 것. "
             "다시 발급하거나 동·호수를 다시 묻지 말고 조회가 끝날 때까지 리포트 보류."
+        )
+    elif register_skipped:
+        lines.append(
+            "- 고객이 화면에서 건축물대장 없이 검토하기로 선택함. 호수나 대장을 다시 요구하지 말 것. "
+            "위반건축물 표시와 이 세대 공사 이력은 확인하지 못했다고만 답하고 추측하지 말 것. "
+            "층은 검토 화면에서 고객이 직접 답한다."
         )
     elif req:
         lines.append(
@@ -395,7 +407,18 @@ def build_session_state_context(
                 f"- 평면도: 첨부 + 분석 완료 (비내력벽 후보 {nonload}곳, 내력벽 후보 "
                 f"{load}곳{unknown_txt}{window_txt}). 도면이 이미 있으니 **도면 기준으로 "
                 f"진행**하고 도면을 다시 요청하지 말 것. "
-                f"리포트는 동·호수와 건축물대장, 선택한 위치의 확인 질문을 마친 뒤에만 가능하다."
+                + (
+                    "리포트는 선택한 위치의 확인 질문을 마친 뒤에만 가능하다."
+                    if register_skipped and not detail
+                    else "리포트는 동·호수와 건축물대장, 선택한 위치의 확인 질문을 마친 뒤에만 "
+                    "가능하다."
+                    + (
+                        ""
+                        if detail
+                        else " 호수를 알려 주기 어렵다는 고객에게는 도면에서 위치를 고른 뒤 검토 "
+                        "화면의 ‘건축물대장 없이 검토 계속’을 누르면 된다고 안내할 것."
+                    )
+                )
             )
             if not (nonload or unknown):
                 lines.append(

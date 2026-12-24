@@ -48,7 +48,7 @@ export interface SessionAddress {
   apartment_name: string | null;
   building_dong: string | null;
   unit_ho: string | null;
-  building_identity?: { unit_line?: string; dong_absent?: boolean } | null;
+  building_identity?: { unit_line?: string; dong_absent?: boolean; register_skipped?: boolean } | null;
 }
 
 export interface RegisterState {
@@ -76,6 +76,8 @@ export type ReviewForm =
       status: 'questions';
       revision: string;
       floor: number | null;
+      /** 고객이 건축물대장 없이 검토하기로 한 경우. 위반 표시와 공사 이력은 확인하지 못했다. */
+      register_unchecked?: boolean;
       questions: ReviewQuestion[];
       extrinsic_window: boolean;
       unread_window_ids?: string[];

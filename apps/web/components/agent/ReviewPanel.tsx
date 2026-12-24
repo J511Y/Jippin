@@ -43,6 +43,22 @@ function RegisterFacts({ state, single }: { state: RegisterState; single: boolea
   );
 }
 
+/** 대장 확인을 건너뛰는 것은 고객이 이 버튼으로만 정한다. 무엇을 확인하지 못하는지 함께 알린다. */
+function SkipRegister({ revision }: { revision?: string | null }) {
+  const actions = useChatActions();
+  if (!actions) return null;
+  return (
+    <Group gap="xs">
+      <Button variant="subtle" size="md" mih={48} disabled={actions.busy}
+        onClick={() => void actions.sendMessage('건축물대장 없이 검토를 이어갈게요.', undefined,
+          { register_skip: true, ...(revision ? { address_revision: revision } : {}) })}>
+        건축물대장 없이 검토 계속
+      </Button>
+      <Text size="sm">위반건축물 표시와 이 세대 공사 이력은 확인하지 못한 채로 검토해요.</Text>
+    </Group>
+  );
+}
+
 function ExpertHelp({ variant = 'outline' }: { variant?: 'outline' | 'filled' }) {
   const actions = useChatActions();
   if (!actions) return null;
@@ -419,7 +435,8 @@ function ReviewQuestions({ form, previousMemo, reread, onReread }: {
           <div>
             {heading(current.title)}
             <Text size="sm" c="var(--jippin-brand-copy)">
-              {WHY[current.key] ?? '이번 공사에 필요한 조건을 확인해요.'}
+              {current.key === 'floor' && form.register_unchecked ? '층에 따라 확인할 항목이 달라요.'
+                : WHY[current.key] ?? '이번 공사에 필요한 조건을 확인해요.'}
             </Text>
           </div>
           {current.key === 'boundary' && Boolean(form.unread_window_ids?.length) && (
@@ -469,6 +486,8 @@ function ReviewQuestions({ form, previousMemo, reread, onReread }: {
         <>
           {heading(unresolved ? '모르는 항목은 전문가와 확인할게요' : '이대로 리포트를 만들까요?')}
           {unresolved && <Text size="sm">고른 답은 그대로 전달해요.</Text>}
+          {form.register_unchecked && !unresolved &&
+            <Text size="sm">건축물대장은 확인하지 않았어요. 리포트에 확인할 일로 남겨요.</Text>}
           <dl className="chat-review__answers">
             {summary.map(({ key, label, value }, index) => (
               <div key={key}>
@@ -504,8 +523,12 @@ function RegisterReview({ session, picking, previousMemo, announce, seen }: { se
   const attached = Boolean(session.selected_floorplan_asset_id);
   const pending = state?.status === 'querying';
   const complete = state?.status === 'completed' && state.verified;
+  // 고객이 대장 없이 검토하기로 하면 서버가 질문을 바로 준다. 확인한 대장이 있으면 대장이 우선한다.
+  const unchecked = form?.status === 'questions' && form.register_unchecked === true;
   const retry = !actions?.simulateUploads && actions?.sessionId === session.id ? registerRetry(session) : null;
-  const mandatory = !retry && (form?.status === 'unit' || state?.status === 'failed' || state?.status === 'needs_input');
+  const mandatory = !retry && !unchecked && (form?.status === 'unit' || state?.status === 'failed' || state?.status === 'needs_input');
+  // 서버는 대장만 남은 단계(unit)에서만 건너뛰기를 받는다.
+  const canSkip = Boolean(session.selected_floorplan_asset_id) && form?.status === 'unit';
   const revision = session.work_detail_revision;
   const locked = !actions || actions.busy;
   const address = session.address;
@@ -532,14 +555,15 @@ function RegisterReview({ session, picking, previousMemo, announce, seen }: { se
           ) : (
             <div role="status" className="chat-review__status" id={title}>
               {pending ? <span className="chat-spinner" aria-hidden /> : <IconFileDescription size={18} aria-hidden />}
-              <span>{retry ? '대장을 조회하지 못했어요. 도면은 그대로이니 대장만 다시 확인해 주세요.' : registerLabel(state)}
-                {identity && <small>{identity}</small>}</span>
+              <span>{unchecked ? '건축물대장 없이 검토해요'
+                : retry ? '대장을 조회하지 못했어요. 도면은 그대로이니 대장만 다시 확인해 주세요.' : registerLabel(state)}
+                {unchecked ? <small>위반 표시·공사 이력 미확인</small> : identity && <small>{identity}</small>}</span>
             </div>
           )}
           {attached && !mandatory && (
             <button type="button" className="chat-inline-link" disabled={locked} aria-expanded={editing}
               onClick={() => setEdit(!edit)}>
-              {editing ? '취소' : '주소 수정'}
+              {editing ? '취소' : unchecked ? '대장 확인하기' : '주소 수정'}
             </button>
           )}
         </div>
@@ -559,19 +583,23 @@ function RegisterReview({ session, picking, previousMemo, announce, seen }: { se
             </>
           )}
           {(state?.status === 'failed' || state?.status === 'needs_input') && <Group><ExpertHelp /></Group>}
+          {canSkip && <SkipRegister revision={revision} />}
         </Stack>
-      ) : retry ? (
-        <Group className="chat-review__body" gap="xs">
-          <Button size="md" mih={48} disabled={locked}
-            onClick={() => void actions?.sendMessage(retry.text, undefined, retry.choice)}>
-            대장만 다시 확인
-          </Button>
-          <ExpertHelp />
-        </Group>
-      ) : complete && form?.status === 'questions' && (form.questions.length > 0 || form.drawing_boundary) ? (
+      ) : (complete || unchecked) && form?.status === 'questions' && (form.questions.length > 0 || form.drawing_boundary) ? (
         <div hidden={picking}>
           <ReviewQuestions key={form.revision} form={form} previousMemo={previousMemo} reread={reread} onReread={() => setReread(true)} />
         </div>
+      ) : retry ? (
+        <Stack className="chat-review__body" gap="xs">
+          <Group gap="xs">
+            <Button size="md" mih={48} disabled={locked}
+              onClick={() => void actions?.sendMessage(retry.text, undefined, retry.choice)}>
+              대장만 다시 확인
+            </Button>
+            <ExpertHelp />
+          </Group>
+          {canSkip && <SkipRegister revision={revision} />}
+        </Stack>
       ) : !pending && form?.status === 'questions' ? (
         <Group gap="xs" className="chat-review__body">
           <Text>확인 항목을 불러오지 못했어요. 입력한 내용은 남아 있으니 전문가에게 물어보세요.</Text>

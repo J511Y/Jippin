@@ -98,6 +98,11 @@ _EVIDENCE_KEYS = (
     "register_supplement",
 )
 _PARAMS = rule_engine.BASELINE_RULESET.parameters
+#: 고객이 대장 없이 진행했을 때 판정과 함께 남기는 확인 사항(리포트·PDF·결과 카드 공통).
+REGISTER_UNCHECKED_NOTE = (
+    "건축물대장을 확인하지 않았어요. 위반건축물 표시와 이 세대의 행위허가·사용검사 "
+    "이력을 공사 전에 확인해 주세요."
+)
 # Unknown answers to these are never facts: the rule engine fills its conservative
 # defaults and lists them to confirm. An unknown scope is reviewed as an expansion.
 _CONSERVATIVE_QUESTIONS = {"scope", "floor", "sprinkler", "window", "stairs", "escape"}
@@ -183,6 +188,9 @@ def _revision(
         report_content.address_fingerprint(address),
         evidence(js),
     ]
+    if unit_address.register_skipped(address):
+        # 대장 없이 받은 답은 대장을 확인한 검토에 쓰지 않는다(기존 리비전 값은 그대로).
+        data.append("register_skipped")
     return hashlib.sha256(
         json.dumps(data, sort_keys=True, default=str).encode()
     ).hexdigest()
@@ -228,7 +236,8 @@ def form(
             "status": "hold",
             "message": "도면에서 검토할 위치를 다시 선택해 주세요.",
         }
-    if not address or not unit_address.can_issue(address):
+    skipped = bool(address) and unit_address.register_skipped(address)
+    if not address or not (unit_address.can_issue(address) or skipped):
         return {
             "status": "unit",
             "message": "대장 확인을 위해 도로명주소와 세대 정보를 확인해 주세요.",
@@ -241,21 +250,25 @@ def form(
                 "status": "pending",
                 "message": "건축물대장을 확인한 뒤 다음 항목을 안내할게요.",
             }
-        return {
-            "status": "unit",
-            "message": "건축물대장을 확인해야 검토를 이어갈 수 있어요.",
-        }
-    if not detail.get("exclusive_verified"):
+        if not skipped:
+            return {
+                "status": "unit",
+                "message": "건축물대장을 확인해야 검토를 이어갈 수 있어요.",
+            }
+        # The resident chose to go on without a register. Nothing a register
+        # would establish (floor, violation, permit history) is assumed.
+        detail = {}
+    elif not detail.get("exclusive_verified"):
         return {
             "status": "hold",
             "message": "전유부 정보를 확인할 수 없어 전문가 확인이 필요해요.",
         }
-    if detail.get("permit_scope_unverified"):
+    elif detail.get("permit_scope_unverified"):
         return {
             "status": "hold",
             "message": "이 세대 전유부의 공사 이력을 확인해야 해요. 전문가에게 확인을 요청해 주세요.",
         }
-    if detail.get("is_violation"):
+    elif detail.get("is_violation"):
         return {
             "status": "hold",
             "message": "전유부에 위반 표시가 있어 전문가 확인이 필요해요.",
@@ -355,6 +368,7 @@ def form(
         "questions": questions,
         "revision": _revision(session_id, asset_id, address, js),
         "floor": floor,
+        "register_unchecked": not detail,
         "extrinsic_window": boundary == "EXTERIOR",
         "drawing_boundary": boundary,
         "unread_window_ids": [rid for rid in (windows or []) if rid not in assessments]
@@ -497,8 +511,11 @@ def checked_answers(
     # Unknown answers remain absent so the rule engine records its conservative
     # assumptions. Free text is preserved in the resident message, never parsed as fact.
     choices = {k: v for k, v in choices.items() if _unconfirmed_label(v) is None}
-    # Fields that do not apply are never supplied as resident facts.
-    values: dict[str, Any] = {"permit_history_known": True}
+    # Fields that do not apply are never supplied as resident facts. Without a
+    # register the permit history stays unknown.
+    values: dict[str, Any] = (
+        {} if form_data.get("register_unchecked") else {"permit_history_known": True}
+    )
     boundary = form_data.get("drawing_boundary")
     if boundary in ("BALCONY_BOUNDARY", "EXTERIOR"):
         values["window_demolition_boundary"] = boundary
