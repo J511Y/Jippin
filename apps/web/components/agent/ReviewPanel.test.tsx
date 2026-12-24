@@ -225,6 +225,20 @@ describe('대장 확인과 선택 부위 검토', () => {
     expect(screen.getByText('집이 몇 층에 있나요?')).toBeTruthy();
   });
 
+  it('대장 없이 이어가다 전문가 확인이 필요해지면 대장을 다시 요구하지 않는다', () => {
+    const skipped = {register_state:null,work_detail_revision:'skipped',
+      address:{...session.address,unit_ho:null,building_identity:{unit_line:'03',register_skipped:true}}};
+    render(panel({status:'hold',message:'선택한 벽의 구조를 전문가와 확인해 주세요.',register_unchecked:true},skipped));
+    expect(screen.getByText(/건축물대장 없이 검토해요/)).toBeTruthy();
+    expect(screen.queryByText('건축물대장을 확인해 주세요.')).toBeNull();
+    expect(screen.getByText('선택한 벽의 구조를 전문가와 확인해 주세요.')).toBeTruthy();
+    expect(screen.getByRole('button',{name:'전문가에게 물어보기'})).toBeTruthy();
+    expect(screen.queryByText('건축물대장 없이 검토 계속')).toBeNull();
+    // 대장을 확인하면 보류가 풀릴 수 있으므로 길은 남긴다.
+    choose('대장 확인하기');
+    expect(screen.getByLabelText('호수')).toBeTruthy();
+  });
+
   it('대장 조회에 실패했을 때도 건너뛸 수 있고, 조회 중이거나 보류일 때는 건너뛰기를 두지 않는다', () => {
     const view = render(panel({status:'unit',message:'대장'},
       {id:'session',work_enabled:true,register_state:{status:'failed'}}));

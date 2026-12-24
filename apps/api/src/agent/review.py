@@ -274,21 +274,19 @@ def form(
             "message": "전유부에 위반 표시가 있어 전문가 확인이 필요해요.",
         }
     vlm = js.get("vlm_supplement")
+    held = None
     if not has_trusted_confidence(vlm):
-        return {
-            "status": "hold",
-            "message": "도면만으로 위치를 구분하기 어려워 전문가 확인이 필요해요.",
-        }
-    if walls and derive_wall_type(js) != "NON_LOAD_BEARING":
-        return {
-            "status": "hold",
-            "message": "선택한 벽의 구조를 전문가와 확인해 주세요.",
-        }
-    if (vlm.get("judgment_hints") or {}).get("fire_zone") is True:
-        return {
-            "status": "hold",
-            "message": "방화구획에 해당하는지 전문가 확인이 필요해요.",
-        }
+        held = "도면만으로 위치를 구분하기 어려워 전문가 확인이 필요해요."
+    elif walls and derive_wall_type(js) != "NON_LOAD_BEARING":
+        held = "선택한 벽의 구조를 전문가와 확인해 주세요."
+    elif (vlm.get("judgment_hints") or {}).get("fire_zone") is True:
+        held = "방화구획에 해당하는지 전문가 확인이 필요해요."
+    if held:
+        hold: dict[str, Any] = {"status": "hold", "message": held}
+        if not detail:
+            # 대장 없이 온 보류다. 화면이 대장을 다시 요구하지 않게 알린다.
+            hold["register_unchecked"] = True
+        return hold
     questions = []
     boundary = vlm_window_boundary(js) if windows else None
     expansion = {}
