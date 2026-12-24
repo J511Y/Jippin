@@ -654,6 +654,35 @@ async def test_skip_is_refused_while_a_register_is_being_checked(monkeypatch):
     assert form["floor"] == 12
 
 
+async def test_skip_that_meets_an_expert_hold_does_not_ask_for_answers(monkeypatch):
+    db, args, sid, owner, address, row = await staged(monkeypatch)
+    await submit(args, LINE_TEXT, unit_meta(address, unit_line="03"))
+    await select_plan(args)
+    # 대장과 무관한 보류는 대장 단계에 가려져 있다가 건너뛴 뒤에 드러난다.
+    await main_flow.merge_judgment_schema(
+        **args,
+        patch={
+            "vlm_supplement": {
+                "confidence": 0.85,
+                "judgment_hints": {"floor_count": 18, "fire_zone": True},
+            }
+        },
+    )
+    saved = await main_flow.get_session_address(sid)
+    assert (await sessions.get_session(sid, owner)).review_form["status"] == "unit"
+    _, answers = await submit(args, SKIP_REGISTER, skip_meta(saved))
+    reply = answers[0]["content"]
+    assert "방화구획에 해당하는지 전문가 확인이 필요해요" in reply
+    assert "답해 주세요" not in reply
+    assert unit_address.register_skipped(await main_flow.get_session_address(sid))
+    form = (await sessions.get_session(sid, owner)).review_form
+    assert form == {
+        "status": "hold",
+        "message": "방화구획에 해당하는지 전문가 확인이 필요해요.",
+        "register_unchecked": True,
+    }
+
+
 async def test_skip_without_any_address_keeps_the_uploaded_plan(monkeypatch):
     db, args = await setup_session(monkeypatch)
     sid = args["session_id"]

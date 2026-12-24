@@ -382,6 +382,16 @@ async def handle_plan_action(
             if exc.code == "WORK_FLOORPLAN_STALE":
                 return stale
             raise
+        # 대장과 무관한 보류(벽 구조·방화구획·도면 판독)는 건너뛴 뒤에야 드러난다.
+        # 답할 항목이 없는데 답해 달라고 하지 않는다.
+        after = review.form(
+            session_id,
+            session.get("selected_floorplan_asset_id"),
+            session.get("judgment_schema") or {},
+            {**previous, "building_identity": identity},
+        )
+        if after and after.get("status") == "hold":
+            return f"건축물대장 없이 이어가요. {after['message']}"
         return "위반 표시와 공사 이력은 확인하지 못한 채로 검토해요. 아래 항목에 답해 주세요."
     if attached and action.kind in ("address", "start", "resume_address"):
         return "이미 도면이 연결되어 있어요. 동·호수는 건축물대장 확인에서 수정할 수 있어요."

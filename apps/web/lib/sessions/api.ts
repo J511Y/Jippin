@@ -71,7 +71,12 @@ export interface ReviewQuestion {
 }
 
 export type ReviewForm =
-  | { status: 'hold' | 'unit' | 'pending'; message: string }
+  | {
+      status: 'hold' | 'unit' | 'pending';
+      message: string;
+      /** 대장 없이 검토하다 만난 보류에만 온다. 대장을 다시 요구하지 않는다. */
+      register_unchecked?: boolean;
+    }
   | {
       status: 'questions';
       revision: string;
