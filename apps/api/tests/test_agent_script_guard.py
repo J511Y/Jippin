@@ -50,6 +50,9 @@ def test_whole_sentence_goes_so_a_lost_word_cannot_flip_the_meaning() -> None:
         "Φ100 배관과 20㎡ 발코니, 내력벽(耐力壁)을 확인해요. ① 창호 ② 벽",
         "You need a permit (행위허가) before removing the wall.",
         "**중요**: 확인 전에는 철거하지 마세요 🙂\n\n- 도면\n- 동의서",
+        # 이모지에 붙는 보이지 않는 선택 부호·키캡 부호는 다른 문자가 아니다.
+        "⚠️ 확인 전에는 철거하지 마세요. 1️⃣ 도면 2️⃣ 동의서 ✔️ 준비 끝이에요.",
+        "㈜신한이너텍, 20㎡, 3ℓ, 5µm, No. 3, 1½ 배예요.",
     ],
 )
 def test_ordinary_korean_answers_are_returned_untouched(text: str) -> None:

@@ -40,7 +40,6 @@ _ALWAYS = frozenset(
         "IDEOGRAPHIC",
         "FULLWIDTH",
         "HALFWIDTH",
-        "COMBINING",
         "MODIFIER",
         "MICRO",
         "FEMININE",
@@ -61,9 +60,13 @@ _BARE_MARKER_LINE = re.compile(r"(?m)^[^\S\n]*(?:[-+•]|\d+[.)])[^\S\n]*(?:\n|$
 
 @lru_cache(maxsize=4096)
 def script_of(char: str) -> str:
-    """글자의 문자 체계 이름. 늘 허용하는 글자·글자가 아닌 것은 빈 문자열."""
+    """글자의 문자 체계 이름. 늘 허용하는 글자·글자가 아닌 것은 빈 문자열.
 
-    if unicodedata.category(char)[0] not in "LM":
+    글자(L)만 본다. 결합 부호(M)는 같은 문자 체계의 글자 뒤에만 붙으므로 글자로 충분하고,
+    부호까지 보면 이모지에 붙는 보이지 않는 선택 부호("⚠️", "1️⃣")가 다른 문자로 잡힌다.
+    """
+
+    if unicodedata.category(char)[0] != "L":
         return ""
     code = ord(char)
     # 글자꼴 기호(ℓ, Ω)와 수식용 글자는 단위·기호로 쓰인다.
