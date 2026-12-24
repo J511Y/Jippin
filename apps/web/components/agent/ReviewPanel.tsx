@@ -523,8 +523,9 @@ function RegisterReview({ session, picking, previousMemo, announce, seen }: { se
   const attached = Boolean(session.selected_floorplan_asset_id);
   const pending = state?.status === 'querying';
   const complete = state?.status === 'completed' && state.verified;
-  // 고객이 대장 없이 검토하기로 하면 서버가 질문을 바로 준다. 확인한 대장이 있으면 대장이 우선한다.
-  const unchecked = form?.status === 'questions' && form.register_unchecked === true;
+  // 고객이 대장 없이 검토하기로 하면 서버가 질문이나 대장과 무관한 보류를 바로 준다.
+  // 확인한 대장이 있으면 대장이 우선한다.
+  const unchecked = form?.register_unchecked === true;
   const retry = !actions?.simulateUploads && actions?.sessionId === session.id ? registerRetry(session) : null;
   const mandatory = !retry && !unchecked && (form?.status === 'unit' || state?.status === 'failed' || state?.status === 'needs_input');
   // 서버는 대장만 남은 단계(unit)에서만 건너뛰기를 받는다.
