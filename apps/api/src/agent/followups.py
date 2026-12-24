@@ -12,6 +12,8 @@ import re
 import unicodedata
 from typing import Any
 
+from . import script_guard
+
 TOOL_NAME = "suggest_followups"
 METADATA_KEY = "suggested_questions"
 MIN_QUESTIONS = 2
@@ -49,6 +51,7 @@ def sanitize(raw: Any, *, asked: str = "") -> list[str]:
             or not text.isprintable()
             or _UNSAFE.search(text)
             or not _HANGUL.search(text)
+            or script_guard.has_stray(text)
         ):
             continue
         text = re.sub(r"\s+", " ", text)

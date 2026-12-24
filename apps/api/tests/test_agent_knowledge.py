@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -154,6 +156,10 @@ CASES: list[tuple[str, set[str]]] = [
     ),
     ("사용검사 꼭 해야되나요?", {"inspection-required"}),
     ("평면도가 없는데 어디서 구하나요?", {"documents-no-unit-plan"}),
+    # 운영 검토(2026-12): 푸터에 대표 전화가 있는데 "알려드릴 수 없어요"라고 답했다.
+    ("상담원이랑 직접 통화하고 싶은데 전화번호 좀 알려주세요", {"contact-phone-email"}),
+    ("고객센터 번호가 어떻게 되나요?", {"contact-phone-email"}),
+    ("이메일로 문의하고 싶은데 주소가 뭐예요?", {"contact-phone-email"}),
 ]
 
 
@@ -180,6 +186,21 @@ def test_service_knowledge_is_well_formed() -> None:
             assert banned not in entry.answer, entry.key
         # 집핀 용어 원칙: 항상 '철거'.
         assert not any(word in entry.answer for word in ("헐", "허물")), entry.key
+
+
+def test_contact_answer_matches_the_site_footer() -> None:
+    """에이전트가 말하는 연락처는 누리집 하단 사업자 표기와 같아야 한다."""
+
+    footer = Path(__file__).parents[2] / "web" / "components" / "LegalNotice.tsx"
+    if not footer.exists():  # api 만 담긴 이미지에서 돌릴 때
+        pytest.skip("web 소스가 없는 환경")
+    source = footer.read_text(encoding="utf-8")
+    phone = re.search(r"phone: '([^']+)'", source)
+    email = re.search(r"email: '([^']+)'", source)
+    assert phone and email
+    (entry,) = [e for e in service_entries() if e.key == "contact-phone-email"]
+    assert phone.group(1) in entry.answer
+    assert email.group(1) in entry.answer
 
 
 def test_unrelated_or_empty_questions_find_nothing(index: Index) -> None:

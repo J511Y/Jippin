@@ -865,6 +865,10 @@ describe('평면도 선택', () => {
     expect(signal.aborted).toBe(true);
     expect(await screen.findByText(/준공도면은 아직 등록돼 있지 않아요/)).toBeTruthy();
     expect(screen.getByRole('button', { name: '동·호수 다시 확인' })).toBeTruthy();
+    // 도면이 없어 주소로 찾은 고객은 올리기 화면에 들어가지 않고도 상담으로 갈 수 있다.
+    fireEvent.click(screen.getByRole('button', { name: '평면도가 없어요 — 전문가에게 물어보기' }));
+    expect(sendMessage).toHaveBeenLastCalledWith(expect.stringContaining('도면 없이 상담'));
+    sendMessage.mockClear();
     fireEvent.click(screen.getByRole('button', { name: '평면도 올리기' }));
     expect(screen.getByTestId('floorplan-dropzone')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '평면도가 없어요 — 전문가에게 물어보기' }));

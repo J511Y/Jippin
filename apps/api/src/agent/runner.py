@@ -31,7 +31,7 @@ from ..errors import ZippinException
 from ..logging import get_logger
 from ..services import main_flow
 from ..services.session_register import RegisterSession
-from . import followups
+from . import followups, script_guard
 from .events import SseEventStream
 from .plan_actions import PlanAction, handle_plan_action, plan_action
 from .projection import AssistantMessage, ProjectionWriter, ToolEnd, ToolStart
@@ -233,9 +233,16 @@ def _plan_todos(sig: ToolStart) -> list[dict[str, str]] | None:
 
 
 async def translate_stream(
-    raw_stream: AsyncIterator[Any], *, tool_kinds: dict[str, str]
+    raw_stream: AsyncIterator[Any],
+    *,
+    tool_kinds: dict[str, str],
+    guard: script_guard.Guard | None = None,
 ) -> AsyncIterator[Signal]:
-    """LangGraph astream(stream_mode=[...]) 청크를 정규화 시그널로 변환."""
+    """LangGraph astream(stream_mode=[...]) 청크를 정규화 시그널로 변환.
+
+    ``guard`` 는 이번 답변에 허용할 문자 체계다(고객 질문 기준). 그 밖의 문자가 섞인
+    문장은 토큰과 완성 메시지 양쪽에서 걸러낸다(script_guard).
+    """
 
     _MODES = {
         "messages",
@@ -247,6 +254,7 @@ async def translate_stream(
         "debug",
     }
     marker = followups.MarkerFilter()
+    scripts = script_guard.StreamFilter(guard)
     async for item in raw_stream:
         if (
             isinstance(item, tuple)
@@ -291,7 +299,7 @@ async def translate_stream(
             text = _message_text(getattr(chunk, "content", ""))
             if text and not getattr(chunk, "tool_calls", None):
                 # 답변 끝 추천 질문 표식 줄은 버튼으로 따로 보여 주므로 본문에 흘리지 않는다.
-                text = marker.feed(text)
+                text = scripts.feed(marker.feed(text))
                 if text:
                     yield TokenSignal(text)
             continue
@@ -319,17 +327,18 @@ async def translate_stream(
         if mode != "updates" or not isinstance(data, dict):
             continue
         marker.reset()  # 모델 응답 하나가 끝났다 — 다음 응답은 새로 본다.
+        scripts.reset()
 
         for node_update in data.values():
             if not isinstance(node_update, dict):
                 continue
             for msg in node_update.get("messages", []) or []:
-                async for sig in _translate_message(msg, tool_kinds):
+                async for sig in _translate_message(msg, tool_kinds, guard):
                     yield sig
 
 
 async def _translate_message(
-    msg: Any, tool_kinds: dict[str, str]
+    msg: Any, tool_kinds: dict[str, str], guard: script_guard.Guard | None = None
 ) -> AsyncIterator[Signal]:
     tool_call_id = getattr(msg, "tool_call_id", None)
     if tool_call_id:  # ToolMessage → tool end
@@ -366,13 +375,32 @@ async def _translate_message(
     text, marked = followups.split_marker(_message_text(getattr(msg, "content", "")))
     msg_type = getattr(msg, "type", None)
     has_text = bool(text) and msg_type in (None, "ai", "AIMessageChunk", "assistant")
+    written = text  # 걸러내기 전 글 — id 없는 메시지의 안정 id 는 이것으로 만든다.
+    if has_text:
+        # 다른 문자 체계의 글자가 섞인 문장은 고객에게 보내지 않는다. 글 자체는 PII 일 수
+        # 있어 남기지 않고 걸러낸 문자 체계 이름만 기록한다.
+        text, stray = script_guard.clean(text, guard)
+        if stray:
+            log.warning(
+                "agent_stray_script_removed",
+                scripts=sorted(stray),
+                emptied=not text,
+            )
+            # 도구 호출과 함께 온 글은 뒤따르는 답변이 있으므로 비워 둔다. 마지막 답변이
+            # 통째로 비면 고객이 아무 말도 받지 못하니 다시 물어 달라고 알린다.
+            if not text and not tool_calls:
+                text = script_guard.FALLBACK
+                marked = []  # 답이 지워졌는데 이어 물을 질문만 남기지 않는다.
+        has_text = bool(text)
     suggested = [tc for tc in tool_calls or [] if tc.get("name") == followups.TOOL_NAME]
     # 추천 질문은 본문과 같은 응답에서 단독으로 호출됐을 때만 그 답변에 붙인다.
     solo = bool(suggested) and len(tool_calls) == 1
     if has_text:
         msg_id = getattr(msg, "id", None)
         yield AssistantMessage(
-            lc_message_id=(str(msg_id) if msg_id else _stable_lc_id("assistant", text)),
+            lc_message_id=(
+                str(msg_id) if msg_id else _stable_lc_id("assistant", written)
+            ),
             content=text,
             role="assistant",
             # 표식 줄이 기본 경로다. 검증은 런너가 고객 질문과 함께 한 번 더 한다.
@@ -942,7 +970,11 @@ class AgentRunner:
         # 전체 wall-clock 을 넘기면 TimeoutError(#7). pending 태스크는 heartbeat 시
         # 취소하지 않아 같은 제너레이터를 안전하게 이어서 기다린다.
         heartbeat = heartbeat_interval
-        signals = translate_stream(raw, tool_kinds=TOOL_KINDS)
+        signals = translate_stream(
+            raw,
+            tool_kinds=TOOL_KINDS,
+            guard=script_guard.guard_for(self._run_context.user_message),
+        )
         pending: asyncio.Task[Any] | None = None
         # lc_tool_call_id → (tool_name, tool_kind). ToolEnd 신호엔 도구명이 없어
         # ToolStart 에서 기억해 둔다 — 그래야 완료 tool_step 도 실제 도구명을 실어
@@ -1020,6 +1052,12 @@ class AgentRunner:
                     )
                 elif isinstance(sig, AssistantMessage):
                     ui, snapshot = await self._drain_ui()
+                    if sig.content == script_guard.FALLBACK and (
+                        ui or snapshot is not None
+                    ):
+                        # 카드가 답을 대신한다 — 쓸 수 있는 카드 위에 "다시 보내 주세요"를
+                        # 얹지 않는다(글 없는 카드 메시지는 _flush_pending_ui 와 같은 꼴).
+                        sig.content = ""
                     sig.ui_components = ui
                     sig.judgment_snapshot = snapshot
                     # 카드·상담 전환이 함께 뜨거나 고객에게 되묻는 답변에는 붙이지 않는다.
