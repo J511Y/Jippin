@@ -42,6 +42,9 @@ type Props = {
 };
 
 /** 서버가 제공한 미리보기끼리 비교한다. 실제 도면은 사용자가 구조를 확인한 뒤에만 연결한다. */
+/** 올릴 도면이 없는 고객이 상담으로 가는 말. 조회 실패 화면과 올리기 화면이 같이 쓴다. */
+export const NO_PLAN_HELP_MESSAGE = '직접 올릴 평면도가 없어요. 도면 없이 상담하는 방법을 알려 주세요.';
+
 export function WorkFloorplans({ sessionId, revision, addressOptions, disabled, selecting, onConfirm, onCheckAttachment, onUpload }: Props) {
   const actions = useChatActions();
   const [changeUnit, setChangeUnit] = useState(false);
@@ -240,7 +243,13 @@ export function WorkFloorplans({ sessionId, revision, addressOptions, disabled, 
             <Button variant="outline" size="md" mih={48} disabled={locked} onClick={editUnit}>동·호수 다시 확인</Button>
           )}
         </div>
-        {!missing && (
+        {missing ? (
+          // 도면이 없어서 주소로 찾은 고객이다. 올리기 화면까지 들어가야 보이던 길을 여기서도 연다.
+          <button type="button" className="chat-inline-link" disabled={locked}
+            onClick={() => void actions?.sendMessage(NO_PLAN_HELP_MESSAGE)}>
+            평면도가 없어요 — 전문가에게 물어보기
+          </button>
+        ) : (
           <button type="button" className="chat-inline-link" disabled={locked} onClick={editUnit}>동·호수 수정</button>
         )}
       </Stack>
