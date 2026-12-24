@@ -193,6 +193,54 @@ describe('대장 확인과 선택 부위 검토', () => {
       expect.any(Function),{address_revision:'place',building_dong:'101',unit_ho:'1203'});
   });
 
+  it('호수를 알려 주기 어려우면 대장 없이 검토를 이어가고, 확인하지 못한 것을 알린다', () => {
+    const line = {...session.address,unit_ho:null,building_identity:{unit_line:'03'}};
+    const view = render(panel({status:'unit',message:'동·호수'},{register_state:null,address:line}));
+    expect(screen.getByText(/위반건축물 표시와 이 세대 공사 이력은 확인하지 못한 채로/)).toBeTruthy();
+    choose('건축물대장 없이 검토 계속');
+    expect(send).toHaveBeenCalledWith('건축물대장 없이 검토를 이어갈게요.',undefined,
+      {register_skip:true,address_revision:'place'});
+    // 서버가 선택을 받으면 대장 없이 질문을 연다. 층은 고객이 직접 답한다.
+    const unchecked = {...form,floor:null,register_unchecked:true,questions:[
+      {key:'floor',label:'세대 층',title:'집이 몇 층에 있나요?',when:{},options:[]}]};
+    const skipped = {register_state:null,work_detail_revision:'skipped',
+      address:{...line,building_identity:{unit_line:'03',register_skipped:true}}};
+    view.rerender(panel(unchecked,skipped));
+    expect(screen.getByText(/건축물대장 없이 검토해요/)).toBeTruthy();
+    expect(screen.getByText('위반 표시·공사 이력 미확인')).toBeTruthy();
+    expect(screen.queryByText('건축물대장 없이 검토 계속')).toBeNull();
+    expect(screen.getByText('층에 따라 확인할 항목이 달라요.')).toBeTruthy();
+    // 마음이 바뀌면 호수를 넣어 대장을 확인할 수 있다.
+    choose('대장 확인하기');
+    expect(screen.getByLabelText('호수')).toBeTruthy();
+    choose('취소');
+    fireEvent.change(screen.getByLabelText('세대 층'),{target:{value:'7'}});
+    choose('다음');
+    expect(screen.getByText(/건축물대장은 확인하지 않았어요/)).toBeTruthy();
+    choose('리포트 만들기');
+    expect(send).toHaveBeenLastCalledWith('세대 층 7층\n이 내용으로 리포트를 만들어 주세요.',expect.any(Function),
+      {review:{revision:'where',answers:{floor:'7'}}});
+    // 조회에 실패한 대장이 남아 있어도 질문을 가리지 않는다.
+    view.rerender(panel(unchecked,{...skipped,register_state:{status:'failed'}}));
+    expect(screen.getByText('집이 몇 층에 있나요?')).toBeTruthy();
+  });
+
+  it('대장 조회에 실패했을 때도 건너뛸 수 있고, 조회 중이거나 보류일 때는 건너뛰기를 두지 않는다', () => {
+    const view = render(panel({status:'unit',message:'대장'},
+      {id:'session',work_enabled:true,register_state:{status:'failed'}}));
+    expect(screen.getByRole('button',{name:'대장만 다시 확인'})).toBeTruthy();
+    choose('건축물대장 없이 검토 계속');
+    expect(send).toHaveBeenCalledWith('건축물대장 없이 검토를 이어갈게요.',undefined,
+      {register_skip:true,address_revision:'place'});
+    view.rerender(panel({status:'pending',message:'대기'},{register_state:{status:'querying'}}));
+    expect(screen.queryByText('건축물대장 없이 검토 계속')).toBeNull();
+    view.rerender(panel({status:'hold',message:'전유부 확인 필요'}));
+    expect(screen.queryByText('건축물대장 없이 검토 계속')).toBeNull();
+    // 위치를 고르기 전에는 서버가 건너뛰기를 받지 않으므로 버튼도 없다.
+    view.rerender(panel(null,{register_state:{status:'failed'}}));
+    expect(screen.queryByText('건축물대장 없이 검토 계속')).toBeNull();
+  });
+
   it('동이나 선택이 바뀌면 이전 질문의 답변을 버린다', () => {
     const view = render(panel(form));
     choose('바깥 창');

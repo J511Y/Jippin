@@ -22,6 +22,8 @@ from .tools.domain import (
 # 카드에서 고른 항목과 주소를 확인한 뒤 직접 입력한 세대 답변을 처리한다.
 START = "도면이 없어요. 어떻게 시작하나요?"
 CONSULT = "직접 올릴 평면도가 없어요. 도면 없이 상담하는 방법을 알려 주세요."
+# 대장 확인을 건너뛰는 것은 검토 화면의 버튼으로만 한다. 채팅 글이나 모델은 대신할 수 없다.
+SKIP_REGISTER = "건축물대장 없이 검토를 이어갈게요."
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,7 @@ class PlanAction:
         "unit",
         "unit_reply",
         "register_address",
+        "skip_register",
         "consult",
         "review",
         "selection",
@@ -192,6 +195,21 @@ def plan_action(text: str | None, metadata: dict[str, Any] | None) -> PlanAction
     pick = (metadata or {}).get("work_address")
     if not isinstance(pick, dict):
         return None
+    if pick.get("register_skip") is True:
+        revision = pick.get("address_revision")
+        if (
+            text != SKIP_REGISTER
+            or (metadata or {}).keys() != {"work_address"}
+            or pick.keys() - {"register_skip", "address_revision"}
+            or (
+                "address_revision" in pick
+                and not (
+                    isinstance(revision, str) and re.fullmatch("[a-f0-9]{64}", revision)
+                )
+            )
+        ):
+            return None
+        return PlanAction("skip_register", revision=revision)
     if (
         metadata == {"work_address": {"awaiting_address": True}}
         and pick.get("awaiting_address") is True
@@ -305,6 +323,11 @@ async def handle_plan_action(
                 "선택한 부위는 철거가 어려워요. 도면에서 다른 위치를 고를 수 있어요.",
             ),
         }[verdict]
+        from . import review
+
+        unchecked = review.REGISTER_UNCHECKED_NOTE in (
+            result["result"].get("additional_checks") or []
+        )
         card = await emit_judgment_summary_impl(
             run_context=run_context,
             run_id=run_id,
@@ -312,6 +335,7 @@ async def handle_plan_action(
             decision=decision,
             title="선택한 부위 사전검토",
             summary=message,
+            risks=[review.REGISTER_UNCHECKED_NOTE] if unchecked else None,
         )
         if not card["ok"]:
             return "입력 정보가 바뀌었어요. 검토할 위치를 확인해 주세요."
@@ -321,7 +345,44 @@ async def handle_plan_action(
             run_context=run_context,
             run_id=run_id,
         )
+        if unchecked:
+            return "리포트가 준비됐어요. 건축물대장은 확인하지 않았어요."
         return "리포트가 준비됐어요."
+    if action.kind == "skip_register":
+        from . import review
+
+        previous = await main_flow.get_session_address(session_id) or {}
+        known = unit_address.has_address(previous)
+        stale = "주소가 바뀌었어요. 화면에서 다시 선택해 주세요."
+        # 주소가 있으면 카드가 본 주소와 같아야 한다. 없으면 리비전도 없어야 한다.
+        if known != (action.revision is not None) or (
+            known and address_revision(previous) != action.revision
+        ):
+            return stale
+        form = review.form(
+            session_id,
+            session.get("selected_floorplan_asset_id"),
+            session.get("judgment_schema") or {},
+            previous or None,
+        )
+        # 조회 중이거나 이미 확인한 대장은 건너뛸 수 없다. 대장만 남은 단계에서만 받는다.
+        if not form or form.get("status") != "unit":
+            return "지금은 건축물대장 확인을 건너뛸 수 없어요. 화면의 안내를 확인해 주세요."
+        identity = dict(previous.get("building_identity") or {})
+        identity["register_skipped"] = True
+        try:
+            await main_flow.upsert_session_address(
+                session_id=session_id,
+                owner_user_id=owner_user_id,
+                owner_is_anonymous=owner_is_anonymous,
+                payload={"building_identity": identity},
+                expected_revision=action.revision,
+            )
+        except ZippinException as exc:
+            if exc.code == "WORK_FLOORPLAN_STALE":
+                return stale
+            raise
+        return "위반 표시와 공사 이력은 확인하지 못한 채로 검토해요. 아래 항목에 답해 주세요."
     if attached and action.kind in ("address", "start", "resume_address"):
         return "이미 도면이 연결되어 있어요. 동·호수는 건축물대장 확인에서 수정할 수 있어요."
     missing_unit = None
@@ -358,7 +419,14 @@ async def handle_plan_action(
         ):
             return "동 구분이 없으면 주소 변경에서 도로명주소를 선택해 주세요."
         identity = dict(previous.get("building_identity") or {})
-        for key in ("building_dong", "unit_ho", "unit_line", "dong_absent"):
+        # 세대를 다시 입력하면 대장 건너뛰기 선택도 함께 지운다.
+        for key in (
+            "building_dong",
+            "unit_ho",
+            "unit_line",
+            "dong_absent",
+            "register_skipped",
+        ):
             identity.pop(key, None)
         if action.dong_absent:
             identity["dong_absent"] = True

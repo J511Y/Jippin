@@ -101,6 +101,12 @@ def dong_absent(address: dict[str, Any]) -> bool:
     )
 
 
+def register_skipped(address: dict[str, Any]) -> bool:
+    """Only an explicit resident choice lets a review go on without a register."""
+    identity = address.get("building_identity")
+    return isinstance(identity, dict) and identity.get("register_skipped") is True
+
+
 def has_building(address: dict[str, Any]) -> bool:
     identity = address.get("building_identity")
     if isinstance(identity, dict) and "dong_absent" in identity:
