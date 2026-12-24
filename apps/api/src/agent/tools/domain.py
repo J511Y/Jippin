@@ -379,6 +379,7 @@ async def evaluate_rules_impl(
     fingerprint = getattr(run_context, "analysis_inputs", None)
     inputs = fingerprint or await main_flow.get_session_inputs(session_id)
     asset_id, address_id = inputs or (None, None)
+    register_unchecked = False
     if run_context is not None:
         # A model cannot submit the answers or acknowledge a safety question.
         # Only a deliberate action on the current, fully answered form can.
@@ -397,6 +398,7 @@ async def evaluate_rules_impl(
                 ),
             )
         clean_values = confirmed
+        register_unchecked = bool(form and form.get("register_unchecked"))
     # 평가가 근거로 삼는 선택 스냅숏 — verdict 영속을 이 스냅숏 조건부로 만든다
     # (#verdict-selection-fingerprint). 평가와 영속 사이에 재분석 프루닝/사용자
     # 재선택으로 저장 선택이 바뀌면 set_session_verdict 가 쓰지 않아, 무효화된 선택
@@ -474,6 +476,10 @@ async def evaluate_rules_impl(
         result["additional_checks"].append(
             "철거할 벽이 방화구획에 포함되는지 현장에서 확인해 주세요."
         )
+    if register_unchecked:
+        # 고객이 대장 없이 진행했다는 사실을 판정과 함께 영속한다 — 웹 리포트·PDF·결과
+        # 카드가 모두 rule_eval_result 를 읽으므로 어느 화면에서도 빠지지 않는다.
+        result["additional_checks"].append(review.REGISTER_UNCHECKED_NOTE)
     # 추적 가능하게(#rule-trace). 입력 PII 는 키 이름만 남긴다.
     log.info(
         "rule_eval_completed",

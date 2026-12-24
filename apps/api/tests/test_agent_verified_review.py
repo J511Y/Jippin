@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.agent import review
-from src.agent.plan_actions import plan_action
+from src.agent.plan_actions import SKIP_REGISTER, plan_action
 from src.agent.session_context import build_session_state_context
 from src.agent.tools import domain
 from src.errors import ZippinException
@@ -39,14 +39,14 @@ def unit_meta(address, **part):
     }
 
 
-async def select_plan(args, suffix=".as-built.jpg"):
+async def select_plan(args, suffix=".as-built.jpg", folder="work/"):
     session_id = args["session_id"]
     uid = args["owner_user_id"]
     saved = await main_flow.create_floorplan_asset(
         **args,
         payload={
             "bucket": "session-floorplans",
-            "object_key": f"{uid}/{session_id}/work/test{suffix}",
+            "object_key": f"{uid}/{session_id}/{folder}test{suffix}",
             "content_type": "image/jpeg",
             "byte_size": 1500,
         },
@@ -535,3 +535,138 @@ async def test_written_resident_answer_selects_only_explicit_meaning():
     }
     assert await resolve(q, "둘 다 실내와 발코니 사이") == "inner"
     assert await resolve(q, "한 곳은 모르겠어요") is None
+
+
+def skip_meta(address=None, **extra):
+    pick = {"register_skip": True, **extra}
+    if address is not None:
+        pick["address_revision"] = work_floorplans.address_revision(address)
+    return {"work_address": pick}
+
+
+@pytest.mark.parametrize(
+    "text,metadata",
+    [
+        (SKIP_REGISTER, None),
+        ("건축물대장 없이 해 주세요.", {"work_address": {"register_skip": True}}),
+        (SKIP_REGISTER, {"work_address": {"register_skip": "true"}}),
+        (SKIP_REGISTER, {"work_address": {"register_skip": True, "unit_ho": "1"}}),
+        (
+            SKIP_REGISTER,
+            {"work_address": {"register_skip": True, "address_revision": "now"}},
+        ),
+        (SKIP_REGISTER, {"work_address": {"register_skip": True}, "note": "x"}),
+    ],
+)
+def test_only_the_exact_skip_button_skips_the_register(text, metadata):
+    assert plan_action(text, metadata) is None
+
+
+async def test_resident_can_skip_the_register_and_the_report_says_so(monkeypatch):
+    db, args, sid, owner, address, row = await staged(monkeypatch)
+    await submit(args, LINE_TEXT, unit_meta(address, unit_line="03"))
+    saved = await main_flow.get_session_address(sid)
+    aid = await select_plan(args)
+    assert (await sessions.get_session(sid, owner)).review_form["status"] == "unit"
+    # 이전 주소를 본 화면의 버튼은 아무것도 바꾸지 않는다.
+    _, answers = await submit(args, SKIP_REGISTER, skip_meta(address))
+    assert "주소가 바뀌었어요" in answers[0]["content"]
+    assert (await sessions.get_session(sid, owner)).review_form["status"] == "unit"
+    _, answers = await submit(args, SKIP_REGISTER, skip_meta(saved))
+    assert "확인하지 못한 채로 검토" in answers[0]["content"]
+    skipped = await main_flow.get_session_address(sid)
+    assert unit_address.register_skipped(skipped)
+    assert unit_address.line(skipped) == "03" and not skipped["unit_ho"]
+    home_check.create_home_check.assert_not_called()
+    view = await sessions.get_session(sid, owner)
+    assert view.selected_floorplan_asset_id == aid and view.register_state is None
+    form = view.review_form
+    assert form["status"] == "questions" and form["register_unchecked"] is True
+    assert form["floor"] is None
+    keys = [q["key"] for q in form["questions"]]
+    assert "floor" in keys and "history" not in keys
+    context = build_session_state_context(db.sessions[sid], skipped)
+    assert context and "건축물대장 없이 검토하기로 선택" in context
+    assert "리포트 보류" not in context and "정확한 호수 필요" not in context
+    # 모델은 고객 대신 답하거나 판정을 만들 수 없다.
+    result = await domain.evaluate_rules_impl(
+        session_id=sid,
+        judgment_values={"wall_type": "NON_LOAD_BEARING", "floor_count": 1},
+        run_context=domain.RunContext(),
+    )
+    assert result["error_code"] == "REVIEW_INCOMPLETE"
+    values = {
+        "boundary": "inner",
+        "floor": "12",
+        "sprinkler": "no",
+        "window": "open",
+        "stairs": "one",
+        "escape": "yes",
+    }
+    text = (
+        "창호 실내와 발코니 사이 · 세대 층 12층 · 스프링클러 아니요 · 바깥 창 열리는 창"
+        " · 계단실 한 곳 · 대피공간·경량칸막이 있어요\n이 내용으로 리포트를 만들어 주세요."
+    )
+    _, answers = await submit(
+        args, text, {"review": {"revision": form["revision"], "answers": values}}
+    )
+    assert "건축물대장은 확인하지 않았어요" in answers[0]["content"]
+    card = answers[0]["ui_components"][0]["elements"]["j"]["props"]
+    assert card["rule_backed"] is True
+    assert card["risks"] == [review.REGISTER_UNCHECKED_NOTE]
+    assert (
+        review.REGISTER_UNCHECKED_NOTE
+        in db.sessions[sid]["rule_eval_result"]["additional_checks"]
+    )
+    report = await sessions.get_session_report(sid, owner)
+    assert (
+        review.REGISTER_UNCHECKED_NOTE in report.rule_eval_result["additional_checks"]
+    )
+    # 세대수를 모르므로 동의서 대행료를 추정하지 않는다.
+    consent = {i["code"]: i for i in report.estimate["items"]}["RESIDENT_CONSENT"]
+    assert "179세대" not in str(consent)
+    # 호수를 입력하면 건너뛰기 선택과 대장 없이 낸 판정이 함께 사라진다.
+    await submit(args, UNIT_TEXT, unit_meta(skipped, unit_ho="1203"))
+    entered = await main_flow.get_session_address(sid)
+    assert entered["unit_ho"] == "1203"
+    assert not unit_address.register_skipped(entered)
+    home_check.create_home_check.assert_awaited_once()
+    later = await sessions.get_session(sid, owner)
+    assert not later.has_report and later.review_form["status"] == "pending"
+
+
+async def test_skip_is_refused_while_a_register_is_being_checked(monkeypatch):
+    db, args, sid, owner, address, row = await staged(monkeypatch)
+    await submit(args, LINE_TEXT, unit_meta(address, unit_line="03"))
+    await select_plan(args)
+    saved = await main_flow.get_session_address(sid)
+    await submit(args, UNIT_TEXT, unit_meta(saved, unit_ho="1203"))
+    await asyncio.sleep(0)
+    current = await main_flow.get_session_address(sid)
+    assert (await sessions.get_session(sid, owner)).review_form["status"] == "pending"
+    _, answers = await submit(args, SKIP_REGISTER, skip_meta(current))
+    assert "건너뛸 수 없어요" in answers[0]["content"]
+    assert not unit_address.register_skipped(await main_flow.get_session_address(sid))
+    # 확인한 대장이 있으면 대장이 우선한다.
+    finish(row)
+    form = (await sessions.get_session(sid, owner)).review_form
+    assert form["status"] == "questions" and form["register_unchecked"] is False
+    assert form["floor"] == 12
+
+
+async def test_skip_without_any_address_keeps_the_uploaded_plan(monkeypatch):
+    db, args = await setup_session(monkeypatch)
+    sid = args["session_id"]
+    owner = SimpleNamespace(user_id=args["owner_user_id"], is_anonymous=True)
+    aid = await select_plan(args, suffix=".jpg", folder="")
+    assert (await sessions.get_session(sid, owner)).review_form["status"] == "unit"
+    # 주소가 없는데 리비전을 보내면(다른 화면의 버튼) 받지 않는다.
+    _, answers = await submit(args, SKIP_REGISTER, skip_meta(address_revision="a" * 64))
+    assert "주소가 바뀌었어요" in answers[0]["content"]
+    assert not await main_flow.get_session_address(sid)
+    await submit(args, SKIP_REGISTER, skip_meta())
+    assert unit_address.register_skipped(await main_flow.get_session_address(sid))
+    view = await sessions.get_session(sid, owner)
+    assert view.selected_floorplan_asset_id == aid
+    assert view.review_form["status"] == "questions"
+    assert view.review_form["register_unchecked"] is True
