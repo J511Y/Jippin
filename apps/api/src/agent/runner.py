@@ -375,6 +375,7 @@ async def _translate_message(
     text, marked = followups.split_marker(_message_text(getattr(msg, "content", "")))
     msg_type = getattr(msg, "type", None)
     has_text = bool(text) and msg_type in (None, "ai", "AIMessageChunk", "assistant")
+    written = text  # 걸러내기 전 글 — id 없는 메시지의 안정 id 는 이것으로 만든다.
     if has_text:
         # 다른 문자 체계의 글자가 섞인 문장은 고객에게 보내지 않는다. 글 자체는 PII 일 수
         # 있어 남기지 않고 걸러낸 문자 체계 이름만 기록한다.
@@ -397,7 +398,9 @@ async def _translate_message(
     if has_text:
         msg_id = getattr(msg, "id", None)
         yield AssistantMessage(
-            lc_message_id=(str(msg_id) if msg_id else _stable_lc_id("assistant", text)),
+            lc_message_id=(
+                str(msg_id) if msg_id else _stable_lc_id("assistant", written)
+            ),
             content=text,
             role="assistant",
             # 표식 줄이 기본 경로다. 검증은 런너가 고객 질문과 함께 한 번 더 한다.
@@ -1049,6 +1052,12 @@ class AgentRunner:
                     )
                 elif isinstance(sig, AssistantMessage):
                     ui, snapshot = await self._drain_ui()
+                    if sig.content == script_guard.FALLBACK and (
+                        ui or snapshot is not None
+                    ):
+                        # 카드가 답을 대신한다 — 쓸 수 있는 카드 위에 "다시 보내 주세요"를
+                        # 얹지 않는다(글 없는 카드 메시지는 _flush_pending_ui 와 같은 꼴).
+                        sig.content = ""
                     sig.ui_components = ui
                     sig.judgment_snapshot = snapshot
                     # 카드·상담 전환이 함께 뜨거나 고객에게 되묻는 답변에는 붙이지 않는다.

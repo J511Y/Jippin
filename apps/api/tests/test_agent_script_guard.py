@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import json
+import time
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -20,6 +22,7 @@ from tests._main_flow_db_fake import FakeMainFlowDb, install_main_flow_fake
 
 GARBLED = "아래에서 우리 집 주소를 선택해 주세요. адрес തിരഞ്ഞെടումը?"
 CLEAN = "아래에서 우리 집 주소를 선택해 주세요."
+S = "адрес"
 
 
 @pytest.fixture
@@ -33,13 +36,17 @@ def test_production_sentence_loses_only_the_garbled_part() -> None:
     assert removed == {"CYRILLIC", "MALAYALAM", "ARMENIAN"}
 
 
-def test_whole_sentence_goes_so_a_lost_word_cannot_flip_the_meaning() -> None:
+def test_line_is_cut_before_the_stray_letter_so_meaning_cannot_flip() -> None:
     # 글자만 지우면 "이 벽은 철거하면 돼요."가 남는다 — 뜻이 뒤집힌 안내는 내보내지 않는다.
+    # 잘못 섞인 글자 뒤는 믿지 않고, 그 앞에서 온전히 끝난 문장까지만 남긴다.
     text = (
         "이 벽은 내력벽 후보예요. 이 벽은 철거하면 нельзя 돼요. 전문가 확인이 필요해요."
     )
-    cleaned, _ = script_guard.clean(text)
-    assert cleaned == "이 벽은 내력벽 후보예요. 전문가 확인이 필요해요."
+    assert script_guard.clean(text)[0] == "이 벽은 내력벽 후보예요."
+    # 인용문 뒤의 부정("…라고 단정할 수는 없어요")이 빠진 문장을 남기지 않는다.
+    assert (
+        script_guard.clean(f"“철거해도 됩니다.” 라고 단정할 수는 없어요 {S}.")[0] == ""
+    )
 
 
 @pytest.mark.parametrize(
@@ -53,6 +60,8 @@ def test_whole_sentence_goes_so_a_lost_word_cannot_flip_the_meaning() -> None:
         # 이모지에 붙는 보이지 않는 선택 부호·키캡 부호는 다른 문자가 아니다.
         "⚠️ 확인 전에는 철거하지 마세요. 1️⃣ 도면 2️⃣ 동의서 ✔️ 준비 끝이에요.",
         "㈜신한이너텍, 20㎡, 3ℓ, 5µm, No. 3, 1½ 배예요.",
+        # 위첨자·장음 부호 같은 꾸밈 글자는 홀로 문자 체계를 말해 주지 않는다.
+        "xⁿ 은 거듭제곱이에요. ˇ 표시와 ー 는 그대로예요.",
     ],
 )
 def test_ordinary_korean_answers_are_returned_untouched(text: str) -> None:
@@ -61,21 +70,69 @@ def test_ordinary_korean_answers_are_returned_untouched(text: str) -> None:
     assert "".join(stream.feed(char) for char in text) == text
 
 
-def test_list_item_and_bold_sentence_leave_no_debris() -> None:
-    listed = "준비할 것:\n1. 도면 адрес\n2. 동의서\n- 사진 ภาษาไทย\n- 계약서"
-    assert script_guard.clean(listed)[0] == "준비할 것:\n2. 동의서\n- 계약서"
-    assert (
-        script_guard.clean("**중요 адрес.** 다음 문장이에요.")[0] == "다음 문장이에요."
-    )
-    # 낱자 기호는 두고, 낱말로 이어진 그리스 문자는 거른다.
-    assert (
-        script_guard.clean("주소 διεύθυνση 를 골라 주세요. 다음이에요.")[0]
-        == "다음이에요."
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # 목록 번호·머리표·약어·날짜의 점은 문장 끝이 아니다 — 조각을 남기지 않는다.
+        (f"**1. 도면 준비** {S}\n평면도를 준비해요.", "평면도를 준비해요."),
+        (f"### 1. 도면 {S}\n평면도를 준비해요.", "평면도를 준비해요."),
+        (f"가. 도면 {S}\n나. 동의서", "나. 동의서"),
+        (f"Q. 확장도 되나요?\nA. 네, 가능해요 {S}", "Q. 확장도 되나요?"),
+        (f"1단계. 도면 {S}\n2단계. 동의서", "2단계. 동의서"),
+        (f"2026. 12. 24. 까지 {S} 접수해 주세요.", ""),
+        (f"대표 전화(Tel. 02-749-7405 {S})로 연락해 주세요.", ""),
+        (f"1. 도면 {S}. 관리사무소에서 받을 수 있어요.\n2. 동의서", "2. 동의서"),
+        (
+            "준비할 것:\n1. 도면 адрес\n2. 동의서\n- 사진 ภาษาไทย\n- 계약서",
+            "준비할 것:\n2. 동의서\n- 계약서",
+        ),
+        # 굵게·괄호·따옴표가 열린 채 끝나지 않는다.
+        (
+            f"**이 벽은 내력벽이에요. 철거하면 {S} 안 돼요.** 다음 문장이에요.",
+            "**이 벽은 내력벽이에요.**",
+        ),
+        (
+            f"철거할 수 있어요. (단, 내력벽이면 안 돼요. {S} 확인하세요.) 끝이에요.",
+            "철거할 수 있어요.",
+        ),
+        (f"상담원이 “가능해요. {S} 하지만 확인이 필요해요.”라고 했어요.", ""),
+        (f"**중요 {S}.** 다음 문장이에요.", ""),
+        # 이모지로 끝난 문장, 공백 없이 붙은 잡음.
+        (f"안녕하세요!😊 주소를 {S} 선택해 주세요.", "안녕하세요!😊"),
+        (f"주소를 선택해 주세요.{S}", "주소를 선택해 주세요."),
+        # 표의 행은 중간에서 자르지 않는다.
+        (
+            f"| 항목 | 내용 |\n|---|---|\n| 가능해요. {S} | 네 |\n| 비용 | 33만원 |",
+            "| 항목 | 내용 |\n|---|---|\n| 비용 | 33만원 |",
+        ),
+        # 줄을 뺀 자리에 빈 줄이 겹치지 않는다.
+        (
+            f"문단 하나예요.\n\n{S} 문단\n\n문단 셋이에요.",
+            "문단 하나예요.\n\n문단 셋이에요.",
+        ),
+        # 낱자 기호는 두고, 낱말로 이어진 그리스 문자는 거른다. 반각 가나도 거른다.
+        ("주소 διεύθυνση 를 골라 주세요. 다음이에요.", ""),
+        ("주소를 선택해 주세요. ｱﾄﾞﾚｽ ｾﾝﾀｸ?", "주소를 선택해 주세요."),
+    ],
+)
+def test_no_fragment_or_open_markup_is_left_behind(text: str, expected: str) -> None:
+    assert script_guard.clean(text)[0] == expected
+
+
+def test_untouched_lines_keep_their_indentation_and_line_breaks() -> None:
+    nested = "1. 준비\n   - 평면도\n   - 단면도\n2. 신청\n    - 구청 방문"
+    assert script_guard.clean(f"{nested}\n\n{S} 끝.")[0] == nested
+    # 마크다운 줄바꿈(줄 끝 공백 두 칸)도 그대로 둔다.
+    assert script_guard.clean(f"첫째 줄  \n둘째 줄  \n{S} 셋째 줄")[0] == (
+        "첫째 줄  \n둘째 줄"
     )
 
 
 def test_customer_language_is_respected() -> None:
-    russian = "Да, это возможно. Нужно разрешение (행위허가)."
+    russian = (
+        "Да, это возможно. Нужно разрешение (행위허가). "
+        "Потом подайте заявление в районную администрацию."
+    )
     asked_in_russian = script_guard.guard_for("Можно ли снести стену?")
     assert script_guard.clean(russian, asked_in_russian) == (russian, frozenset())
     # 고객이 직접 쓴 낱말을 되받아 설명하는 답.
@@ -84,17 +141,54 @@ def test_customer_language_is_respected() -> None:
         script_guard.clean(quoted, script_guard.guard_for("'ремонт'이 뭐예요?"))[0]
         == quoted
     )
-    # 한글이 없는 질문(영어·버튼)에는 언어를 알 수 없다 — 한글보다 적게 섞인 문자만 거른다.
+    # 한글이 없는 질문(영어·버튼)에는 언어를 알 수 없다 — 답변을 이루는 문자는 두고
+    # 그보다 적게 섞인 문자만 거른다.
     no_hangul = script_guard.guard_for("ok")
     assert script_guard.clean(russian, no_hangul)[0] == russian
     assert script_guard.clean(GARBLED, no_hangul)[0] == CLEAN
+    english = f"You need a permit before removing the wall. {S} തിരഞ്ഞെടുക്കുക"
+    assert script_guard.has_stray(english)
+    assert S not in script_guard.clean(english, no_hangul)[0]
 
 
-def test_stream_hides_from_the_stray_letter_to_the_sentence_end() -> None:
+def test_foreign_answer_is_not_wiped_by_a_korean_address_or_kana() -> None:
+    # 러시아어로 대화하던 고객이 주소만 한글로 보냈다 — 답변을 지우고 "다시 보내 주세요"를
+    # 되풀이하지 않는다.
+    russian = (
+        "Да, это возможно. Нужно разрешение (행위허가). "
+        "Потом подайте заявление в районную администрацию."
+    )
+    address = script_guard.guard_for("송파구 올림픽로 435 파크리오 101동 1502호")
+    assert script_guard.clean(russian, address) == (russian, frozenset())
+    # 다만 한국어로 물은 고객에게는 답 첫머리의 잡음도 스트리밍으로 내보내지 않는다.
+    assert script_guard.StreamFilter(address).feed("адрес выберите?") == ""
+    no_hangul = script_guard.StreamFilter(script_guard.guard_for("ok"))
+    assert "".join(no_hangul.feed(char) for char in russian) == russian
+    # 짧은 한국어 답에 붙은 잡음은 답변의 언어로 보지 않는다.
+    assert script_guard.clean(GARBLED, address)[0] == CLEAN
+    # 히라가나·가타카나·장음 부호는 한 문자 체계다.
+    japanese = "はい、可能です。ただしリフォームの前に行為許可(행위허가)が必要です。"
+    for question in ("壁を撤去できますか?", "ベランダの壁を撤去できますか?"):
+        guard = script_guard.guard_for(question)
+        assert script_guard.clean(japanese, guard) == (japanese, frozenset())
+
+
+def test_long_runs_do_not_stall_the_event_loop() -> None:
+    started = time.perf_counter()
+    for text in (
+        "가" + "." * 40000 + "가 " + S,
+        "가" + " " * 40000 + "나\n" + S,
+        "이 벽은 내력벽이에요. " * 3000 + S,
+    ):
+        script_guard.clean(text)
+    assert time.perf_counter() - started < 2
+
+
+def test_stream_hides_from_the_stray_letter_to_the_line_end() -> None:
     stream = script_guard.StreamFilter()
     text = GARBLED + " 다음 안내예요.\n둘째 줄 адрес\n셋째 줄이에요."
     shown = "".join(stream.feed(text[i : i + 3]) for i in range(0, len(text), 3))
-    assert shown == CLEAN + " 다음 안내예요.\n둘째 줄 \n셋째 줄이에요."
+    assert shown == CLEAN + " \n둘째 줄 \n셋째 줄이에요."
     stream.reset()
     assert stream.feed("새 답변이에요.") == "새 답변이에요."
 
@@ -162,9 +256,23 @@ async def test_garbled_text_beside_a_tool_call_is_dropped_without_a_placeholder(
     assert not [s for s in signals if isinstance(s, AssistantMessage)]
 
 
-async def test_runner_stores_and_sends_only_the_cleaned_answer(
-    fake: FakeMainFlowDb,
-) -> None:
+class _Agent:
+    def __init__(self, content: str) -> None:
+        self._content = content
+
+    def astream(self, payload: Any, config: Any = None, stream_mode: Any = None):
+        return _aiter(
+            [
+                (
+                    "messages",
+                    (SimpleNamespace(content=self._content, tool_calls=None), {}),
+                ),
+                ("updates", {"agent": {"messages": [_answer(self._content)]}}),
+            ]
+        )
+
+
+async def _run(fake: FakeMainFlowDb, content: str, *, ui: list[dict[str, Any]]):
     owner = uuid.uuid4()
     session = await main_flow.create_session(
         user_id=owner, is_anonymous_owner=False, judgment_schema_version=None
@@ -172,19 +280,10 @@ async def test_runner_stores_and_sends_only_the_cleaned_answer(
     run = await main_flow.create_agent_run(
         session_id=session["id"], owner_user_id=owner, model="openai:gpt-5.6-luna"
     )
-
-    class _Agent:
-        def astream(self, payload: Any, config: Any = None, stream_mode: Any = None):
-            return _aiter(
-                [
-                    (
-                        "messages",
-                        (SimpleNamespace(content=GARBLED, tool_calls=None), {}),
-                    ),
-                    ("updates", {"agent": {"messages": [_answer(GARBLED)]}}),
-                ]
-            )
-
+    if ui:
+        await main_flow.append_pending_ui(
+            run_id=run["id"], components=ui, snapshot=None
+        )
     runner = AgentRunner(
         session_id=session["id"],
         owner_user_id=owner,
@@ -194,14 +293,33 @@ async def test_runner_stores_and_sends_only_the_cleaned_answer(
     frames = [
         frame
         async for frame in runner.stream(
-            user_message="주소 찾아 주세요", agent=_Agent()
+            user_message="주소 찾아 주세요", agent=_Agent(content)
         )
     ]
-    sent = "".join(frames)
-    assert "адрес" not in sent and "തി" not in sent
     stored = [
-        row["content"]
+        row
         for row in fake.chat_messages.values()
         if row["session_id"] == session["id"] and row["role"] == "assistant"
     ]
-    assert stored == [CLEAN]
+    return "".join(frames), stored
+
+
+async def test_runner_stores_and_sends_only_the_cleaned_answer(
+    fake: FakeMainFlowDb,
+) -> None:
+    sent, stored = await _run(fake, GARBLED, ui=[])
+    assert "адрес" not in sent and "തി" not in sent
+    assert [row["content"] for row in stored] == [CLEAN]
+
+
+async def test_card_stands_in_for_a_fully_garbled_answer(
+    fake: FakeMainFlowDb,
+) -> None:
+    # 쓸 수 있는 카드 위에 "같은 질문을 한 번 더 보내 주세요"를 얹지 않는다.
+    sent, stored = await _run(fake, "адрес выберите?", ui=[{"kind": "result"}])
+    assert "адрес" not in sent
+    assert json.dumps(script_guard.FALLBACK)[1:-1] not in sent
+    assert script_guard.FALLBACK not in sent
+    (row,) = stored
+    assert row["content"] == ""
+    assert row["ui_components"] == [{"kind": "result"}]
