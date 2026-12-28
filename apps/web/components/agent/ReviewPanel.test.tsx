@@ -278,6 +278,9 @@ describe('대장 확인과 선택 부위 검토', () => {
     expect(document.activeElement).toBe(floor);
     expect(floor.getAttribute('aria-describedby')).toContain(screen.getByRole('alert').id);
     fireEvent.change(floor,{target:{value:'2'}});
+    // 입력한 호수(1203호)와 층이 다르면 막지 않고 한 번만 되묻는다. 같은 값을 다시 내면 받는다.
+    choose('다음');
+    expect(screen.getByRole('alert').textContent).toBe('입력한 호수는 12층으로 보여요. 2층이 맞으면 다음을 한 번 더 눌러 주세요.');
     choose('다음'); choose('아니요'); choose('리포트 만들기');
     expect(send).toHaveBeenCalledWith(expect.stringContaining('세대 층 2층'),expect.any(Function),
       {review:{revision:'where',answers:{boundary:'inner',floor:'2',sprinkler:'no'}}});
@@ -287,7 +290,11 @@ describe('대장 확인과 선택 부위 검토', () => {
 describe('지금 필요한 질문', () => {
   it('보기만 바꿀 때는 보내지 않고, 빈 답에는 포커스와 안내를 놓는다', () => {
     render(panel(form));
-    expect(screen.getByRole('progressbar').getAttribute('max')).toBe('5');
+    // 남은 질문 수가 답에 따라 달라질 때는 '최대 5' 같은 상한을 분모나 막대로 보여 주지 않는다.
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(screen.getByText('질문 1')).toBeTruthy();
+    expect(screen.queryByText(/최대/)).toBeNull();
+    expect(screen.getByText('답에 따라 질문이 줄어들 수 있어요')).toBeTruthy();
     choose('다음');
     expect(document.activeElement).toBe(screen.getByRole('radio', { name: '실내와 발코니 사이' }));
     expect(screen.getByRole('alert').textContent).toContain('골라');
@@ -436,5 +443,49 @@ describe('지금 필요한 질문', () => {
     expect(screen.getByText('없음')).toBeTruthy();
     expect(screen.getByText('세대수').nextElementSibling?.textContent).toBe('미확인');
     expect(screen.queryByText('이 동 세대수')).toBeNull();
+  });
+});
+
+describe('벽과 창호를 함께 골랐을 때의 보류', () => {
+  const judgment_schema = {
+    wall_objects: [{ id: 'w1', wall_type: 'LOAD_BEARING' }], window_objects: [{ id: 'win1' }],
+    selected_walls: ['w1'], selected_windows: ['win1']
+  };
+
+  it('어느 대상이 왜 보류인지, 나머지는 검토할 수 있는지 보여 준다', () => {
+    render(panel({
+      status: 'hold', message: '선택한 벽(거실과 주방 사이)은 구조를 전문가와 확인해야 해요.',
+      held_targets: [{ kind: 'wall', region_id: 'w1', reason: '내력벽 후보예요', location: '거실과 주방 사이' }],
+      reviewable_targets: [{ kind: 'window', region_id: 'win1' }]
+    }, { judgment_schema }));
+    const held = screen.getByText('전문가 확인이 필요한 곳').parentElement!;
+    const rows = [...held.querySelectorAll('li')].map((li) => li.textContent);
+    expect(rows).toEqual([
+      '1거실과 주방 사이 · 내력벽 후보예요',
+      '2창호 · 위 벽을 선택에서 빼고 다시 제출하면 바로 검토해요'
+    ]);
+    expect(screen.getByText('지금 검토할 수 있는 곳')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /전문가/ })).toBeTruthy();
+  });
+
+  it('목록이 없는 구 서버의 보류는 안내 문구만 보여 준다', () => {
+    render(panel({ status: 'hold', message: '선택한 벽의 구조를 전문가와 확인해 주세요.' }, { judgment_schema }));
+    expect(screen.getByText('선택한 벽의 구조를 전문가와 확인해 주세요.')).toBeTruthy();
+    expect(screen.queryByText('전문가 확인이 필요한 곳')).toBeNull();
+  });
+});
+
+describe('서버가 보낸 층 범위', () => {
+  it('범위를 벗어나면 서버와 같은 문구로 알린다', () => {
+    render(panel({ ...form, floor: null, questions: [
+      { key: 'floor', label: '세대 층', title: '몇 층인가요?', when: {}, options: [], min: 1, max: 90 }
+    ] }, { address: { road_address: '가상로 10' } }));
+    fireEvent.change(screen.getByLabelText('세대 층'), { target: { value: '99' } });
+    choose('다음');
+    expect(screen.getByRole('alert').textContent)
+      .toBe('층수는 1부터 90 사이 숫자로 입력해 주세요. 지하층이거나 층을 모르면 ‘잘 모르겠어요’를 골라 주세요.');
+    choose('다음');
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(send).not.toHaveBeenCalled();
   });
 });

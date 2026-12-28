@@ -113,3 +113,35 @@ describe('턴별 작업 내역', () => {
     expect(container.querySelector('[aria-live="polite"]')).toBeTruthy();
   });
 });
+
+describe('도면 분석을 기다리는 동안', () => {
+  it('보통 걸리는 시간과 지난 시간을 함께 보여 준다', () => {
+    const step: ChatActivityStep = {
+      id: 'seg', status: 'started', text: '도면에서 벽과 공간을 찾고 있어요',
+      wait: { startedAt: Date.now() - 20_000, retry: false }
+    };
+    const { container } = render(<ActivitySteps steps={[step]} streaming current />);
+    expect(screen.getByText('보통 1분 안팎 걸려요.')).toBeTruthy();
+    expect(container.querySelector('.chat-wait progress')).toBeTruthy();
+    // 매초 바뀌는 숫자는 읽어 주지 않는다.
+    expect(container.querySelector('.chat-wait__time')?.getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('다시 시도 중이면 그 사실을 알린다', () => {
+    const step: ChatActivityStep = {
+      id: 'seg', status: 'started', text: '분석이 오래 걸려 한 번 더 시도하고 있어요',
+      wait: { startedAt: Date.now(), retry: true }
+    };
+    const { container } = render(<ActivitySteps steps={[step]} streaming current />);
+    expect(screen.getByText('분석이 오래 걸려 한 번 더 시도하고 있어요')).toBeTruthy();
+    expect(screen.getByText('처음 분석이 길어져 한 번 더 하고 있어요. 보통 1분 안팎 걸려요.')).toBeTruthy();
+    expect(container.querySelector('.chat-wait')?.hasAttribute('data-retry')).toBe(true);
+  });
+
+  it('끝난 단계에는 대기 안내를 남기지 않는다', () => {
+    const { container } = render(<ActivitySteps steps={[{
+      id: 'seg', status: 'succeeded', text: '도면 분석을 마쳤어요', wait: { startedAt: 0, retry: true }
+    }]} />);
+    expect(container.querySelector('.chat-wait')).toBeNull();
+  });
+});

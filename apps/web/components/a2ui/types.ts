@@ -35,6 +35,8 @@ export type ChatActivityStep = {
   text: string;
   /** 현재 탭의 실패한 분석에만 붙이는 일치 확인용 값. SSE나 대화 이력에 기록하지 않는다. */
   analysisAssetId?: string;
+  /** 진행 중인 도면 분석에만 붙는다. 예상 시간·경과·재시도 안내에 쓴다. 기록하지 않는다. */
+  wait?: { startedAt: number; retry: boolean };
 };
 
 /**

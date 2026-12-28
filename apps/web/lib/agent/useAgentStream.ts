@@ -23,9 +23,10 @@ import { ensureAnonymousSession } from '@/lib/leads/ensure-anonymous-session';
 import type { WorkAddressChoice } from '@/lib/sessions/work-floorplans';
 import { createClient } from '@/lib/supabase/client';
 
+import { dropSupersededFailures, failedBefore, isRetryNotice } from './activity';
 import { createReplyControl } from './reply-control';
 import { parseSseFrame, splitSseBuffer, type AgentSseEvent } from './sse';
-import { toolDisplay, toolStepText } from './tool-labels';
+import { ANALYSIS_TOOL, toolDisplay, toolRetryText, toolStepText } from './tool-labels';
 
 export type AgentStreamStatus = 'idle' | 'streaming' | 'done' | 'error';
 type HistoryState = 'loading' | 'ready' | 'failed';
@@ -261,7 +262,7 @@ function suggestedQuestions(value: unknown): string[] | undefined {
 // 단계는 버린다 — 새로고침 전후에 같은 줄이 보이게 하는 유일한 변환 지점이다.
 function savedActivity(steps: HistoryItem['activity']): ChatActivityStep[] | undefined {
   if (!Array.isArray(steps)) return undefined;
-  const shown: ChatActivityStep[] = [];
+  const shown: (ChatActivityStep & { tool: string })[] = [];
   for (const step of steps) {
     if (!step || typeof step.tool !== 'string' || toolDisplay(step.tool).hidden) continue;
     const status = step.status === 'succeeded' ? 'succeeded' : 'failed';
@@ -269,9 +270,13 @@ function savedActivity(steps: HistoryItem['activity']): ChatActivityStep[] | und
       id: typeof step.id === 'string' ? step.id : `${step.tool}-${shown.length}`,
       status,
       text: toolStepText(step.tool, status),
+      tool: step.tool,
     });
   }
-  return shown.length > 0 ? shown : undefined;
+  // 다시 시도해 끝난 작업의 옛 실패는 새로고침 뒤에도 남기지 않는다(#retry-clears-failure).
+  const kept = dropSupersededFailures(shown, (step) => step.tool)
+    .map(({ id, status, text }): ChatActivityStep => ({ id, status, text }));
+  return kept.length > 0 ? kept : undefined;
 }
 
 // 영속된 transcript(`GET /agent/messages`)를 ChatMessage 로 변환한다. 실패는 null.
@@ -428,6 +433,8 @@ export interface ToolActivityStep {
   text: string;
   /** 서버가 결과를 알려 주기 전에 연결이 끝나 화면이 실패로 둔 단계. 기록으로 남기지 않는다. */
   unconfirmed?: boolean;
+  /** 오래 걸리는 도면 분석의 진행 표시용. 시작 시각과, 한 번 실패한 뒤의 재시도인지. */
+  wait?: { startedAt: number; retry: boolean };
 }
 
 type ToolStepStatusValue = 'started' | 'succeeded' | 'failed';
@@ -867,15 +874,31 @@ export function useAgentStream(
                   const existing = prev.find(
                     (s) => s.toolName === ev.tool_name && s.status === 'started',
                   );
+                  // 이번 턴에서 실패한 같은 작업을 다시 시작한 것이면 그 실패 줄을 '다시
+                  // 시도 중'으로 바꾼다 — 실패 표시 옆에서 말없이 다시 도는 것처럼 보이지 않게.
+                  const failed = existing
+                    ? undefined
+                    : prev.findLast((s) => s.toolName === ev.tool_name && s.status === 'failed');
+                  // 서버가 시간 초과 뒤 스스로 다시 시도할 때는 실패 없이 진행 안내만 온다.
+                  const autoRetry = isRetryNotice(ev.summary);
+                  const retry = autoRetry || (existing
+                    ? existing.wait?.retry === true
+                    : failedBefore(prev, (s) => s.toolName, ev.tool_name));
+                  const said = typeof ev.summary === 'string' && ev.summary.trim() !== '';
                   const step: ToolActivityStep = {
-                    id: existing ? existing.id : uid(),
+                    id: existing ? existing.id : failed ? failed.id : uid(),
                     toolName: ev.tool_name,
                     status: 'started',
-                    text,
+                    text: retry && !said ? toolRetryText(ev.tool_name) : text,
+                    ...(ev.tool_name === ANALYSIS_TOOL
+                      ? { wait: { startedAt: existing?.wait?.startedAt ?? Date.now(), retry } }
+                      : {}),
                   };
+                  if (retry) setToolActivity(step.text);
+                  const replaced = existing ?? failed;
                   setActivitySynced(
-                    existing
-                      ? prev.map((s) => (s === existing ? step : s))
+                    replaced
+                      ? prev.map((s) => (s === replaced ? step : s))
                       : [...prev, step],
                   );
                 } else {
@@ -888,15 +911,19 @@ export function useAgentStream(
                       break;
                     }
                   }
+                  const next: ToolActivityStep[] = target
+                    ? prev.map((s) =>
+                        s === target
+                          ? { id: target.id, toolName: target.toolName, status: ev.status, text }
+                          : s,
+                      )
+                    : [
+                        ...prev,
+                        { id: uid(), toolName: ev.tool_name, status: ev.status, text },
+                      ];
+                  // 다시 시도해 끝났으면 앞선 실패 줄을 지운다(#retry-clears-failure).
                   setActivitySynced(
-                    target
-                      ? prev.map((s) =>
-                          s === target ? { ...target, status: ev.status, text } : s,
-                        )
-                      : [
-                          ...prev,
-                          { id: uid(), toolName: ev.tool_name, status: ev.status, text },
-                        ],
+                    ev.status === 'succeeded' ? dropSupersededFailures(next, (s) => s.toolName) : next,
                   );
                 }
               }

@@ -9,7 +9,7 @@
  * activeId 가 있으면 곧장 대화 레이아웃(Conversation)을 마운트한다.
  */
 
-import { ActionIcon, Alert, Box, Button, Group, Loader, Stack, Text } from '@mantine/core';
+import { Alert, Box, Button, Group, Loader, Stack, Text } from '@mantine/core';
 import { useFocusTrap } from '@mantine/hooks';
 import {
   IconAlertTriangle,
@@ -22,8 +22,10 @@ import {
 import Link from 'next/link';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
+import { FloorplanRequestCard } from '@/components/a2ui/cards/FloorplanRequestCard';
 import { a2uiRootType, awaitingAddressPick } from '@/components/a2ui/presentation';
-import { ChatActionsProvider, isSessionSnapshot, type SelectionDraft } from '@/components/agent/chat-actions';
+import { ChatActionsProvider, CurrentAssistantTurn, isSessionSnapshot, type SelectionDraft } from '@/components/agent/chat-actions';
+import { followAfterScroll, followTop, isNearEnd, type ScrollView } from '@/lib/agent/chat-scroll';
 import { trackPrecheckSessionStart } from '@/lib/analytics/sessions-funnel';
 import { ensureAnonymousSession } from '@/lib/leads/ensure-anonymous-session';
 import { useAgentStream } from '@/lib/agent/useAgentStream';
@@ -31,18 +33,23 @@ import { createSession, getSession, warmupSegmentation, type SessionResponse } f
 import type { WorkAddressChoice } from '@/lib/sessions/work-floorplans';
 import { USAGE_GUIDE_URLS } from '@/lib/site';
 
+import { ChatLegal } from './ChatLegal';
 import { MessageComposer } from './MessageComposer';
 import { MessageThread } from './MessageThread';
 import { PlanAddressLookup } from './PlanAddressLookup';
 import { planLineOf } from './ConversationContext';
 import { FollowUpQuestions } from './FollowUpQuestions';
 import { ReviewPanel } from './ReviewPanel';
+import { useBackToClose } from './useBackToClose';
 
 const AGENT_ENABLED = process.env.NEXT_PUBLIC_AGENT_ENABLED === 'true';
 
-/** draft는 화면에만 복원하며 주소 선택 메시지나 분석 요청에는 포함하지 않는다. */
-type FirstMessage = { text: string; choice?: WorkAddressChoice; draft?: string };
-type Entry = 'example' | 'typed' | 'address';
+/**
+ * draft는 화면에만 복원하며 주소 선택 메시지나 분석 요청에는 포함하지 않는다.
+ * text 가 없으면 보낼 말 없이 시작한 것이다 — 평면도부터 올리는 경우(upload).
+ */
+type FirstMessage = { text?: string; choice?: WorkAddressChoice; draft?: string; upload?: boolean };
+type Entry = 'example' | 'typed' | 'address' | 'upload';
 
 const EXAMPLE_QUESTIONS = [
   '발코니를 확장하고 싶어요',
@@ -56,6 +63,22 @@ const WARMUP_KEEPALIVE_INTERVAL_MS = 10 * 60 * 1000;
 
 function restoreChatViewport() {
   if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'instant' });
+}
+
+/**
+ * 방금 도착한 질문·결과 카드. 대화 끝에만 맞추면 화면보다 긴 카드는 머리가 잘리므로
+ * 따라갈 때 이 카드의 머리를 기준으로 삼는다.
+ */
+function arrivalOf(column: HTMLElement | null, scroll: HTMLElement) {
+  if (!column) return null;
+  let el: HTMLElement | undefined;
+  for (const mark of column.querySelectorAll<HTMLElement>('[data-current-tools], [data-arrival]')) {
+    if (mark.offsetHeight > 0) el = mark;
+  }
+  if (!el) return null;
+  // 답변 글이 흐르는 동안에는 글의 끝을 따른다.
+  if (column.querySelector('[data-streaming]')) return null;
+  return { el, top: el.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop };
 }
 
 /** 활성 세션의 대화 레이아웃 — useAgentStream 을 소비한다. key={sessionId} 로 마운트. */
@@ -85,6 +108,13 @@ function Conversation({
     assetId: sessionRow?.selected_floorplan_asset_id
   });
   const hasConsultation = sessionRow?.status === 'handoff';
+  // 평면도를 바로 올리는 길. 에이전트가 주소부터 묻는 흐름을 기다리지 않아도 된다.
+  // 도면이 붙으면 닫는다 — 그 뒤의 교체는 대화의 도면 카드가 맡는다.
+  // 연 시점의 대화 길이를 적어 두고, 그 뒤로 대화가 이어지면(첨부 후 분석 요청 포함) 거둔다.
+  const [uploadEntry, setUploadEntry] = useState<number | null>(pendingFirstMessage?.upload ? 0 : null);
+  const canAttach = sessionRow?.selected_floorplan_asset_id === null && !sessionRow.floorplan_needs_refresh &&
+    !hasConsultation && !sessionRow.has_report;
+  const showUpload = uploadEntry === messages.length && !!sessionRow && !hasConsultation && !sessionRow.has_report;
   const [reviewSync, setReviewSync] = useState<'current' | 'waiting' | 'failed'>('current');
   const floorplanReplaced = sessionRow ? sessionRow.floorplan_replaced === true : undefined;
   const selectedFloorplanAssetId = sessionRow?.selected_floorplan_asset_id;
@@ -108,21 +138,36 @@ function Conversation({
   // 리포트는 대화 스크롤과 독립적으로 유지한다. 맨 아래로 이동하는 버튼만 스크롤을 따른다.
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const columnRef = useRef<HTMLDivElement | null>(null);
+  // 모바일에서 대화 아래에 두는 사업자·법적 고지. 대화의 '끝'에는 넣지 않는다.
+  const legalRef = useRef<HTMLDivElement | null>(null);
   const following = useRef(true);
+  // 우리가 마지막으로 옮겨 둔 자리. 스크롤 이벤트가 고객의 움직임인지 가르는 기준이다.
+  const expectedTop = useRef<number | null>(null);
   const lastId = useRef<string | undefined>(undefined);
   const [atBottom, setAtBottom] = useState(true);
+  const viewOf = useCallback((el: HTMLElement): ScrollView => ({
+    scrollTop: el.scrollTop,
+    clientHeight: el.clientHeight,
+    end: el.scrollHeight - (legalRef.current?.offsetHeight ?? 0)
+  }), []);
   const recomputeAtBottom = useCallback(() => {
     if (scrollBeforePlan.current !== null) return;
     const el = scrollRef.current;
     if (!el) return;
+    const view = viewOf(el);
+    // 본문이 길어졌을 뿐 고객이 움직이지 않았다면 따라가기를 끄지 않는다. 결과 카드가
+    // 붙는 순간의 스크롤 이벤트가 따라가기를 꺼서 카드가 화면 밖에 열리던 문제를 막는다.
+    following.current = followAfterScroll(following.current, view, expectedTop.current);
+    expectedTop.current = el.scrollTop;
     // 임계값 80px — 거의 바닥이면 버튼을 숨겨 깜빡임을 막는다.
-    following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-    setAtBottom(following.current);
-  }, []);
+    setAtBottom(isNearEnd(view));
+  }, [viewOf]);
   const setExpandedPlan = useCallback((id: string | null) => {
     if (id) scrollBeforePlan.current = scrollRef.current?.scrollTop ?? null;
     showPlan(id);
   }, []);
+  // 크게 연 도면은 브라우저 '뒤로'로 닫는다. 기록을 쌓지 않으면 뒤로 가기가 대화를 떠난다.
+  useBackToClose(!!expandedPlan, () => showPlan(null));
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -131,17 +176,20 @@ function Conversation({
     } else if (scrollBeforePlan.current !== null) {
       el.scrollTop = scrollBeforePlan.current;
       scrollBeforePlan.current = null;
+      expectedTop.current = null;
       recomputeAtBottom();
     }
   }, [expandedPlan, recomputeAtBottom]);
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
+    const view = viewOf(el);
+    expectedTop.current = null;
     el.scrollTo({
-      top: el.scrollHeight,
+      top: followTop(view, null),
       behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
     });
-  }, []);
+  }, [viewOf]);
   // 이전 답변이나 도면을 읽는 동안 새 토큰이 와도 스크롤을 빼앗지 않는다.
   // 직접 질문을 보내거나 하단에 있을 때만 대화 영역 내부를 따라간다.
   const last = messages.at(-1);
@@ -158,20 +206,21 @@ function Conversation({
   const followThread = useCallback(() => {
     if (expandedPlan) return;
     const el = scrollRef.current;
-    if (el && following.current) {
-      // 긴 도구가 나타날 때 마지막 업로드 버튼까지 따라가면, 정작 맨 위의
-      // 검색 결과나 도면이 잘린다. 최신 답변의 도구 시작점까지만 자동 이동한다.
-      const tools = columnRef.current?.querySelector<HTMLElement>('[data-current-tools]');
-      if (tools && tools.offsetHeight > el.clientHeight) {
-        if (!tools.contains(document.activeElement)) {
-          el.scrollTop += tools.getBoundingClientRect().top - el.getBoundingClientRect().top;
-        }
-      } else {
-        el.scrollTop = el.scrollHeight;
-      }
+    if (!el) return;
+    if (following.current) {
+      // 새 질문·결과 카드가 대화 끝까지 한 화면에 들어오면 끝에 맞추고, 화면보다 길면
+      // 카드 머리에 맞춘다. 끝에만 맞추면 정작 질문과 결론이 화면 위로 잘린다.
+      const view = viewOf(el);
+      const anchor = arrivalOf(columnRef.current, el);
+      const inset = parseFloat(getComputedStyle(el).scrollPaddingTop) || 0;
+      const top = followTop(view, anchor ? anchor.top : null, inset);
+      const toHead = anchor !== null && top < followTop(view, null);
+      // 카드 안에서 입력하는 중에는 카드 머리로 끌어올리지 않는다.
+      if (!(toHead && anchor.el.contains(document.activeElement))) el.scrollTop = top;
+      expectedTop.current = el.scrollTop;
     }
-    recomputeAtBottom();
-  }, [recomputeAtBottom, expandedPlan]);
+    setAtBottom(isNearEnd(viewOf(el)));
+  }, [viewOf, expandedPlan]);
   useLayoutEffect(() => {
     if (last?.role === 'user' && last.id !== lastId.current) following.current = true;
     lastId.current = last?.id;
@@ -179,7 +228,13 @@ function Conversation({
   }, [last, streamingText, activity, error, busy, followThread]);
   // 이미지 로드, 가상 키보드, 입력창 줄 수 변경도 스크롤 가능 영역에 영향을 준다.
   useEffect(() => {
-    const observer = new ResizeObserver(followThread);
+    const observer = new ResizeObserver(() => {
+      // 스크롤바가 차지하는 폭(덮어 그리는 스크롤바는 0). globals.css .chat-scroll 이 이 값만큼
+      // 바깥으로 내밀어, 스크롤바 자리를 늘 비워 두고도 본문 폭이 줄지 않게 한다.
+      const el = scrollRef.current;
+      if (el) el.style.setProperty('--chat-scrollbar', `${el.offsetWidth - el.clientWidth}px`);
+      followThread();
+    });
     if (columnRef.current) observer.observe(columnRef.current);
     if (scrollRef.current) observer.observe(scrollRef.current);
     return () => observer.disconnect();
@@ -192,11 +247,12 @@ function Conversation({
   // unmount 시도는 clearTimeout 으로 취소한다. 혹시 중복 전송돼도 send 의 409(이미 활성
   // 런) 경로가 resume 으로 흡수한다.
   useEffect(() => {
-    if (!pendingFirstMessage) return;
+    const text = pendingFirstMessage?.text;
+    if (!pendingFirstMessage || !text) return;
     const msg = pendingFirstMessage;
     const timer = window.setTimeout(() => {
-      if (msg.choice) void send(msg.text, undefined, msg.choice);
-      else void send(msg.text);
+      if (msg.choice) void send(text, undefined, msg.choice);
+      else void send(text);
       onConsumePending?.();
     }, 0);
     return () => window.clearTimeout(timer);
@@ -372,7 +428,14 @@ function Conversation({
                 </Alert>
               )}
               {reviewSync === 'waiting' && !busy && <Text role="status">최신 검토 상태를 확인하고 있어요.</Text>}
-              <div hidden={handoffOpen || blockReview}>
+              {showUpload && (
+                <CurrentAssistantTurn.Provider value>
+                  <Box className="chat-tools" data-arrival id={`upload-${sessionId}`} tabIndex={-1}>
+                    <FloorplanRequestCard entry payload={{ prior_asset_id: null }} />
+                  </Box>
+                </CurrentAssistantTurn.Provider>
+              )}
+              <div hidden={handoffOpen || blockReview} data-arrival>
                 <ReviewPanel previousMemo={previousMemo}
                   announce={last?.role === 'assistant' && last.content.trim() === '건축물대장을 조회하고 있어요.'} />
               </div>
@@ -388,26 +451,39 @@ function Conversation({
                 <FollowUpQuestions last={last} session={sessionRow} send={send} />
               )}
             </Box>
+            <ChatLegal ref={legalRef} />
           </Box>
 
           <Box className="chat-dock">
             <Box className="chat-column">
-              {/* 도크 위에 띄운다. 벽을 고르는 동안에는 제출 바를 가리지 않게 숨긴다. */}
-              {!atBottom && !expandedPlan && !selection && (
-                <ActionIcon
-                  className="chat-scroll-btn"
-                  onClick={scrollToBottom}
-                  size={44}
-                  radius={999}
-                  variant="default"
-                  aria-label="맨 아래로 이동"
-                >
-                  <IconArrowDown size={18} />
-                </ActionIcon>
-              )}
               <MessageComposer
                 onStop={stop}
                 stopping={stopping}
+                // 대화 위에 띄우지 않고 입력창 위 줄에 둔다 — 떠 있는 버튼이 카드 글과 버튼을
+                // 가렸다. 벽을 고르는 동안에는 제출 바와 겹치지 않게 숨긴다.
+                toolbar={!atBottom && !expandedPlan && !selection ? (
+                  <Button
+                    className="chat-jump"
+                    onClick={scrollToBottom}
+                    variant="default"
+                    size="sm"
+                    mih={44}
+                    radius={999}
+                    aria-label="맨 아래로 이동"
+                    leftSection={<IconArrowDown size={16} aria-hidden />}
+                  >
+                    맨 아래로
+                  </Button>
+                ) : undefined}
+                onAttach={canAttach && !expandedPlan ? () => {
+                  // 고객이 직접 연 것이므로 보고 있던 자리와 상관없이 올리기 카드로 데려간다.
+                  following.current = true;
+                  setUploadEntry(messages.length);
+                  window.requestAnimationFrame(() => {
+                    followThread();
+                    document.getElementById(`upload-${sessionId}`)?.focus({ preventScroll: true });
+                  });
+                } : undefined}
                 onSend={(text) => {
                   if (expandedPlan) setExpandedPlan(null);
                   // Keep the resident's words intact. Only the server reads the unit
@@ -451,7 +527,7 @@ function Compose({
   startError
 }: {
   initialQuestion?: string;
-  onFirstSend: (text: string, entry: Entry, choice?: WorkAddressChoice, draft?: string) => void | Promise<void>;
+  onFirstSend: (text: string | undefined, entry: Entry, choice?: WorkAddressChoice, draft?: string) => void | Promise<void>;
   starting: boolean;
   startError: string | null;
 }) {
@@ -515,6 +591,8 @@ function Compose({
                   setDraft(value);
                   setMode('address');
                 }}
+                // 평면도를 갖고 있으면 주소를 거치지 않고 바로 올린다. 적던 질문은 입력창에 남긴다.
+                onAttach={(value) => onFirstSend(undefined, 'upload', undefined, value)}
                 initialValue={draft}
                 focusOnMount={mode === 'back' || Boolean(initialQuestion)}
                 busy={starting}
@@ -535,6 +613,7 @@ function Compose({
             ) : null}
           </Box>
         </section>
+        <ChatLegal />
       </Box>
     </Box>
   );
@@ -578,7 +657,7 @@ export function SessionChat({
 
   // 첫 전송: 익명 세션 보장 → 세션 생성 → URL 교체(리마운트 없음) → 대화 전환.
   const handleFirstSend = useCallback(
-    async (text: string, entry: Entry = 'typed', choice?: WorkAddressChoice, draft?: string) => {
+    async (text: string | undefined, entry: Entry = 'typed', choice?: WorkAddressChoice, draft?: string) => {
       if (startingRef.current) return;
       startingRef.current = true;
       setStarting(true);
@@ -592,7 +671,7 @@ export function SessionChat({
         if (typeof window !== 'undefined') {
           window.history.replaceState(null, '', `/sessions/${session.id}`);
         }
-        setPendingFirstMessage({ text, choice, draft });
+        setPendingFirstMessage({ text, choice, draft, upload: entry === 'upload' });
         setActiveId(session.id);
       } catch {
         setStartError('일시적으로 대화를 시작하지 못했어요. 잠시 후 다시 보내 주세요.');

@@ -71,6 +71,9 @@ export interface AddressItem {
   si_nm: string | null;
   sgg_nm: string | null;
   emd_nm: string | null;
+  /** 그 주소에 속한 동 목록("101동,102동"). 구 서버는 보내지 않는다. */
+  det_bd_nm?: string | null;
+  is_apartment?: boolean;
 }
 
 export interface AddressSearchResult {

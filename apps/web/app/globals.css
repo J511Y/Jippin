@@ -418,6 +418,50 @@ a {
   margin-top: var(--mantine-spacing-xs);
 }
 
+/* 결론 한 줄 — 이 화면에서 가장 큰 글자(판정 전용 display 토큰, TYPOGRAPHY §2). */
+.session-report .report-verdict {
+  font-size: var(--jippin-fz-display);
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.report-targets {
+  display: grid;
+  gap: var(--mantine-spacing-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--mantine-font-size-sm);
+}
+
+.report-targets li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--mantine-spacing-xs);
+}
+
+.report-targets .plan-number {
+  flex: none;
+  align-self: center;
+}
+
+.report-targets strong {
+  font-weight: 600;
+}
+
+.report-jump {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--mantine-color-jippin-7);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.report-facilities {
+  scroll-margin-top: calc(60px + var(--mantine-spacing-md));
+}
+
 .report-floorplan {
   margin: 0;
 }
@@ -581,7 +625,8 @@ a[data-faq-row]:focus-visible {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  align-items: safe center;
+  /* 세로 가운데 맞춤은 아래 .chat-intro 의 auto 여백이 맡는다(넘치면 위에서부터 보인다). */
+  align-items: stretch;
   justify-content: center;
   padding: 24px 0 calc(24px + env(safe-area-inset-bottom, 0px));
 }
@@ -632,8 +677,9 @@ a[data-faq-row]:focus-visible {
      원형 보내기 버튼(32px)은 바깥 곡선과 동심이 되게 가장자리에서 10px 띄운다. */
   padding: 5px 9px 5px 20px;
   background: var(--jippin-brand-surface-alt);
-  /* 입력 외곽은 brand.border(COLOR_SYSTEM §1) — 포커스는 아래 focus-within 이 맡는다. */
-  border: 1px solid var(--jippin-brand-border);
+  /* 입력 외곽은 form.controlBorder(COLOR_SYSTEM §3.1, 흰 바탕 대비 3.7:1) — 카드·구분선용
+     brand.border(1.3:1)로는 입력란의 경계를 알아보기 어렵다. 포커스는 focus-within 이 맡는다. */
+  border: 1px solid var(--jippin-form-control-border);
   border-radius: var(--jippin-radius-composer);
   transition: border-color 150ms ease, outline-color 150ms ease;
   outline: 2px solid transparent;
@@ -698,10 +744,68 @@ a[data-faq-row]:focus-visible {
   overflow: visible;
 }
 
+/* inset 은 테두리 안쪽(padding box) 기준이다. 32px 버튼의 1px 테두리를 빼면 안쪽이 30px 이라
+   -7px 이어야 44px 가 된다(-6px 은 42px 였다). */
 .chat-composer__send::after {
   content: '';
   position: absolute;
-  inset: -6px;
+  inset: -7px;
+}
+
+/* 답변 중의 보내기 — 눌러 볼 수는 있지만(안내가 뜬다) 지금 보낼 수 없음을 흐리게 알린다. */
+.chat-composer .chat-composer__send[data-waiting] {
+  color: var(--jippin-brand-copy);
+  background: var(--mantine-color-gray-1);
+}
+
+/* 입력창 위 한 줄 — 왼쪽 '맨 아래로', 오른쪽 '답변 멈추기'. 대화 위에 띄우지 않고 도크 안에서
+   자리를 차지해 카드의 글과 버튼을 가리지 않는다. */
+.chat-composer__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  padding-bottom: var(--mantine-spacing-xs);
+}
+
+.chat-composer__bar .chat-composer__stop {
+  margin-left: auto;
+}
+
+.chat-composer__bar .mantine-Button-root {
+  border-color: var(--jippin-form-control-border);
+  color: var(--jippin-brand-ink);
+  font-weight: 600;
+}
+
+.chat-composer__hold {
+  padding: 0 var(--mantine-spacing-xs) var(--mantine-spacing-xs);
+  color: var(--jippin-brand-ink);
+  word-break: keep-all;
+}
+
+.chat-composer__row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--mantine-spacing-xs);
+}
+
+.chat-composer__row > .chat-composer {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 52px 입력창과 아랫선을 맞춘다(44px 버튼 + 4px). */
+.chat-composer__attach {
+  flex: none;
+  margin-bottom: 4px;
+  border-color: var(--jippin-form-control-border);
+  color: var(--jippin-brand-ink);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chat-composer__bar .mantine-Button-root {
+    animation: chat-fade-in 200ms ease both;
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -846,9 +950,11 @@ a[data-faq-row]:focus-visible {
   overflow-wrap: anywhere;
 }
 
+/* 한 줄 글자 수 — 한글 본문은 한 줄 40자 안팎이 읽기 좋다(TYPOGRAPHY §6). 넓은 화면에서
+   답변이 80자 넘게 늘어지지 않게 글 폭만 묶는다(카드와 도면은 그대로 넓게 쓴다). */
 .chat-user-text {
   align-self: flex-end;
-  max-width: min(88%, 48em);
+  max-width: min(88%, 36em);
   white-space: pre-wrap;
   padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
   background: var(--mantine-color-jippin-0);
@@ -857,7 +963,36 @@ a[data-faq-row]:focus-visible {
 }
 
 .chat-thread .chat-markdown {
-  max-width: 56em;
+  max-width: 40em;
+}
+
+/* 확인 질문에 답한 말풍선 — 항목과 답을 나눠 적는다. */
+.chat-user-answers {
+  display: grid;
+  gap: calc(var(--mantine-spacing-xs) / 2);
+  margin: 0 0 var(--mantine-spacing-xs);
+  white-space: normal;
+}
+
+.chat-user-answers > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--mantine-spacing-xs);
+}
+
+.chat-user-answers dt {
+  color: var(--jippin-brand-copy);
+  font-size: var(--mantine-font-size-sm);
+}
+
+.chat-user-answers dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+/* 준공도면 조회 결과가 같은 턴의 카드에 뜨면 '조회를 요청했어요' 줄을 거둔다. */
+.chat-assistant:has([data-plan-result]) .chat-plan-pending {
+  display: none;
 }
 
 .chat-previous-inputs {
@@ -1124,7 +1259,7 @@ a[data-faq-row]:focus-visible {
   gap: var(--mantine-spacing-sm);
   min-height: 48px;
   padding: var(--mantine-spacing-xs) var(--mantine-spacing-md);
-  border: 1px solid var(--jippin-brand-border);
+  border: 1px solid var(--jippin-form-control-border);
   border-radius: var(--mantine-radius-lg);
   cursor: pointer;
   color: var(--jippin-brand-ink);
@@ -1337,7 +1472,42 @@ a[data-faq-row]:focus-visible {
 .chat-review input:not([type='checkbox'], [type='radio']) {
   min-height: 48px;
   color: var(--jippin-brand-ink);
-  border-color: var(--jippin-brand-border);
+  border-color: var(--jippin-form-control-border);
+}
+
+/* 보류된 대상과 검토할 수 있는 대상 목록. */
+.chat-review__held {
+  display: grid;
+  gap: var(--mantine-spacing-xs);
+}
+
+.chat-review__held ul {
+  display: grid;
+  gap: var(--mantine-spacing-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--mantine-font-size-sm);
+}
+
+.chat-review__held li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--mantine-spacing-xs);
+  word-break: keep-all;
+}
+
+.chat-review__held .plan-number {
+  flex: none;
+  align-self: center;
+}
+
+.chat-review__held strong {
+  font-weight: 600;
+}
+
+.chat-review textarea {
+  border-color: var(--jippin-form-control-border);
 }
 
 .chat-unit__fields input:focus,
@@ -1417,6 +1587,13 @@ a[data-faq-row]:focus-visible {
   .chat-review__questions .mantine-Button-root {
     flex: 1 0 auto;
     max-width: 100%;
+  }
+  /* '이전 질문'은 글자 폭만, '다음'이 남은 폭을 채운다 — 보조 버튼이 주 버튼보다 넓었다. */
+  .chat-review__questions .mantine-Button-root.chat-review__back {
+    flex: 0 0 auto;
+  }
+  .chat-review__questions .mantine-Button-root.chat-review__next {
+    flex: 1 1 0;
   }
 }
 
@@ -1789,6 +1966,69 @@ body:has(.chat-shell[data-full-plan]) {
   padding-inline: 4px;
   margin-inline: -4px;
   scroll-padding-block: var(--mantine-spacing-md);
+  /* 스크롤바 자리를 늘 비워 둔다 — 대화가 길어져 스크롤바가 생기는 순간 본문이 15px 쯤
+     옆으로 밀렸다. 그 자리만큼 오른쪽 여백(페이지 좌우 패딩) 쪽으로 내밀어 본문 폭과 아래
+     입력창의 오른쪽 선은 그대로 둔다. --chat-scrollbar 는 SessionChat 이 잰 실제 폭이다. */
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  margin-inline-end: calc(-4px - min(var(--chat-scrollbar, 0px), var(--mantine-spacing-md)));
+  /* 대화 → (모바일) 고지 순으로 세로로 쌓고, 대화가 짧아도 고지는 맨 아래에 둔다. */
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-scroll > .chat-column {
+  flex: 1 0 auto;
+}
+
+/* 대화 화면의 모바일 고지(법적 고지 + 사업자 표기). 대화의 맨 끝에 작게 둔다. */
+.chat-legal {
+  flex: none;
+  margin-top: var(--mantine-spacing-xl);
+  padding-block: var(--mantine-spacing-md);
+  border-top: 1px solid var(--jippin-brand-border);
+  color: var(--jippin-brand-copy);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.chat-legal p,
+.chat-legal a {
+  font-size: var(--jippin-fz-legal);
+  line-height: 1.15rem;
+}
+
+.chat-legal .chat-legal__notice {
+  margin-bottom: var(--mantine-spacing-xs);
+  color: var(--jippin-notice-legal);
+}
+
+.chat-legal nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--mantine-spacing-md);
+}
+
+.chat-legal a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--jippin-brand-copy);
+  font-weight: 600;
+}
+
+/* 시작 화면에서는 소개를 가운데에 두고 고지를 그 아래 끝에 둔다. */
+.chat-compose > .chat-column {
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-compose > .chat-column > .chat-intro {
+  margin-block: auto;
+}
+
+.chat-shell[data-full-plan] .chat-legal {
+  display: none;
 }
 
 /* 하단 입력부는 안전 영역을 확보하고 도면을 가리지 않는다. */
@@ -1810,23 +2050,6 @@ body:has(.chat-shell[data-full-plan]) {
   word-break: keep-all;
 }
 
-/* '맨 아래로' 버튼은 도크 높이를 차지하지 않고 그 위에 뜬다. */
-.chat-dock > .chat-column {
-  position: relative;
-}
-
-.chat-dock .chat-scroll-btn {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + var(--mantine-spacing-xs));
-  z-index: 1;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .chat-scroll-btn {
-    animation: chat-fade-in 200ms ease both;
-  }
-}
 
 /* .chat-main 은 기존 단일 컬럼 채팅 구조(scroll + dock)를 감싼다 — plan 유무와
    무관하게 풀높이 플렉스를 유지해 dock sticky/스크롤 동작을 깨지 않는다. */
@@ -2088,6 +2311,76 @@ body:has(.chat-shell[data-full-plan]) {
   display: flex;
   align-items: center;
   gap: var(--mantine-spacing-xs);
+}
+
+/* 도면 분석을 기다리는 동안 — 보통 걸리는 시간, 지난 시간, 올린 도면. */
+.chat-activity__list li[data-wait] {
+  flex-wrap: wrap;
+}
+
+.chat-wait {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-sm);
+  flex-basis: 100%;
+  margin: calc(var(--mantine-spacing-xs) / 2) 0 var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-sm);
+  border: 1px solid var(--jippin-brand-border);
+  border-radius: var(--mantine-radius-lg);
+  background: var(--jippin-brand-surface);
+  color: var(--jippin-brand-ink);
+  font-size: var(--mantine-font-size-sm);
+  max-width: 28rem;
+}
+
+.chat-wait > div {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: calc(var(--mantine-spacing-xs) / 2);
+}
+
+.chat-wait p {
+  margin: 0;
+  word-break: keep-all;
+}
+
+.chat-wait__time {
+  color: var(--jippin-brand-copy);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-wait__plan {
+  flex: none;
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  border: 1px solid var(--jippin-brand-border);
+  border-radius: var(--mantine-radius-md);
+  background: var(--jippin-brand-surface-alt);
+}
+
+.chat-wait progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 4px;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--mantine-color-jippin-1);
+}
+
+.chat-wait progress::-webkit-progress-bar {
+  background: var(--mantine-color-jippin-1);
+}
+
+.chat-wait progress::-webkit-progress-value {
+  background: var(--jippin-brand-primary);
+}
+
+.chat-wait progress::-moz-progress-bar {
+  background: var(--jippin-brand-primary);
 }
 
 .chat-activity summary {
@@ -2837,7 +3130,7 @@ details .chat-activity__list {
 
 .chat-address .mantine-TextInput-input {
   font-size: var(--mantine-font-size-lg);
-  border-color: var(--jippin-brand-border);
+  border-color: var(--jippin-form-control-border);
   color: var(--jippin-brand-ink);
 }
 
@@ -2867,6 +3160,13 @@ details .chat-activity__list {
 
 .chat-address__result strong + span {
   color: var(--jippin-brand-copy);
+}
+
+/* 같은 단지 이름이 여러 줄일 때만 붙는 지번 줄. */
+.chat-address__result .chat-address__more {
+  flex-basis: 100%;
+  color: var(--jippin-brand-copy);
+  font-size: var(--mantine-font-size-sm);
 }
 
 .a2ui-option {
@@ -2975,6 +3275,38 @@ details .chat-activity__list {
   border: 1px solid var(--jippin-brand-border);
   border-radius: 999px;
   background: var(--jippin-brand-surface);
+}
+
+/* 이름('창호')은 꺾지 않는다. 긴 위치 설명은 다음 줄로 넘겨 이름을 한 글자 폭으로 밀지 않게 한다. */
+.verdict-targets li {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.verdict-targets li:has(small) {
+  border-radius: var(--mantine-radius-lg);
+}
+
+.verdict-targets__name {
+  flex: none;
+  white-space: nowrap;
+}
+
+.verdict-targets li small {
+  flex: 1 1 12em;
+  min-width: 0;
+}
+
+.verdict-facilities strong {
+  font-weight: 600;
+  margin-right: var(--mantine-spacing-xs);
+}
+
+.verdict-estimate a {
+  color: var(--mantine-color-jippin-7);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 
 .verdict-content details {

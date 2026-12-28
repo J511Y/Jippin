@@ -5,6 +5,7 @@ import { IconCheck, IconChevronDown, IconChevronUp, IconFileDescription } from '
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { resolveReviewAnswer } from '@/lib/sessions/api';
+import { checkFloor } from '@/lib/sessions/floor-input';
 import { selectedTargetsOf } from '@/lib/sessions/plan-selection';
 import type { RegisterState, ReviewForm, ReviewQuestion, SessionResponse } from '@/lib/sessions/api';
 
@@ -139,6 +140,8 @@ function ReviewQuestions({ form, previousMemo, reread, onReread }: {
   const [choice, setChoice] = useState('');
   const [note, setNote] = useState('');
   const [floorInput, setFloorInput] = useState('');
+  // 한 번 되물은 층. 같은 값을 다시 내면 그대로 받는다.
+  const [floorAsked, setFloorAsked] = useState('');
   const [error, setError] = useState('');
   const [sent, setSent] = useState(false);
   const [sending, setSending] = useState(false);
@@ -304,8 +307,11 @@ function ReviewQuestions({ form, previousMemo, reread, onReread }: {
       return;
     }
     if (current.key === 'floor') {
-      if (!/^[1-9]\d{0,2}$/.test(floorInput) || Number(floorInput) > 200) {
-        return invalid('층을 확인하지 못했어요. 1부터 200까지 숫자로 적어 주세요.', 'input[inputmode="numeric"]');
+      const check = checkFloor(floorInput, actions?.session?.address?.unit_ho, current);
+      // 드물게 높은 층이나 호수와 다른 층은 막지 않는다. 한 번 되묻고, 같은 값을 다시 내면 받는다.
+      if (!check.ok && !(check.confirm && floorAsked === floorInput)) {
+        setFloorAsked(check.confirm ? floorInput : '');
+        return invalid(check.message, 'input[inputmode="numeric"]');
       }
     } else if (!current.options.some((o) => o.value === choice)) {
       return invalid('고른 답이 없어요. 하나를 골라 주세요.', 'input[type="radio"]');
@@ -379,10 +385,14 @@ function ReviewQuestions({ form, previousMemo, reread, onReread }: {
   const count = current ? visible.indexOf(current) + 1 : answered.length;
   const heading = (title: string) => <h3 tabIndex={-1} id={headingId}>{title}</h3>;
   const prior = visible.slice(0, count - 1).filter((q) => answers[q.key]).at(-1);
+  // 돌아가기는 보조 동작이다. 좁은 화면에서 '다음'보다 넓어지지 않게 글자 폭만 차지한다.
   const previous = prior && (
-    <Button type="button" variant="outline" size="md" mih={48} disabled={locked}
+    <Button type="button" className="chat-review__back" variant="subtle" size="md" mih={48} disabled={locked}
       onClick={() => back(answered.indexOf(prior))}>이전 질문</Button>
   );
+  // 남은 질문 수는 답에 따라 달라진다. 정해지지 않았을 때 '최대 6' 같은 상한을 분모로 두면
+  // 여섯 개를 모두 답해야 하는 것처럼 읽힌다.
+  const exact = visible.length >= total;
 
   return (
     <div className="chat-review__questions" ref={root}>
@@ -419,10 +429,11 @@ function ReviewQuestions({ form, previousMemo, reread, onReread }: {
           )}
           <div className="chat-review__position">
             <Text size="sm" fw={600} aria-live="polite">
-              질문 {count} / {visible.length < total ? '최대 ' : ''}{total}
+              {exact ? `질문 ${count} / ${total}` : `질문 ${count}`}
             </Text>
+            {!exact && <Text size="sm" c="var(--jippin-brand-copy)">답에 따라 질문이 줄어들 수 있어요</Text>}
           </div>
-          <progress value={count} max={total} aria-label="질문 진행" />
+          {exact && <progress value={count} max={total} aria-label="질문 진행" />}
           {targets.length > 0 && (
             <div className="chat-review__targets">
               {targets.map(({ number, label, id }) => (
@@ -471,7 +482,7 @@ function ReviewQuestions({ form, previousMemo, reread, onReread }: {
             <Group gap="sm">
               {previous}
               {sent ? <Text role="status" size="sm">대화로 보냈어요. 답을 확인한 뒤 골라 주세요.</Text>
-                : <Button size="md" mih={48} type="submit" disabled={locked}>
+                : <Button className="chat-review__next" size="md" mih={48} type="submit" disabled={locked}>
                   {choice === '_write' && current.allow_unconfirmed === undefined ? '대화로 보내기' : '다음'}
                 </Button>}
             </Group>
@@ -505,6 +516,47 @@ function ReviewQuestions({ form, previousMemo, reread, onReread }: {
           <Group>
             <Button size="md" mih={48} disabled={locked} onClick={submit}>{unresolved ? '전문가 상담 이어가기' : '리포트 만들기'}</Button>
           </Group>
+        </>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 어느 대상 때문에 보류인지, 나머지는 검토할 수 있는지. 벽과 창호를 함께 골랐을 때 벽 하나의
+ * 보류가 창호까지 막힌 것처럼 보이지 않게 한다. 구 서버는 이 목록을 보내지 않는다.
+ */
+function HeldTargets({ form, session }: { form: Extract<ReviewForm, { status: 'hold' | 'unit' | 'pending' }>; session: SessionResponse }) {
+  const held = Array.isArray(form.held_targets)
+    ? form.held_targets.filter((t) => t && typeof t.region_id === 'string' && typeof t.reason === 'string') : [];
+  const open = Array.isArray(form.reviewable_targets)
+    ? form.reviewable_targets.filter((t) => t && typeof t.region_id === 'string') : [];
+  if (!held.length) return null;
+  const targets = selectedTargetsOf(session.judgment_schema);
+  const numberOf = (id: string) => targets.find((t) => t.id === id)?.number;
+  const name = (kind: string) => kind === 'window' ? '창호' : '벽';
+  return (
+    <div className="chat-review__held">
+      <Text size="sm" fw={600}>전문가 확인이 필요한 곳</Text>
+      <ul>
+        {held.map((t) => (
+          <li key={t.region_id}>
+            {numberOf(t.region_id) != null && <span className="plan-number">{numberOf(t.region_id)}</span>}
+            <span><strong>{typeof t.location === 'string' && t.location ? t.location : name(t.kind)}</strong> · {t.reason}</span>
+          </li>
+        ))}
+      </ul>
+      {open.length > 0 && (
+        <>
+          <Text size="sm" fw={600}>지금 검토할 수 있는 곳</Text>
+          <ul>
+            {open.map((t) => (
+              <li key={t.region_id}>
+                {numberOf(t.region_id) != null && <span className="plan-number">{numberOf(t.region_id)}</span>}
+                <span><strong>{name(t.kind)}</strong> · 위 {held.length > 1 ? '벽들' : '벽'}을 선택에서 빼고 다시 제출하면 바로 검토해요</span>
+              </li>
+            ))}
+          </ul>
         </>
       )}
     </div>
@@ -607,7 +659,11 @@ function RegisterReview({ session, picking, previousMemo, announce, seen }: { se
           <ExpertHelp />
         </Group>
       ) : form?.status === 'hold' ? (
-        <Group gap="xs" className="chat-review__body"><Text>{form.message}</Text><ExpertHelp /></Group>
+        <Stack gap="xs" className="chat-review__body">
+          <Text>{form.message}</Text>
+          <HeldTargets form={form} session={session} />
+          <Group gap="xs"><ExpertHelp /></Group>
+        </Stack>
       ) : null}
     </section>
   );

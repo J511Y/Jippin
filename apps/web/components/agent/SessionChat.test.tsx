@@ -379,7 +379,8 @@ describe('사전검토 대화', () => {
     try {
       Object.assign(window, { scrollY: 116 });
       thread.scrollTop = 240;
-      screen.getByRole('link', { name: '이용약관' }).focus();
+      // 대화 안의 모바일 고지에도 같은 링크가 있다. 여기서는 대화 밖(페이지 푸터)의 링크를 쓴다.
+      screen.getAllByRole('link', { name: '이용약관' }).at(-1)!.focus();
       fireEvent.scroll(window);
       expect(scroll).not.toHaveBeenCalled();
       thread.focus();
@@ -557,5 +558,51 @@ describe('사전검토 대화', () => {
     expect(mocks.send).not.toHaveBeenCalled();
     submit();
     expect(mocks.send).toHaveBeenCalledWith('수정한 질문');
+  });
+
+  it('시작 화면에서 평면도를 바로 올리면 보낼 말 없이 대화를 열고 올리기 카드를 보여 준다', async () => {
+    mocks.createSession.mockResolvedValueOnce({ id: 'new' });
+    mocks.getSession.mockResolvedValue({
+      id: 'new', selected_floorplan_asset_id: null, has_report: false, work_enabled: true, work_can_search: false
+    });
+    const { container } = render(<SessionChat />);
+    fireEvent.click(screen.getByRole('button', { name: '갖고 있는 평면도 올리기' }));
+    await waitFor(() => expect(container.querySelector('input[type=file]')).toBeTruthy());
+    expect(mocks.track).toHaveBeenCalledWith('upload');
+    expect(window.location.pathname).toBe('/sessions/new');
+    // 주소부터 묻지 않고, 아무 말도 대신 보내지 않는다.
+    expect(screen.queryByLabelText('지역과 아파트 이름')).toBeNull();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it('도면이 없는 대화에서는 입력창 옆에서 평면도를 올릴 수 있고, 도면이 있으면 그 버튼을 두지 않는다', () => {
+    const empty = { id: 's', selected_floorplan_asset_id: null, has_report: false } as SessionResponse;
+    const { container, unmount } = render(<SessionChat sessionId="s" initialSession={empty} />);
+    expect(container.querySelector('input[type=file]')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '평면도 사진 올리기' }));
+    expect(container.querySelector('input[type=file]')).toBeTruthy();
+    unmount();
+    render(<SessionChat sessionId="s" initialSession={unit as SessionResponse} />);
+    expect(screen.queryByRole('button', { name: '평면도 사진 올리기' })).toBeNull();
+  });
+
+  it('답변 중에도 둥근 버튼은 보내기로 남고, 눌러도 적은 글을 지우거나 보내지 않는다', () => {
+    mocks.status.mockReturnValue('streaming');
+    render(<SessionChat sessionId="s" initialSession={unit as SessionResponse} />);
+    fireEvent.change(input(), { target: { value: '다음 질문' } });
+    const button = screen.getByRole('button', { name: '메시지 보내기' });
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(button);
+    expect(input().value).toBe('다음 질문');
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(screen.getByText('답변이 끝나면 보낼 수 있어요. 적은 내용은 그대로 남아 있어요.')).toBeTruthy();
+  });
+
+  it('대화 화면에 법적 고지와 사업자 표기를 둔다', () => {
+    render(<SessionChat sessionId="s" initialSession={unit as SessionResponse} />);
+    const legal = screen.getByRole('contentinfo', { name: '서비스 고지' });
+    expect(legal.textContent).toContain('본 서비스는 AI 기반 사전 검토 시스템입니다. 최종 행위허가 여부는 관할 행정기관 판단에 따라 달라질 수 있습니다.');
+    expect(legal.textContent).toContain('사업자등록번호');
+    expect(screen.getByRole('region', { name: '사전검토 대화' }).contains(legal)).toBe(true);
   });
 });

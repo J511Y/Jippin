@@ -480,7 +480,12 @@ describe('판정 띠와 현재 리포트의 검토 근거', () => {
     apiMocks.getSession.mockResolvedValueOnce(saved);
     apiMocks.getSessionReport.mockResolvedValueOnce(report);
     render(<JudgmentSummaryCard payload={payload} />);
-    const more = await screen.findByText('확인할 일 1개 더 보기');
+    // 리포트의 '추가 확인'과 같은 목록·같은 건수(중복 제거 3건). 시설은 따로 적어 건수에 넣지 않는다.
+    const more = await screen.findByText('시공 전에 확인할 일 3건');
+    expect([...more.parentElement!.querySelectorAll('li')].map((li) => li.textContent))
+      .toEqual(['추가 확인 A', '추가 확인 B', '추가 확인 C']);
+    expect(screen.queryByText(/더 보기/)).toBeNull();
+    expect(screen.getByText('시설 A').closest('.verdict-facilities')?.textContent).toBe('필요 시설 시설 A');
     const heading = screen.getByRole('heading', { name: '조건부 가능' });
     expect(heading.closest('.a2ui-verdict')).toBeTruthy();
     const targets = screen.getByRole('list', { name: '검토한 곳' });
@@ -488,8 +493,6 @@ describe('판정 띠와 현재 리포트의 검토 근거', () => {
     await user.click(screen.getByText('검토 기준 2개 보기'));
     expect(screen.getByText('검토 근거 B').closest('details')?.open).toBe(true);
     expect(screen.getAllByText('추가 확인 A')).toHaveLength(1);
-    await user.click(more);
-    expect(screen.getByText('필요 시설 · 시설 A').closest('ol')?.start).toBe(4);
     const link = screen.getByRole('link', { name: '자세한 리포트 보기' });
     const expert = screen.getByRole('button', { name: '전문가에게 물어보기' });
     const legal = screen.getByText(LEGAL_NOTICE_TEXT);
