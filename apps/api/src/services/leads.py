@@ -520,8 +520,10 @@ async def search_addresses(
 ) -> dict[str, Any]:
     """도로명주소 API 를 프록시한다. 승인키는 서버측에만 둔다.
 
-    ``prefer_buildings`` 면 첫 쪽에서 후보를 넉넉히 받아 건물 이름이 맞는 것을 앞세운 뒤
-    ``per_page`` 개만 돌려준다(rank_building_matches). 둘째 쪽부터는 API 순서 그대로다.
+    ``prefer_buildings`` 면 앞쪽 후보를 넉넉히 받아 건물 이름이 맞는 것을 앞세운다
+    (rank_building_matches). 다시 줄 세운 범위 안의 쪽은 모두 같은 줄에서 잘라 주므로, 쪽을
+    넘겨도 밀려난 주소가 빠지거나 앞세운 주소가 다시 나오지 않는다. 그 범위 뒤의 쪽은 API
+    순서 그대로다.
     """
 
     settings = get_settings()
@@ -536,11 +538,13 @@ async def search_addresses(
     if not keyword:
         raise _bad_request("검색어를 입력해 주세요.", code="ADDRESS_KEYWORD_REQUIRED")
 
-    rerank = prefer_buildings and page == 1
-    fetch = max(per_page, _BUILDING_RANK_WINDOW) if rerank else per_page
+    # 다시 줄 세우는 범위는 쪽 크기의 배수로 맞춘다 — 범위 안팎의 쪽 경계가 어긋나지 않게.
+    window = max(per_page, _BUILDING_RANK_WINDOW // per_page * per_page)
+    rerank = prefer_buildings and page * per_page <= window
+    fetch = window if rerank else per_page
     params = {
         "confmKey": settings.juso_confm_key,
-        "currentPage": str(page),
+        "currentPage": "1" if rerank else str(page),
         "countPerPage": str(fetch),
         "keyword": keyword,
         "resultType": "json",
@@ -580,7 +584,8 @@ async def search_addresses(
 
     items = [_normalize_juso_item(j) for j in results.get("juso") or []]
     if rerank:
-        items = rank_building_matches(items, keyword)[:per_page]
+        start = (page - 1) * per_page
+        items = rank_building_matches(items, keyword)[start : start + per_page]
     return {
         "total_count": int(common.get("totalCount") or 0),
         "page": page,

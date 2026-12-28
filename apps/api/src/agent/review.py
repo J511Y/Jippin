@@ -40,6 +40,22 @@ def derive_wall_type(judgment_schema: dict[str, Any]) -> str | None:
     return None
 
 
+def windows_hold_reason(judgment_schema: dict[str, Any]) -> str | None:
+    """벽을 빼고 창호만 남겨도 도면 판독 때문에 보류되는 이유(없으면 None).
+
+    ``form`` 이 대장 단계 뒤에 보는 조건과 같다. 대화 안내가 '창호만 다시 제출하면 결과가
+    나온다'고 약속하기 전에 확인한다.
+    """
+    from .tools.vlm import has_trusted_confidence
+
+    vlm = judgment_schema.get("vlm_supplement")
+    if not has_trusted_confidence(vlm):
+        return "도면만으로 위치를 구분하기 어려워 전문가 확인이 필요해요."
+    if ((vlm or {}).get("judgment_hints") or {}).get("fire_zone") is True:
+        return "방화구획에 해당하는지 전문가 확인이 필요해요."
+    return None
+
+
 def held_walls(judgment_schema: dict[str, Any]) -> list[tuple[str, str]]:
     """선택한 벽 가운데 자동 검토를 보류시키는 벽과 그 이유(생활어) 목록.
 

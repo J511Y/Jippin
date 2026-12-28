@@ -12,6 +12,7 @@ deep agent 는 user 메시지 + 체크포인터 히스토리만 본다. 그래�
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from ..services import report_content, unit_address
 from ..services.estimate import compute_estimate, consent_fee
@@ -307,8 +308,38 @@ def _asked_wall_matches(
     required = asked - {"안방"} if "안방" in asked else asked
     if len(required) < 2:
         return [], []
-    matches = [(loc, status) for loc, status in walls if required <= _room_stems(loc)]
+    numbered = _numbered_rooms(user_message or "")
+    matches = [
+        (loc, status)
+        for loc, status in walls
+        if required <= _room_stems(loc) and _has_numbered_rooms(loc, numbered)
+    ]
     return sorted(required), matches
+
+
+_NUMBERED_ROOM = re.compile(r"(침실|욕실|발코니|드레스룸|화장실)\s*(\d)")
+
+
+def _numbered_rooms(text: str) -> set[str]:
+    """고객이 번호까지 짚은 공간("침실2", "욕실 1")."""
+
+    return {
+        ("욕실" if stem == "화장실" else stem) + number
+        for stem, number in _NUMBERED_ROOM.findall(text)
+    }
+
+
+def _has_numbered_rooms(location: str, numbered: set[str]) -> bool:
+    """번호를 짚어 물었으면 그 번호의 공간이 적힌 벽만 맞는 것으로 본다.
+
+    "거실과 침실2 사이"를 물었는데 침실1 쪽 벽을 그 벽이라고 답하면 다른 벽의 구조 판단을
+    알려 주게 된다(#asked-wall-room-number). 번호 없이 말한 작은방·침실은 종전대로 넓게 찾는다.
+    """
+
+    compact = "".join(location.split())
+    return all(
+        room in compact or (room == "침실1" and "안방" in compact) for room in numbered
+    )
 
 
 def _most_relevant(items: list[str], user_message: str | None, limit: int) -> list[str]:
@@ -428,7 +459,7 @@ def _mixed_selection_lines(
     방법을 에이전트가 말할 수 있게 한다.
     """
 
-    from .review import held_walls
+    from .review import held_walls, windows_hold_reason
 
     walls = [s for s in judgment.get("selected_walls") or [] if isinstance(s, str)]
     windows = [s for s in judgment.get("selected_windows") or [] if isinstance(s, str)]
@@ -451,6 +482,17 @@ def _mixed_selection_lines(
         + ")"
         for rid in windows[:5]
     )
+    # 창호만 남겨도 보류되는 경우(방화구획 등)에는 다시 제출하면 결과가 나온다고 약속하지
+    # 않는다 — review.form 이 reviewable_targets 를 싣는 조건과 같다(#mixed-selection-hold).
+    window_hold = windows_hold_reason(judgment)
+    if window_hold:
+        return [
+            "- 벽과 창호를 함께 선택했고 전체 검토가 보류된 상태. 보류된 벽: "
+            f"{held_txt}. 함께 고른 창호: {window_txt}. 보류를 설명할 때는 어느 벽이 왜 "
+            "보류인지 위 위치 그대로 말할 것(다른 방 이름으로 바꾸지 말 것). 창호도 지금은 "
+            f"따로 검토 결과를 받을 수 없음 — {window_hold} 벽을 빼고 창호만 다시 "
+            "제출하면 결과가 나온다고 안내하지 말 것. 전문가 확인이 필요하다고 알릴 것."
+        ]
     return [
         "- 벽과 창호를 함께 선택했고 벽 때문에 전체 검토가 보류된 상태. 보류된 벽: "
         f"{held_txt}. 함께 고른 창호: {window_txt}. 보류를 설명할 때는 어느 벽이 왜 "

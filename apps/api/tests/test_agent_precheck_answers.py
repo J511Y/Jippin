@@ -395,6 +395,18 @@ def test_agent_is_told_which_target_is_on_hold_and_what_to_do() -> None:
     assert "다른 방 이름으로 바꾸지 말 것" in ctx
 
 
+def test_agent_does_not_promise_a_window_result_that_would_also_be_held() -> None:
+    js = _mixed_js()
+    js["vlm_supplement"]["judgment_hints"] = {"fire_zone": True}
+    session = {"selected_floorplan_asset_id": "asset-1", "judgment_schema": js}
+    ctx = build_session_state_context(session, None)
+    assert ctx is not None
+    assert "보류된 벽: «욕실1 옆 짧은 벽»" in ctx
+    assert "방화구획에 해당하는지 전문가 확인이 필요해요." in ctx
+    assert "결과가 나온다고 안내하지 말 것" in ctx
+    assert "창호 검토 결과를" not in ctx
+
+
 def test_no_hold_note_when_every_selected_wall_is_reviewable() -> None:
     js = _mixed_js("NON_LOAD_BEARING")
     js["vlm_supplement"] = _vlm(
@@ -752,6 +764,49 @@ async def test_apartment_name_matches_come_before_road_name_matches(
         get_settings.cache_clear()
 
 
+@pytest.mark.asyncio
+async def test_reranked_pages_do_not_drop_or_repeat_addresses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.config import get_settings
+
+    monkeypatch.setenv("JUSO_CONFM_KEY", "test-confm-key")
+    get_settings.cache_clear()
+    upstream = [_juso(f"은마길 {n}", "", False) for n in range(1, 6)]
+    upstream.append(_juso("삼성로 212", "은마아파트", True))
+    client = _Client(upstream)
+    try:
+        seen: list[str] = []
+        for page in (1, 2, 3):
+            got = await leads_service.search_addresses(
+                keyword="은마",
+                page=page,
+                per_page=2,
+                http_client=client,
+                prefer_buildings=True,
+            )
+            # 다시 줄 세우는 범위 안의 쪽은 모두 같은 첫 묶음에서 자른다.
+            assert client.params["currentPage"] == "1"
+            assert client.params["countPerPage"] == "50"
+            seen += [item["road_addr_part1"] for item in got["items"]]
+        assert seen[0] == "삼성로 212"
+        assert sorted(seen) == sorted(
+            ["삼성로 212", *(f"은마길 {n}" for n in range(1, 6))]
+        )
+        # 범위 뒤의 쪽은 API 의 쪽 그대로 받는다(경계가 쪽 크기의 배수라 겹치지 않는다).
+        await leads_service.search_addresses(
+            keyword="은마",
+            page=26,
+            per_page=2,
+            http_client=client,
+            prefer_buildings=True,
+        )
+        assert client.params["currentPage"] == "26"
+        assert client.params["countPerPage"] == "2"
+    finally:
+        get_settings.cache_clear()
+
+
 def test_road_queries_keep_the_api_order() -> None:
     items = [
         {"bd_nm": "가나빌딩", "is_apartment": False, "road_addr_part1": "양천로 400"},
@@ -826,6 +881,37 @@ def test_customer_room_names_are_matched_to_plan_bedrooms(said: str) -> None:
     assert "«거실과 침실1 사이 하부»(내력벽 후보 · 선택 불가)" in ctx
     assert "한 곳뿐이니 이 벽을 두고 답할 것" in ctx
     assert "'그 자리에 벽이 잡히지 않았다'고 답하지 말 것" in ctx
+
+
+def test_a_numbered_bedroom_is_not_matched_to_another_bedroom() -> None:
+    walls = [
+        {"id": "a", "wall_type": "LOAD_BEARING"},
+        {"id": "b", "wall_type": "NON_LOAD_BEARING"},
+    ]
+    only_one = _plan_session(
+        walls[:1], [_wall("a", "거실과 침실1 사이", "LOAD_BEARING")]
+    )
+    ctx = build_session_state_context(
+        only_one, None, user_message="거실과 침실2 사이 벽 철거돼요?"
+    )
+    assert ctx is not None
+    assert "한 곳뿐이니 이 벽을 두고 답할 것" not in ctx
+
+    both = _plan_session(
+        walls,
+        [
+            _wall("a", "거실과 침실1 사이", "LOAD_BEARING"),
+            _wall("b", "거실과 침실 2 사이"),
+        ],
+    )
+    ctx = build_session_state_context(
+        both, None, user_message="거실이랑 침실 2 사이 벽 철거돼요?"
+    )
+    assert ctx is not None
+    assert "한 곳뿐이니 이 벽을 두고 답할 것" in ctx
+    asked = ctx.split("고객이 이번에 말한 벽")[1].split("\n")[0]
+    assert "«거실과 침실 2 사이»(비내력벽 후보 · 선택 가능)" in asked
+    assert "«거실과 침실1 사이»" not in asked
 
 
 def test_several_possible_bedroom_walls_are_listed_with_status() -> None:
