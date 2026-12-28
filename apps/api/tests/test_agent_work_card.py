@@ -91,7 +91,7 @@ async def test_confirm_auto_card_once_per_revision(monkeypatch):
     result = await tools["confirm_address"].ainvoke(
         {"road_address": "테스트로 1", "building_dong": "101", "unit_ho": "101"}
     )
-    assert result["floorplan_card"] is result["await_attachment"] is True
+    assert result["floorplan_card"] is True and "await_attachment" not in result
     assert "revision-" not in str(result)
     assert "방 배치" in result["floorplan_guidance"]
     assert "테스트로" not in result["floorplan_guidance"]

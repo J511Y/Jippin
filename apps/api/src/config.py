@@ -211,6 +211,11 @@ class Settings(BaseSettings):
     # VLM(60s)·에이전트 왕복·멀티턴 여유로 1200s 를 유지한다 — 바깥 예산이 안쪽 대기
     # (콜드스타트/추론)보다 짧으면 아직 기다릴 수 있는 작업을 런너가 먼저 끊는다.
     agent_run_wallclock_timeout_seconds: int = Field(default=1200)
+    # 평면도를 이미 가진 고객에게 주소 찾기 없이 올리는 칸부터 여는 카드(#photo-first).
+    # 준공도면 조회가 켜진 환경에서만 의미가 있다. 화면(FloorplanRequestCard)이 카드의
+    # ``direct_upload`` 를 읽어 올리는 칸을 열도록 배포된 뒤에 켠다 — 그 전에 켜면
+    # 에이전트는 "사진을 올려 주세요"라고 하는데 화면은 주소 찾기를 보여 준다.
+    floorplan_direct_upload_enabled: bool = Field(default=False)
 
     # AI-002 VLM 도면 문맥 해석(SDD §4.4). Mask2Former 레이블을 OpenAI Vision 으로 보완·
     # 정합성 검증한다. 키는 agent 와 공유(openai_api_key). 비활성/실패 시 세그멘테이션

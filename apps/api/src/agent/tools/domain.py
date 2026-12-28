@@ -20,7 +20,7 @@ from ...logging import get_logger
 from ...services import leads, main_flow, report_content, rule_engine, unit_address
 from ...services.session_register import RegisterSession
 
-from .. import review
+from .. import internal_terms, review
 from ..review import derive_wall_type as _derive_wall_type
 from ..review import vlm_window_boundary as _vlm_window_boundary
 
@@ -46,6 +46,19 @@ def _err(error_code: str, message: str) -> dict[str, Any]:
         "error_code": error_code,
         "message": message,
     }
+
+
+def customer_text(value: Any) -> str | None:
+    """모델이 쓴 카드 문구(머리말·요약)를 고객에게 보여도 되는 글로 다듬는다.
+
+    내부 식별자가 든 문장은 뺀다(internal_terms). 남는 글이 없으면 None — 호출자는
+    문구 없이 카드를 띄우거나 기본 문구를 쓴다.
+    """
+
+    if not isinstance(value, str) or not value.strip():
+        return None
+    cleaned, _ = internal_terms.clean(value.strip())
+    return cleaned or None
 
 
 def _safe_error(exc: Exception, fallback_code: str, *, tool: str) -> dict[str, Any]:
@@ -149,8 +162,9 @@ def build_consultation_handoff_spec(
     """
 
     props: dict[str, Any] = {"from_session": str(session_id)}
-    if isinstance(reason, str) and reason.strip():
-        props["reason"] = reason.strip()
+    reason = customer_text(reason)
+    if reason:
+        props["reason"] = reason
     if prefill_message:
         props["prefill_message"] = prefill_message
     if isinstance(prefill_address, str) and prefill_address.strip():
@@ -267,7 +281,7 @@ async def search_address_impl(*, keyword: str) -> dict[str, Any]:
     """도로명주소 API(juso)로 주소 후보를 검색한다(services.leads.search_addresses)."""
 
     try:
-        result = await leads.search_addresses(keyword=keyword)
+        result = await leads.search_addresses(keyword=keyword, prefer_buildings=True)
     except Exception as exc:  # noqa: BLE001 - 구조화 에러로 degrade
         return _safe_error(exc, "ADDRESS_SEARCH_FAILED", tool="search_address")
     items = result.get("items", [])
@@ -389,7 +403,8 @@ async def evaluate_rules_impl(
         if confirmed is None:
             return _err(
                 "REVIEW_INCOMPLETE",
-                review.required_followup(form, run_context.review_submission)
+                review.submission_error(form, run_context.review_submission)
+                or review.required_followup(form, run_context.review_submission)
                 or (form or {}).get("message")
                 or (
                     "검토 항목에 답한 다음 리포트 만들기를 눌러 주세요."
@@ -575,8 +590,15 @@ async def emit_floorplan_request_impl(
     reason: str | None = None,
     work_enabled: bool = False,
     only_if_unattached: bool = False,
+    direct_upload: bool = False,
 ) -> dict[str, Any]:
     """다음 답변에 도면 선택·업로드 카드(FloorplanRequest)를 첨부한다.
+
+    ``direct_upload`` 는 평면도를 이미 갖고 있다는 고객에게 주소 찾기를 거치지 않고
+    올리는 칸부터 보여 주라는 표시다(#photo-first). 준공도면 조회가 켜진 환경에서도
+    주소 리비전을 싣지 않고 ``direct_upload: true`` 를 실어 보낸다 — 화면이 이 값을
+    읽어 주소 찾기 대신 올리는 칸을 연다. 주소는 도면을 올린 뒤 건축물대장 확인
+    단계에서 받는다(업로드 API 는 주소를 요구하지 않는다).
 
     평면도가 아직 첨부되지 않았을 때는 물론, **다른 도면으로 재업로드가 필요할 때**
     (분석 결과 벽·창호 후보 0 등)도 호출된다. 본문에 업로드 방법을 텍스트로
@@ -610,7 +632,10 @@ async def emit_floorplan_request_impl(
     if ok:
         props["prior_asset_id"] = asset_id
     revision = None
-    if work_enabled and session_id and ok and asset_id is None:
+    direct_upload = bool(direct_upload and ok and asset_id is None)
+    if direct_upload:
+        props["direct_upload"] = True
+    elif work_enabled and session_id and ok and asset_id is None:
         try:
             from ...services.work_floorplans import address_revision
 
@@ -633,8 +658,8 @@ async def emit_floorplan_request_impl(
         # 주소 upsert 시 address_id는 유지된다. 내용에 묶인 서명만 카드로 내보낸다.
         # 실제 후보·토큰·검색 상태 및 표시 문구는 세션 소유자에게만 직접 전달한다.
         props["work_address_revision"] = revision
-    elif isinstance(reason, str) and reason.strip():
-        props["reason"] = reason.strip()
+    elif customer_text(reason):
+        props["reason"] = customer_text(reason)
     # 모델에는 실제 열린 카드의 다음 행동만 알려 준다. 주소, 서명, 후보,
     # 도면 유무는 도구 결과나 체크포인트에 복사하지 않는다.
     unit_required = bool(revision and revision.startswith("unit:"))
@@ -650,6 +675,12 @@ async def emit_floorplan_request_impl(
         guidance = "세대 정보를 확인하고 준공도면 찾기를 누르도록 안내하세요. 동이 없는 건물도 선택할 수 있습니다. 아직 도면을 조회하지 않았어요."
     elif revision:
         guidance = "준공도면이 보일 때만 방 배치와 좌우 방향을 확인하도록 안내하세요. 보유 여부를 추측하지 마세요."
+    elif direct_upload:
+        guidance = (
+            "평면도 사진을 바로 올리는 화면을 열었어요. 사진을 올려 달라고만 한 문장으로 "
+            "안내하세요. 주소나 동·호수를 먼저 묻지 말고, 사진을 바로 올릴 수 없다고 "
+            "말하지 마세요. 주소는 도면을 올린 뒤에 확인합니다."
+        )
     else:
         guidance = (
             "직접 첨부용 카드입니다. 주소로 도면을 찾을 수 있다고 안내하지 마세요. "
@@ -658,11 +689,10 @@ async def emit_floorplan_request_impl(
     next_step = {
         "floorplan_card": True,
         "unit_required": unit_required,
-        "await_attachment": True,
         "floorplan_guidance": guidance,
     }
     # 한 턴에 confirm_address와 명시적 요청이 겹쳐도 같은 카드가 두 번 검색하지 않는다.
-    key = (ok, asset_id, revision)
+    key = (ok, asset_id, "direct" if direct_upload else revision)
     if key in run_context.floorplan_requests:
         return _ok(duplicate=True, **next_step)
     spec = {
@@ -899,10 +929,10 @@ async def build_current_overlay(
 
     root = spec.get("root")
     props = spec["elements"][root]["props"]
-    if isinstance(reason, str) and reason.strip():
-        props["reason"] = reason.strip()
-    else:
-        props["reason"] = "추가로 철거를 검토할 벽이나 창호를 골라 다시 제출해 주세요."
+    props["reason"] = (
+        customer_text(reason)
+        or "추가로 철거를 검토할 벽이나 창호를 골라 다시 제출해 주세요."
+    )
     return _ok(component=spec, asset_id=asset_id, source=source)
 
 
@@ -995,10 +1025,13 @@ async def emit_judgment_summary_impl(
     """
 
     rule_verdict: str | None = None
+    rule_checks: list[Any] = []
     try:
         rev = await main_flow.get_session_verdict(session_id)
         v = rev.get("verdict") if isinstance(rev, dict) else None
         rule_verdict = str(v) if isinstance(v, str) else None
+        checks = rev.get("additional_checks") if isinstance(rev, dict) else None
+        rule_checks = checks if isinstance(checks, list) else []
     except Exception:  # noqa: BLE001 - unavailable is never an approval
         rule_verdict = None
 
@@ -1015,13 +1048,19 @@ async def emit_judgment_summary_impl(
 
     props: dict[str, Any] = {
         "decision": decision_used,
-        "title": str(title),
-        "summary": str(summary),
+        "title": customer_text(str(title)) or "선택한 부위 사전검토",
+        "summary": customer_text(str(summary)) or "",
         "rule_backed": rule_backed,
         "session_id": str(session_id),
     }
+    # 확인할 일의 정본은 판정의 additional_checks 다(리포트와 같은 목록·순서). 카드가 그
+    # 목록을 직접 읽으므로, 모델이 따로 지어 쓴 항목은 싣지 않는다 — 실으면 카드의 개수가
+    # 리포트보다 많아진다(#check-items-one-source). 판정에 있는 항목만 그 순서대로 남긴다.
     if risks:
-        props["risks"] = [str(r) for r in risks]
+        wanted = {str(r).strip() for r in risks}
+        kept = [c for c in rule_checks if isinstance(c, str) and c.strip() in wanted]
+        if kept:
+            props["risks"] = kept
     # 이 결과가 유래한 도면 asset 스탬프 — 도면이 **교체**되면 프론트가 이 카드를
     # '이전 도면 기준 결과'로 표시하고 상담 CTA 를 막아, A 도면의 결론에 B 도면이
     # 붙어 나가는 상담 인입을 차단한다(#judgment-asset-stamp).

@@ -175,6 +175,12 @@ def _normalize_v3_predictions(raw_predictions: list[Any]) -> list[Any]:
     return out
 
 
+#: 응답 시간 초과 때 자동으로 다시 시도하는 횟수.
+SEGMENTATION_TIMEOUT_RETRIES = 1
+#: 자동 재시도에 들어갈 때 화면에 내보내는 진행 안내(tool_step started 의 summary).
+TIMEOUT_RETRY_PROGRESS = "분석이 오래 걸려 한 번 더 시도하고 있어요"
+
+
 def _result(
     ok: bool,
     *,
@@ -1292,7 +1298,7 @@ async def segment_session_floorplan(
     if progress is not None:
         progress("도면에서 벽과 공간을 찾고 있어요")
     result = await segment_floorplan_impl(
-        image_url=signed, settings=settings, client=client
+        image_url=signed, settings=settings, client=client, progress=progress
     )
     if not result.get("ok"):
         return result
@@ -1571,8 +1577,17 @@ async def segment_floorplan_impl(
     image_url: str,
     settings: "Settings",
     client: httpx.AsyncClient | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """엔드포인트 호출 + 실패 분류. segmentation-result 형태 dict 반환(raise 안 함)."""
+    """엔드포인트 호출 + 실패 분류. segmentation-result 형태 dict 반환(raise 안 함).
+
+    응답 시간 초과는 **한 번 자동으로 다시 시도**한다(#segmentation-timeout-retry).
+    잠든 엔드포인트가 503 없이 연결만 받고 깨어나는 동안 첫 요청이 시간 초과로 끝나는
+    일이 운영에서 확인됐다. 예전에는 실패를 돌려준 뒤 모델이 도구를 다시 불러, 고객은
+    실패 안내를 본 다음 말없이 재시도가 이어졌다. 이제는 실패를 알리기 전에 여기서
+    다시 시도하고, 다시 시도한다는 사실을 진행 안내로 내보낸다. 두 번째도 시간 초과면
+    ``auto_retried=True`` 와 함께 실패를 돌려준다.
+    """
 
     endpoint = settings.hf_segmentation_endpoint_url
     if not endpoint:
@@ -1603,6 +1618,7 @@ async def segment_floorplan_impl(
         # 예산은 Retry-After 힌트가 개입하면 실제 대기 시간이 불투명해진다. GPU 웨이크가
         # 약 26초이므로 세션 시작 핑 직후 제출돼도 이 예산 안에서 서빙이 시작된다.
         cold_start_deadline: float | None = None
+        timeouts = 0
         while True:
             try:
                 # 모델 카드 계약: inputs 는 data URL/base64/HTTP(S) URL 중 하나. 우리는
@@ -1638,11 +1654,20 @@ async def segment_floorplan_impl(
                     summary="엔드포인트에 연결할 수 없습니다(미배포/DNS).",
                 )
             except httpx.TimeoutException:
-                return _result(
+                timeouts += 1
+                if timeouts <= SEGMENTATION_TIMEOUT_RETRIES:
+                    log.warning("segmentation_timeout_retry", attempt=timeouts)
+                    if progress is not None:
+                        progress(TIMEOUT_RETRY_PROGRESS)
+                    continue
+                failed = _result(
                     False,
                     error_code="SEGMENTATION_TIMEOUT",
                     summary="추론 시간이 초과되었습니다.",
                 )
+                # 서버가 이미 다시 시도했다 — 모델이 같은 턴에 또 부르지 않게 알린다.
+                failed["auto_retried"] = True
+                return failed
             except httpx.RequestError:
                 # ReadError/RemoteProtocolError 등(연결 리셋·중도 끊김) 도 raise 하지
                 # 않고 구조화 에러로 degrade — 런 전체가 AGENT_RUNTIME_ERROR 되지 않게.

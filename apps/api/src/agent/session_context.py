@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 from ..services import report_content, unit_address
-from ..services.estimate import consent_fee
+from ..services.estimate import compute_estimate, consent_fee
 from ..services.session_register import current_request
 
 
@@ -237,6 +237,202 @@ def _region_guidance(
     return by_id, pins
 
 
+#: 위치 안내 한 목록에 싣는 최대 항목 수. VLM 평가 상한(60)보다 작게 잡되, 넘치면
+#: 고객이 이번에 말한 공간과 겹치는 항목부터 남긴다(_most_relevant).
+_MAX_ORIENT_ITEMS = 24
+
+# 고객이 섞어 쓰는 공간 이름을 도면 표기 쪽으로 맞춘다(관련 항목 우선 정렬용).
+_ROOM_SYNONYMS = (
+    ("부엌", "주방"),
+    ("베란다", "발코니"),
+    ("화장실", "욕실"),
+    ("큰방", "안방"),
+    ("작은방", "침실"),
+    ("작은 방", "침실"),
+    ("옷방", "드레스룸"),
+    ("마루", "거실"),
+)
+_ROOM_STEMS = (
+    "거실",
+    "주방",
+    "식당",
+    "안방",
+    "침실",
+    "욕실",
+    "발코니",
+    "현관",
+    "드레스룸",
+    "다용도실",
+    "팬트리",
+    "복도",
+    "대피공간",
+    "실외기실",
+    "방",
+)
+
+
+def _room_stems(text: str) -> set[str]:
+    for said, canonical in _ROOM_SYNONYMS:
+        text = text.replace(said, canonical)
+    found = {stem for stem in _ROOM_STEMS if stem in text}
+    # 안방은 도면에 침실1 로 적히는 일이 많다. 어느 쪽으로 물어도 서로 걸리게 한다.
+    if "안방" in found:
+        found.add("침실")
+    if found - {"방"}:
+        found.discard("방")  # '안방'·'다용도실'에 든 글자일 뿐인 경우
+    return found
+
+
+def _most_relevant(items: list[str], user_message: str | None, limit: int) -> list[str]:
+    """목록이 한도를 넘으면 고객이 이번에 말한 공간과 겹치는 항목부터 남긴다.
+
+    한도 안이면 순서를 바꾸지 않는다. 넘칠 때도 겹침 정도가 같은 항목끼리는 원래 순서다.
+    """
+
+    if len(items) <= limit:
+        return items
+    asked = _room_stems(user_message or "")
+    if not asked:
+        return items[:limit]
+    ranked = sorted(
+        range(len(items)),
+        key=lambda i: (-len(asked & _room_stems(items[i])), i),
+    )
+    return [items[i] for i in sorted(ranked[:limit])]
+
+
+def _load_bearing_locations(
+    walls: list[Any], assessments: dict[str, dict[str, Any]]
+) -> tuple[list[str], int]:
+    """고를 수 없는 내력벽 후보의 위치(중복 제거)와, 위치를 읽지 못한 내력벽 후보 수."""
+
+    from .tools.vlm import UNKNOWN_LOCATION
+
+    locations: list[str] = []
+    unread = 0
+    seen: set[str] = set()
+    for w in walls:
+        if not isinstance(w, dict) or w.get("wall_type") != "LOAD_BEARING":
+            continue
+        rid = w.get("id")
+        if not isinstance(rid, str) or rid in seen:
+            continue
+        seen.add(rid)
+        item = assessments.get(rid)
+        loc = item.get("location") if item and item.get("kind") == "wall" else None
+        loc = loc.strip() if isinstance(loc, str) else ""
+        if not loc or loc == UNKNOWN_LOCATION:
+            unread += 1
+        elif loc not in locations:
+            locations.append(loc)
+    return locations, unread
+
+
+def _won(amount: int) -> str:
+    return f"{amount:,}원"
+
+
+def _report_lines(
+    session: dict[str, Any], judgment: dict[str, Any], address: dict[str, Any] | None
+) -> list[str]:
+    """저장된 판정과 리포트의 예상 견적 — 리포트 화면과 같은 계산을 그대로 옮긴다.
+
+    리포트가 나온 뒤 비용을 물었을 때 "금액을 확인할 수 없어요"라고 답하던 문제를 막는다
+    (#cost-after-report). 금액은 ``compute_estimate`` 가 낸 값만 적는다.
+    """
+
+    rev = session.get("rule_eval_result")
+    if not isinstance(rev, dict) or not isinstance(rev.get("verdict"), str):
+        return []
+    view = report_content.verdict_view(rev)
+    lines = [
+        f"- 리포트 준비됨. 판정 {view['label']} · {view['permit_text']}. 결과나 이유를 묻는 "
+        "질문에는 이 판정과 리포트 내용으로 답하고, 도면 선택 화면을 다시 띄우지 말 것."
+    ]
+    estimate = compute_estimate(
+        rev, heading_households=report_content.heading_households(judgment, address)
+    )
+    if not estimate:
+        lines.append(
+            "- 이 판정에는 리포트 예상 견적이 없음. 비용을 물으면 등록된 안내의 표준 금액만 "
+            "안내할 것."
+        )
+        return lines
+    parts: list[str] = []
+    for item in estimate["items"]:
+        low, high = item.get("amount_min"), item.get("amount_max")
+        if type(low) is not int:
+            parts.append(f"{item['label']} 별도 견적(합계 제외)")
+            continue
+        amount = _won(low) if high in (None, low) else f"{_won(low)}~{_won(high)}"
+        unit = (
+            f", {item['unit_amount']:,}{item['unit']} 기준"
+            if type(item.get("unit_amount")) is int and item.get("unit")
+            else ""
+        )
+        parts.append(f"{item['label']} {amount}{unit}")
+    total = estimate["total_range"]
+    total_txt = (
+        _won(total["min"])
+        if total["min"] == total["max"]
+        else f"{_won(total['min'])}~{_won(total['max'])}"
+    )
+    assumptions = " ".join(estimate.get("assumptions") or [])
+    lines.append(
+        "- 리포트의 예상 견적(부가세 포함): "
+        + "; ".join(parts)
+        + f". 산정한 항목 합계 {total_txt}."
+        + (f" {assumptions}" if assumptions else "")
+        + " 비용을 물으면 이 금액과 기준을 그대로 답할 것. 금액을 확인할 수 없다거나 "
+        "정해진 금액이 없다고 답하지 말 것. 실측·현장 조건에 따라 달라질 수 있다는 점만 "
+        "덧붙일 것."
+    )
+    return lines
+
+
+def _mixed_selection_lines(
+    judgment: dict[str, Any], by_id: dict[str, dict[str, Any]], low_conf: bool
+) -> list[str]:
+    """벽과 창호를 함께 골랐을 때, 한쪽의 보류가 다른 쪽 답을 삼키지 않게 한다.
+
+    검토 화면은 선택 전체를 한 번에 판정하므로 벽 하나가 보류되면 창호 결과도 나오지
+    않는다(#mixed-selection-hold). 어느 대상이 왜 보류인지와, 나머지를 따로 검토받는
+    방법을 에이전트가 말할 수 있게 한다.
+    """
+
+    from .review import held_walls
+
+    walls = [s for s in judgment.get("selected_walls") or [] if isinstance(s, str)]
+    windows = [s for s in judgment.get("selected_windows") or [] if isinstance(s, str)]
+    if not walls or not windows or low_conf:
+        return []
+    held = held_walls(judgment)
+    if not held:
+        return []
+
+    def place(rid: str) -> str:
+        loc = (by_id.get(rid) or {}).get("location")
+        return _data(loc) if isinstance(loc, str) and loc.strip() else "위치 미확인"
+
+    held_txt = "; ".join(f"{place(rid)} — {reason}" for rid, reason in held[:5])
+    window_txt = "; ".join(
+        f"{place(rid)}("
+        + _ASSESSMENT_LABEL.get(
+            str((by_id.get(rid) or {}).get("assessment") or ""), "위치 미확인"
+        )
+        + ")"
+        for rid in windows[:5]
+    )
+    return [
+        "- 벽과 창호를 함께 선택했고 벽 때문에 전체 검토가 보류된 상태. 보류된 벽: "
+        f"{held_txt}. 함께 고른 창호: {window_txt}. 보류를 설명할 때는 어느 벽이 왜 "
+        "보류인지 위 위치 그대로 말하고(다른 방 이름으로 바꾸지 말 것), 창호는 보류 대상이 "
+        "아니라는 점과 '보류된 벽을 선택에서 빼고 창호만 다시 제출하면 창호 검토 결과를 "
+        "바로 받을 수 있다'는 방법을 반드시 함께 알릴 것. 고객이 그렇게 하겠다고 하면 "
+        "show_floorplan_overlay 로 선택 화면을 다시 열 것."
+    ]
+
+
 def _selection_detail(
     region_id: str,
     *,
@@ -272,8 +468,13 @@ def _selection_detail(
 def build_session_state_context(
     session: dict[str, Any] | None,
     address: dict[str, Any] | None,
+    *,
+    user_message: str | None = None,
 ) -> str | None:
     """세션/주소 상태를 사람이 읽는 한국어 스냅샷 블록으로 만든다(없으면 None).
+
+    ``user_message`` 는 고객의 이번 질문이다. 위치 목록이 길어 줄여야 할 때 고객이 말한
+    공간과 겹치는 항목을 먼저 남기는 데만 쓴다(블록에 그대로 싣지 않는다).
 
     주의: 이 블록은 '이미 확보된 사실'만 담아 에이전트가 재질문을 피하게 한다. 추측·미확정
     값은 넣지 않는다.
@@ -434,20 +635,23 @@ def build_session_state_context(
                     "필요하다고 안내할 것.)"
                 )
             # 오리엔테이션(#region-assessments): 사용자가 고르기 **전에도** 어느 벽/창이
-            # 어디인지 생활어로 안내할 수 있게, 선택 가능한 영역의 VLM 위치를 나열한다.
-            # (예: "거실과 발코니 사이는 창호(파란색)로 잡혀 있어요" — 거실 벽을 묻는
-            # 사용자가 초록 벽만 찾다 헤매지 않게.)
+            # 어디인지 생활어로 안내할 수 있게 VLM 위치를 나열한다. 고를 수 없는 내력벽
+            # 후보도 따로 알려 준다 — 고객이 묻는 벽이 내력벽 후보인데 에이전트가 그 사실을
+            # 몰라 "도면에서 골라 주세요"만 되풀이하던 문제를 막는다(#asked-wall-load-bearing).
             orient: list[str] = []
+            unread = 0
             for w in walls:
                 if not isinstance(w, dict) or not isinstance(w.get("id"), str):
                     continue
                 if w.get("wall_type") == "LOAD_BEARING":
-                    continue  # 선택 불가(표시 전용) — 안내에서 제외
+                    continue  # 선택 불가(표시 전용) — 아래에서 따로 안내
                 a = by_id.get(w["id"])
                 loc = a.get("location") if isinstance(a, dict) else None
                 if isinstance(loc, str) and loc.strip():
                     kind = _WALL_TYPE_LABEL.get(str(w.get("wall_type")), "벽")
                     orient.append(f"{w['id']}={_data(loc)}({kind})")
+                else:
+                    unread += 1
             if isinstance(windows, list):
                 for win in windows:
                     if not isinstance(win, dict) or not isinstance(win.get("id"), str):
@@ -459,12 +663,42 @@ def build_session_state_context(
                             str(a.get("assessment") or ""), "창호"
                         )
                         orient.append(f"{win['id']}={_data(loc)}(창호, {label})")
-            if orient:
+                    else:
+                        unread += 1
+            fixed, fixed_unread = _load_bearing_locations(
+                walls, {} if low_conf else assessments
+            )
+            unread += fixed_unread
+            shown = _most_relevant(orient, user_message, _MAX_ORIENT_ITEMS)
+            shown_fixed = _most_relevant(
+                [_data(loc) for loc in fixed], user_message, _MAX_ORIENT_ITEMS
+            )
+            if shown:
                 lines.append(
                     "  (선택 가능한 영역의 도면상 위치 — VLM 이 이미지에서 읽음: "
-                    + "; ".join(orient[:16])
+                    + "; ".join(shown)
                     + ". 사용자가 '○○ 벽'을 말하면 이 위치로 어느 영역인지 짚어 주고, "
                     "거실-발코니 사이가 창호로 잡혀 있으면 그 사실을 먼저 알려 줄 것.)"
+                )
+            if shown_fixed:
+                lines.append(
+                    "  (선택 불가 · 내력벽 후보의 도면상 위치 — VLM 이 이미지에서 읽음: "
+                    + "; ".join(shown_fixed)
+                    + ". 고객이 말한 벽이 여기에 해당하면 도면에서 고르라고 하지 말 것. "
+                    "그 벽은 내력벽 후보라 이 화면에서 철거 검토 대상으로 고를 수 없고, "
+                    "내력벽 철거는 원칙적으로 어려워 구조 검토가 필요하다고 먼저 답한 뒤 "
+                    "전문가 상담을 안내할 것.)"
+                )
+            if shown or shown_fixed:
+                omitted = len(orient) - len(shown) + len(fixed) - len(shown_fixed)
+                lines.append(
+                    "  (위 두 목록은 위치를 읽은 벽·창호 전부임. 고객이 말한 자리의 벽이 "
+                    "어느 목록에도 없으면 고르라고 하지 말고, 도면에서는 그 자리에 벽이 "
+                    "잡히지 않았다고(이미 트여 있거나 분석이 놓쳤을 수 있다고) 알릴 것.)"
+                    if not (omitted or unread)
+                    else "  (위치를 읽지 못했거나 목록에서 생략한 벽·창호가 "
+                    f"{omitted + unread}곳 있음. 고객이 말한 벽이 목록에 없다고 해서 "
+                    "그 자리에 벽이 없다고 단정하지 말 것.)"
                 )
         elif analyzed and session.get("work_attached"):
             lines.append(
@@ -569,6 +803,9 @@ def build_session_state_context(
                     rid, seg_label="창호", assessment=by_id.get(rid), pin=pins.get(rid)
                 )
             )
+
+    lines.extend(_mixed_selection_lines(judgment, by_id, low_conf))
+    lines.extend(_report_lines(session, judgment, address))
 
     # AI-002 VLM 문맥 검토 결과 — 도면 이미지를 본 관찰/보정을 에이전트가 활용하게 한다.
     if isinstance(vlm, dict) and not low_conf:
