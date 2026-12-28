@@ -31,7 +31,7 @@ from ..errors import ZippinException
 from ..logging import get_logger
 from ..services import main_flow
 from ..services.session_register import RegisterSession
-from . import followups, script_guard
+from . import followups, internal_terms, markdown_guard, script_guard
 from .events import SseEventStream
 from .plan_actions import PlanAction, handle_plan_action, plan_action
 from .projection import AssistantMessage, ProjectionWriter, ToolEnd, ToolStart
@@ -255,6 +255,7 @@ async def translate_stream(
     }
     marker = followups.MarkerFilter()
     scripts = script_guard.StreamFilter(guard)
+    terms = internal_terms.StreamFilter()
     async for item in raw_stream:
         if (
             isinstance(item, tuple)
@@ -299,7 +300,7 @@ async def translate_stream(
             text = _message_text(getattr(chunk, "content", ""))
             if text and not getattr(chunk, "tool_calls", None):
                 # 답변 끝 추천 질문 표식 줄은 버튼으로 따로 보여 주므로 본문에 흘리지 않는다.
-                text = scripts.feed(marker.feed(text))
+                text = terms.feed(scripts.feed(marker.feed(text)))
                 if text:
                     yield TokenSignal(text)
             continue
@@ -328,6 +329,7 @@ async def translate_stream(
             continue
         marker.reset()  # 모델 응답 하나가 끝났다 — 다음 응답은 새로 본다.
         scripts.reset()
+        terms.reset()
 
         for node_update in data.values():
             if not isinstance(node_update, dict):
@@ -391,6 +393,19 @@ async def _translate_message(
             if not text and not tool_calls:
                 text = script_guard.FALLBACK
                 marked = []  # 답이 지워졌는데 이어 물을 질문만 남기지 않는다.
+        # 도구·카드·상태 이름 같은 내부 식별자가 든 문장도 고객에게 보내지 않는다.
+        if text and text != script_guard.FALLBACK:
+            text, leaked = internal_terms.clean(text)
+            if leaked:
+                log.warning(
+                    "agent_internal_term_removed",
+                    terms=sorted(set(leaked))[:10],
+                    emptied=not text,
+                )
+                if not text and not tool_calls:
+                    text = script_guard.FALLBACK
+                    marked = []
+            text = markdown_guard.fix_bold(text)
         has_text = bool(text)
     suggested = [tc for tc in tool_calls or [] if tc.get("name") == followups.TOOL_NAME]
     # 추천 질문은 본문과 같은 응답에서 단독으로 호출됐을 때만 그 답변에 붙인다.
@@ -483,7 +498,11 @@ class AgentRunner:
                 session_row["judgment_schema"] = await RegisterSession(
                     self.session_id, self.owner_user_id, self.owner_is_anonymous
                 ).refresh(session_row["judgment_schema"], address_row)
-            session_context = build_session_state_context(session_row, address_row)
+            session_context = build_session_state_context(
+                session_row,
+                address_row,
+                user_message=self._run_context.user_message,
+            )
         except Exception:  # noqa: BLE001 - 스냅샷 실패는 런을 막지 않는다
             log.warning("session_context_build_failed", run_id=str(self.run_id))
         checkpointer = await get_checkpointer()
@@ -1062,9 +1081,10 @@ class AgentRunner:
                     sig.judgment_snapshot = snapshot
                     # 카드·상담 전환이 함께 뜨거나 고객에게 되묻는 답변에는 붙이지 않는다.
                     sig.suggested_questions = (
-                        followups.sanitize(
+                        followups.complete(
                             sig.suggested_questions,
                             asked=self._run_context.user_message,
+                            answer=sig.content,
                         )
                         if followups.allowed_after(sig.content, ui)
                         and snapshot is None
