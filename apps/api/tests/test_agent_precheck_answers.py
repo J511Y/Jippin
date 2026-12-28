@@ -953,3 +953,49 @@ def test_prompt_maps_room_names_and_splits_cost_from_construction() -> None:
     )
     assert "현장을 본 시공업체 견적이 필요하다고 분명히 말합니다" in SYSTEM_PROMPT
     assert "구조 검토가\n     먼저 필요하다는 점을 덧붙입니다" in SYSTEM_PROMPT
+
+
+async def test_cold_start_timeout_reports_waking_and_stops_the_agent_retrying(
+    monkeypatch,
+) -> None:
+    """잠든 분석 서버가 한도 안에 깨어나지 않으면, 깨우는 중이라고 한 번 알리고 실패를
+    '서버가 이미 기다렸다'로 돌려준다 — 모델이 같은 턴에 또 불러 두 배로 기다리게 하거나
+    상담으로 넘기지 않게."""
+    monkeypatch.setattr(segmentation, "_image_url_rejected", lambda *_: False)
+    progress: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(503)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        res = await segment_floorplan_impl(
+            image_url=_IMG,
+            settings=_settings(),
+            client=client,
+            progress=progress.append,
+        )
+    assert res["ok"] is False
+    assert res["error_code"] == "SEGMENTATION_COLD_START_TIMEOUT"
+    assert res["auto_retried"] is True
+    assert progress == [segmentation.COLD_START_PROGRESS]
+    assert len(segmentation.COLD_START_PROGRESS) <= 100  # tool_progress 길이 상한
+    assert "상담으로 넘기지도 말고" in SYSTEM_PROMPT
+
+
+def test_warmup_is_open_to_a_first_time_visitor_without_a_token(monkeypatch) -> None:
+    """처음 온 방문자는 세션을 만들기 전이라 토큰이 없다. 그때도 웨이크업이 걸려야 한다."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from src.routers import agent as agent_router
+
+    calls: list[object] = []
+    monkeypatch.setattr(
+        agent_router, "maybe_warm_segmentation", lambda s: calls.append(s) or True
+    )
+    app = FastAPI()
+    app.include_router(agent_router.router)
+    res = TestClient(app).post("/sessions/agent/warmup", json={})
+    assert res.status_code == 200
+    assert res.json() == {"warmed": True}
+    assert len(calls) == 1

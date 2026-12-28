@@ -481,6 +481,10 @@ export function useAgentStream(
   options: UseAgentStreamOptions = {},
 ): UseAgentStream {
   const { planLine, assetId } = options;
+  // 올리자마자 분석을 요청하면 그 순간의 세션에는 아직 첨부가 없다. 실패 단계에 붙일 도면은
+  // 답이 도착한 때의 값으로 읽는다 — 보낼 때 값을 쓰면 '다시 분석'이 뜨지 않는다.
+  const assetIdRef = useRef(assetId);
+  assetIdRef.current = assetId;
   const pollMs = options.activeRunPollMs ?? DEFAULT_ACTIVE_RUN_POLL_MS;
   const maxWaitMs = options.activeRunMaxWaitMs ?? DEFAULT_ACTIVE_RUN_MAX_WAIT_MS;
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -948,8 +952,8 @@ export function useAgentStream(
                 id: s.id,
                 status: s.status,
                 text: s.text,
-                ...(s.status === 'failed' && s.toolName === 'segment_floorplan' && assetId && !insertBeforeId
-                  ? { analysisAssetId: assetId } : {})
+                ...(s.status === 'failed' && s.toolName === 'segment_floorplan' && assetIdRef.current && !insertBeforeId
+                  ? { analysisAssetId: assetIdRef.current } : {})
               }));
               // resume 재연결 시 서버가 이미 영속된 메시지를 다시 보낼 수 있다 —
               // message_id 로 dedupe 한다(#replay-on-resume).
@@ -1262,7 +1266,6 @@ export function useAgentStream(
     [
       sessionId,
       planLine,
-      assetId,
       setResumeId,
       setActivitySynced,
       parkActivity,

@@ -189,6 +189,36 @@ describe('턴별 작업 내역', () => {
     expect(result.current.activity).toEqual([]);
   });
 
+  it('올리자마자 분석을 요청해 그때는 첨부를 몰랐어도, 실패한 분석에 그 도면을 붙인다', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    installFetch(async (method, url) => {
+      if (url === `${BASE}/runs`) {
+        await held;
+        return sse([
+          { type: 'tool_step', seq: 1, tool_name: 'segment_floorplan', status: 'started' },
+          { type: 'tool_step', seq: 2, tool_name: 'segment_floorplan', status: 'failed', error_code: 'SEGMENTATION_COLD_START_TIMEOUT' },
+          { type: 'message', seq: 3, role: 'assistant', content: '잠시 뒤 다시 시도해 주세요.', message_id: 'm1' },
+          { type: 'done', seq: 4, run_status: 'succeeded' }
+        ], 'run');
+      }
+      return idle()(method, url);
+    });
+    // 보낼 때는 세션에 첨부가 아직 없다. 답이 오기 전에 세션이 새로 읽혀 첨부가 생긴다.
+    const { result, rerender } = renderHook(
+      ({ assetId }: { assetId: string | null }) => useAgentStream('s1', { assetId }),
+      { initialProps: { assetId: null as string | null } },
+    );
+    await waitFor(() => expect(result.current.historyState).toBe('ready'));
+    let sent!: Promise<unknown>;
+    act(() => { sent = result.current.send('도면을 첨부했어요. 분석해 주세요.'); });
+    rerender({ assetId: 'drawing' });
+    release();
+    await act(async () => { await sent; });
+    const failed = result.current.messages.at(-1)?.activity?.find((s) => s.status === 'failed');
+    expect(failed?.analysisAssetId).toBe('drawing');
+  });
+
   it('답변 없이 끝난 요청이 마친 작업은 다음 질문을 보내도 그 입력 아래에 남는다', async () => {
     installFetch((method, url, n) => {
       if (url === `${BASE}/runs`) return n === 1 ? sse([

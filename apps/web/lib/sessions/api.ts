@@ -314,7 +314,7 @@ export async function updateSelectedWalls(
 /**
  * 도면 추론(HF) 엔드포인트 웨이크업 핑 — 세션 진입 1회 + 세션 활성 동안 10분 간격
  * keep-alive(SessionChat). 백엔드가 GET /health 를 보낸다: 잠들어 있으면 스케일업
- * 시작(~26초 뒤 서빙), 웜이면 idle 타이머(15분) 리셋. best-effort — 실패해도
+ * 시작(~26초 뒤 서빙), 웜이면 idle 타이머(15분) 리셋. 로그인 전에도 받는다. best-effort — 실패해도
  * 무시하고, 백엔드가 스로틀하므로 자주 불러도 안전하다.
  */
 export async function warmupSegmentation(): Promise<void> {

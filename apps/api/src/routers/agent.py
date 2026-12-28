@@ -278,9 +278,7 @@ async def retry_activity(
 
 
 @router.post("/agent/warmup")
-async def warmup_segmentation(
-    requester: RequestUser = Depends(require_supabase_request_user),
-) -> dict[str, bool]:
+async def warmup_segmentation() -> dict[str, bool]:
     """HF 세그멘테이션 엔드포인트 웨이크업 핑(콜드스타트 체감 제거 + 세션 웜 유지).
 
     프론트(SessionChat)가 두 시점에 부른다 — (1) /sessions/* 진입 1회, (2) 세션이
@@ -289,8 +287,10 @@ async def warmup_segmentation(
     멈춰 15분 뒤 자연히 잠든다(scale-to-zero 과금 경계).
 
     정적 경로(`/sessions/agent/warmup`)라 `/{session_id}/agent/...` 와 충돌하지 않는다.
-    인증만 요구(익명 허용)하고 세션 소유권은 보지 않는다 — 부수효과는 HF 스케일업
-    트리거/idle 리셋뿐이며 스로틀로 비용을 제한한다. fire-and-forget 이라 즉시 반환한다.
+    로그인 없이 받는다 — 처음 온 방문자는 세션을 만들기 전이라 토큰이 없고, 그때 401 로
+    거절하면 가장 필요한 진입 시점의 웨이크업이 걸리지 않는다(우리집 체크 워밍업과 같은
+    방식). 부수효과는 HF 스케일업 트리거/idle 리셋뿐이고 고객 정보를 읽거나 돌려주지
+    않으며, 프로세스당 스로틀(120초)로 비용을 제한한다. fire-and-forget 이라 즉시 반환한다.
     """
 
     warmed = maybe_warm_segmentation(get_settings())
