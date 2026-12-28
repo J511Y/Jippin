@@ -625,9 +625,10 @@ a[data-faq-row]:focus-visible {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  /* 세로 가운데 맞춤은 아래 .chat-intro 의 auto 여백이 맡는다(넘치면 위에서부터 보인다). */
+  /* 시작 화면 → (모바일) 고지 순으로 세로로 쌓는다. 세로 가운데 맞춤은 아래 .chat-column 의
+     auto 여백이 맡는다(넘치면 위에서부터 보인다). */
+  flex-direction: column;
   align-items: stretch;
-  justify-content: center;
   padding: 24px 0 calc(24px + env(safe-area-inset-bottom, 0px));
 }
 
@@ -2023,7 +2024,7 @@ body:has(.chat-shell[data-full-plan]) {
   flex-direction: column;
 }
 
-.chat-compose > .chat-column > .chat-intro {
+.chat-compose > .chat-column {
   margin-block: auto;
 }
 
