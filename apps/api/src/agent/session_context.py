@@ -509,6 +509,7 @@ def _selection_detail(
     seg_label: str | None,
     assessment: dict[str, Any] | None,
     pin: str | None,
+    shown: str | None = None,
 ) -> str:
     """선택 항목 한 줄 — 세그멘테이션 분류 + VLM 위치/의견/근거(있는 것만).
 
@@ -516,6 +517,10 @@ def _selection_detail(
     (#prompt-injection-vlm)."""
 
     parts: list[str] = []
+    if shown:
+        # 고객 화면(고르기 목록·질문·결과·리포트)에 적힌 이름이다. 서버가 도형에서 계산한
+        # 값이라 격리하지 않는다. 고객에게는 이 이름으로 부르게 해 화면과 말이 같게 한다.
+        parts.append(f"고객 화면의 위치 이름: {shown} (고객에게는 이 이름으로 부를 것)")
     if seg_label:
         parts.append(f"분석 분류: {seg_label}")
     loc = assessment.get("location") if assessment else None
@@ -812,6 +817,17 @@ def build_session_state_context(
                 "- 평면도: 첨부됨(분석 진행/대기). 도면을 다시 요청하지 말 것."
             )
 
+    # 고객 화면에 적힌 위치 이름(#place-name-one-source). 화면과 답변이 같은 이름을 쓴다.
+    # 방 이름으로 된 것만 싣는다 — '도면 왼쪽 위' 같은 자리는 아래 선택 핀이 이미 맡고,
+    # 믿을 만한 VLM 위치가 있을 때 그 자리 표현이 끼어들면 안 된다.
+    from .review import selected_evidence
+
+    shown_places = {
+        rid: item["place"]
+        for rid, item in selected_evidence(judgment).items()
+        if isinstance(item.get("place"), str) and not item["place"].startswith("도면 ")
+    }
+
     # OVERLAY-002 선택 — 사용자가 도면에서 직접 고른 철거 대상 벽.
     selected = judgment.get("selected_walls")
     if isinstance(selected, list) and selected:
@@ -844,6 +860,7 @@ def build_session_state_context(
                     seg_label=_WALL_TYPE_LABEL.get(str(wt.get(rid))),
                     assessment=by_id.get(rid),
                     pin=pins.get(rid),
+                    shown=shown_places.get(rid),
                 )
             )
         conflict = any(
@@ -891,7 +908,11 @@ def build_session_state_context(
         for rid in win_ids[:10]:
             lines.append(
                 _selection_detail(
-                    rid, seg_label="창호", assessment=by_id.get(rid), pin=pins.get(rid)
+                    rid,
+                    seg_label="창호",
+                    assessment=by_id.get(rid),
+                    pin=pins.get(rid),
+                    shown=shown_places.get(rid),
                 )
             )
 

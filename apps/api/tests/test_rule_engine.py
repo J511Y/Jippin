@@ -911,3 +911,12 @@ def test_baseline_ruleset_matches_golden_snapshot():
         "룰셋 버전을 올리고 RULE_GOLDEN_UPDATE=1 로 snapshot 을 갱신한 뒤 "
         "diff 를 리뷰하세요."
     )
+
+
+def test_allow_without_facilities_does_not_point_at_a_missing_section() -> None:
+    """필요 시설이 없으면 '필요 시설을 확인해 주세요'라고 하지 않는다 — 화면에 그 구역이 없다."""
+    from src.services.rule_engine import Verdict, _build_user_message
+
+    assert "필요 시설" not in _build_user_message(Verdict.ALLOW, (), False)
+    assert "필요 시설" in _build_user_message(Verdict.ALLOW, (), True)
+    assert _build_user_message(Verdict.ALLOW, ("x",), False).startswith("일부 조건")

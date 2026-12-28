@@ -51,7 +51,7 @@ import {
 } from '@/lib/sessions/api';
 
 import {
-  coveredPlanTargets, planPlaceOf, resolvePlanTap, selectedIdsOf
+  coveredPlanTargets, placeNameOf, planPlaceOf, resolvePlanTap, selectedIdsOf
 } from '@/lib/sessions/plan-selection';
 
 import { CardHeader, CardShell } from './CardShell';
@@ -63,6 +63,8 @@ export type OverlayRegion = {
   bbox?: number[];
   score?: number;
   requires_hitl?: boolean;
+  /** 서버가 계산한 위치 이름. 검토 뒤 화면이 쓰는 이름과 같다. */
+  place?: string;
 };
 
 export type CropFrame = { x: number; y: number; w: number; h: number };
@@ -130,7 +132,8 @@ function normalizeRegions(raw: unknown): OverlayRegion[] {
       class_name: cls,
       polygon: poly as number[],
       score: typeof item.score === 'number' ? item.score : undefined,
-      requires_hitl: item.requires_hitl === true
+      requires_hitl: item.requires_hitl === true,
+      ...(typeof item.place === 'string' && item.place.trim() ? { place: item.place.trim() } : {})
     });
   }
   return out;
@@ -469,9 +472,10 @@ function FloorplanSelection({
     () => new Set<string>(JSON.parse(selectableIdsSignature) as string[]),
     [selectableIdsSignature]
   );
-  // 고른 곳이 도면 어디인지 — 판독된 공간 이름이나 도면 안의 자리로 적는다.
+  // 고른 곳이 도면 어디인지 — 판독된 공간 이름이나 도면 안의 자리로 적는다. 서버가 실어 준
+  // 이름을 먼저 쓴다(질문·결과·리포트와 같은 이름). 옛 카드에는 없어 화면에서 계산한다.
   const places = useMemo(
-    () => new Map(candidateRegions.map((r) => [r.region_id, planPlaceOf(r, regions, frame)])),
+    () => new Map(candidateRegions.map((r) => [r.region_id, r.place ?? planPlaceOf(r, regions, frame)])),
     [candidateRegions, regions, frame]
   );
 
@@ -801,9 +805,9 @@ function FloorplanSelection({
 
   const kindOf = (id: string) =>
     windowIds.has(id) ? '창호' : uncertainWallIds.has(id) ? '미확정 벽' : '비내력벽 후보';
-  // 검토를 마친 곳은 서버가 읽은 위치 설명이 있다. 없으면 도면에서 계산한 자리를 쓴다.
+  // 고를 때와 검토 뒤에 같은 이름을 쓴다. 서버 이름이 없는 옛 세션만 판독 위치 설명으로 물러난다.
   const placeOf = (id: string) =>
-    session?.selected_region_evidence?.[id]?.model_location?.trim() || places.get(id) || '';
+    placeNameOf(session?.selected_region_evidence?.[id]) || places.get(id) || '';
 
   if (imageReady && submitted && !submitting) {
     return (

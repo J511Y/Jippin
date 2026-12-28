@@ -656,10 +656,22 @@ def build_overlay_spec(
     ``vocab_version`` 은 카드가 class_name 을 어느 어휘로 읽어야 하는지 알려 준다 — 저장된
     옛 카드가 새 의미로 재해석되지 않게 하는 판별자다.
     """
+    # 고를 때 보이는 위치 이름을 서버가 싣는다 — 검토 뒤 화면이 쓰는 이름과 같은 계산이다
+    # (#place-name-one-source). 옛 번들은 모르는 키라 무시하고 제 계산을 쓴다.
+    from ..places import place_names
+
+    walls, spaces, windows = build_judgment_objects(regions)
+    names = place_names(
+        {"wall_objects": walls, "space_objects": spaces, "window_objects": windows}
+    )
+    shown = [
+        {**r, "place": names[r["region_id"]]} if r.get("region_id") in names else r
+        for r in _overlay_safe_regions(regions)
+    ]
     props: dict[str, Any] = {
         "asset_id": str(asset_id),
         "image": image or {},
-        "regions": _overlay_safe_regions(regions),
+        "regions": shown,
         "vocab_version": OVERLAY_VOCAB_VERSION,
     }
     crop = _compute_crop_box(regions, image)

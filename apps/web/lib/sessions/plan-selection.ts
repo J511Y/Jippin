@@ -212,7 +212,17 @@ export type PlanTarget = {
 };
 
 /** 선택 id를 현재 도면과 대조한다. 부분 복구로 번호가 달라지거나 분류가 바뀌는 일을 막는다. */
-export function selectedTargetsOf(judgment: unknown, evidence?: Record<string, { model_score?: number; model_location?: string }>): PlanTarget[] {
+export type RegionEvidence = { model_score?: number; model_location?: string; place?: string };
+
+/**
+ * 고른 곳을 부르는 이름. 고를 때 목록에 보였던 이름(place)을 먼저 쓰고, 그 이름이 없는 옛
+ * 세션에서만 VLM 이 읽은 위치 설명으로 물러난다 — 단계마다 이름이 달라지지 않게.
+ */
+export function placeNameOf(evidence?: RegionEvidence): string {
+  return evidence?.place?.trim() || evidence?.model_location?.trim() || '';
+}
+
+export function selectedTargetsOf(judgment: unknown, evidence?: Record<string, RegionEvidence>): PlanTarget[] {
   if (!isRecord(judgment)) return [];
   const targets: PlanTarget[] = [];
   const ids = selectedIdsOf(judgment);
@@ -232,7 +242,7 @@ export function selectedTargetsOf(judgment: unknown, evidence?: Record<string, {
     const region = evidence?.[id];
     // 분류 점수는 숫자로 보이지 않는다 — 고객이 '허가 확률'로 읽는다. 판독이 뚜렷하지
     // 않을 때만 그 사실을 말로 알린다.
-    const location = region?.model_location?.trim();
+    const location = placeNameOf(region);
     const unclear = typeof region?.model_score === 'number' && region.model_score < UNCLEAR_READING;
     const detail = [location && '도면 판독 위치 · ' + location,
       unclear && '도면에서 또렷하게 읽히지 않아 추가 확인이 필요해요'].filter(Boolean).join(' · ');

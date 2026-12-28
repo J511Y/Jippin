@@ -153,7 +153,7 @@
       ],
       "required_facilities": [],
       "ruleset_version": "2018-775.v3",
-      "user_message": "지금 정보 기준으로는 가능성이 있습니다. 아래 근거와 필요 시설을 확인해 주세요.",
+      "user_message": "지금 정보 기준으로는 가능성이 있습니다. 아래 근거를 확인해 주세요.",
       "verdict": "ALLOW"
     },
     "rule_eval_result": {
@@ -194,7 +194,7 @@
       "required_facilities": [],
       "ruleset_version": "2018-775.v3",
       "schema_version": "1.2.0",
-      "user_message": "지금 정보 기준으로는 가능성이 있습니다. 아래 근거와 필요 시설을 확인해 주세요.",
+      "user_message": "지금 정보 기준으로는 가능성이 있습니다. 아래 근거를 확인해 주세요.",
       "verdict": "ALLOW"
     }
   },

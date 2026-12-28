@@ -857,10 +857,20 @@ _USER_MESSAGES: dict[Verdict, str] = {
 }
 
 
-def _build_user_message(verdict: Verdict, unconfirmed: tuple[str, ...]) -> str:
+#: 필요 시설이 없는 '가능성 있음'. 화면에 없는 '필요 시설' 구역을 보라고 하지 않는다.
+_ALLOW_WITHOUT_FACILITIES = (
+    "지금 정보 기준으로는 가능성이 있습니다. 아래 근거를 확인해 주세요."
+)
+
+
+def _build_user_message(
+    verdict: Verdict, unconfirmed: tuple[str, ...], has_facilities: bool = True
+) -> str:
     # 어떤 조건인지와 확인할 내용은 additional_checks 에 한 번만 표시한다.
     if unconfirmed:
         return "일부 조건이 확인되지 않아 현장 확인이 필요해요."
+    if verdict is Verdict.ALLOW and not has_facilities:
+        return _ALLOW_WITHOUT_FACILITIES
     return _USER_MESSAGES[verdict]
 
 
@@ -972,7 +982,9 @@ def evaluate(rule_input: RuleInput, ruleset: Ruleset = BASELINE_RULESET) -> Rule
         verdict=verdict,
         permit_requirement=permit,
         possibility_label=_POSSIBILITY_LABELS[verdict],
-        user_message=_build_user_message(verdict, unconfirmed),
+        user_message=_build_user_message(
+            verdict, unconfirmed, bool(evaluation.facilities)
+        ),
         reasons=tuple(evaluation.reasons),
         additional_checks=tuple(evaluation.additional_checks),
         hold_reasons=tuple(dict.fromkeys(evaluation.hold_reasons)),

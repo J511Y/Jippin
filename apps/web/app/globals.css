@@ -2210,7 +2210,7 @@ body:has(.chat-shell[data-full-plan]) {
   flex: 1 0 auto;
 }
 
-/* 대화 화면의 모바일 고지(법적 고지 + 사업자 표기). 대화의 맨 끝에 작게 둔다. */
+/* 대화 화면의 고지(법적 고지 + 사업자 표기). 대화의 맨 끝에 작게 둔다. */
 .chat-legal {
   flex: none;
   margin-top: var(--mantine-spacing-xl);
