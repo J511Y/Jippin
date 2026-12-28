@@ -179,6 +179,8 @@ def _normalize_v3_predictions(raw_predictions: list[Any]) -> list[Any]:
 SEGMENTATION_TIMEOUT_RETRIES = 1
 #: 자동 재시도에 들어갈 때 화면에 내보내는 진행 안내(tool_step started 의 summary).
 TIMEOUT_RETRY_PROGRESS = "분석이 오래 걸려 한 번 더 시도하고 있어요"
+#: 잠든 분석 서버를 깨우는 동안 한 번 내보내는 진행 안내.
+COLD_START_PROGRESS = "분석 서버를 깨우고 있어요. 평소보다 조금 더 걸려요"
 
 
 def _result(
@@ -1614,7 +1616,7 @@ async def segment_floorplan_impl(
     if client is None:
         client = httpx.AsyncClient(timeout=settings.hf_segmentation_timeout_seconds)
     try:
-        # 콜드스타트 재시도 예산은 **첫 503 부터의 wall-clock**(기본 60초)이다 — 횟수
+        # 콜드스타트 재시도 예산은 **첫 503 부터의 wall-clock**(기본 120초)이다 — 횟수
         # 예산은 Retry-After 힌트가 개입하면 실제 대기 시간이 불투명해진다. GPU 웨이크가
         # 약 26초이므로 세션 시작 핑 직후 제출돼도 이 예산 안에서 서빙이 시작된다.
         cold_start_deadline: float | None = None
@@ -1688,12 +1690,18 @@ async def segment_floorplan_impl(
                 now = time.monotonic()
                 if cold_start_deadline is None:
                     cold_start_deadline = now + max_wait
+                    if progress is not None:
+                        progress(COLD_START_PROGRESS)
                 if now >= cold_start_deadline:
-                    return _result(
+                    failed = _result(
                         False,
                         error_code="SEGMENTATION_COLD_START_TIMEOUT",
                         summary="콜드스타트 대기 한도를 초과했습니다.",
                     )
+                    # 서버가 이미 한도까지 기다렸다 — 모델이 같은 턴에 또 불러 고객을 두 배로
+                    # 기다리게 하거나 상담으로 넘기지 않게, 시간 초과와 같은 신호를 준다.
+                    failed["auto_retried"] = True
+                    return failed
                 delay = _retry_delay(
                     resp, settings.hf_segmentation_cold_start_poll_seconds
                 )

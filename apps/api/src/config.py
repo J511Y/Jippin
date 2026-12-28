@@ -270,7 +270,7 @@ class Settings(BaseSettings):
     # 이후 26초가 지나기 전에 도면이 제출되는 창을 3초 간격 폴링으로 흡수한다 — 재시도
     # 예산은 첫 503 부터 **wall-clock 60초**(26초 웨이크의 2배 여유). Retry-After/
     # estimated_time 힌트가 오면 폴링 간격 대신 그 값을 따른다(상한 캡).
-    hf_segmentation_cold_start_max_wait_seconds: int = Field(default=60)
+    hf_segmentation_cold_start_max_wait_seconds: int = Field(default=120)
     hf_segmentation_cold_start_poll_seconds: int = Field(default=3)
     # 배포된 엔드포인트가 서빙하는 모델의 어휘 세대(3|4). **요청 파라미터는 응답을 보기
     # 전에 정해야 하므로**, 응답으로 어휘를 판별하는 것만으로는 threshold 를 맞출 수 없다
