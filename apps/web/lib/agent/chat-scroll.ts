@@ -39,6 +39,18 @@ export function followTop(
 }
 
 /**
+ * 고객이 직접 대화 끝으로 내려와 있는 카드. 그 카드는 다시 머리로 끌어올리지 않는다.
+ *
+ * 화면보다 긴 카드의 끝까지 내려오면 '맨 아래로' 줄이 사라져 스크롤 영역이 커지는데, 그때
+ * 같은 카드의 머리로 되돌리면 끝을 읽을 수 없다. 우리가 옮긴 것(moved=false)은 고객의 뜻이
+ * 아니므로 기록을 바꾸지 않고, 새 카드가 오면 anchor 가 달라져 다시 머리에 맞춘다.
+ */
+export function endPinAfterScroll<T>(pinned: T | null, moved: boolean, nearEnd: boolean, anchor: T | null): T | null {
+  if (!moved) return pinned;
+  return nearEnd ? anchor : null;
+}
+
+/**
  * 스크롤 이벤트 뒤에도 대화를 따라갈지.
  * 우리가 옮긴 자리(expectedTop)에 그대로 있으면 고객이 움직인 것이 아니다 — 그사이 본문이
  * 길어져 끝에서 멀어졌더라도 따라가기를 끄지 않는다. 고객이 직접 움직였을 때만 끝에

@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => {
     track: vi.fn(),
     createSession: vi.fn(),
     getSession: vi.fn(),
+    uploadSessionFloorplan: vi.fn(),
     history: vi.fn(),
     status: vi.fn(),
     send: vi.fn()
@@ -20,6 +21,10 @@ vi.mock('@/lib/leads/ensure-anonymous-session', () => ({
   ensureAnonymousSession: vi.fn(async () => ({}))
 }));
 vi.mock('@/lib/sessions/api', () => ({ ...mocks, warmupSegmentation: vi.fn() }));
+vi.mock('@/lib/sessions/upload', () => ({
+  uploadSessionFloorplan: mocks.uploadSessionFloorplan,
+  deleteSessionFloorplan: vi.fn()
+}));
 vi.mock('@/lib/analytics/sessions-funnel', () => ({
   trackPrecheckSessionStart: mocks.track,
   trackPrecheckAddressSelect: vi.fn()
@@ -584,6 +589,22 @@ describe('사전검토 대화', () => {
     unmount();
     render(<SessionChat sessionId="s" initialSession={unit as SessionResponse} />);
     expect(screen.queryByRole('button', { name: '평면도 사진 올리기' })).toBeNull();
+  });
+
+  it('사진을 올리는 중에는 대화가 이어져도 올리기 카드를 거두지 않고, 그동안 보내기를 막는다', async () => {
+    const empty = { id: 's', selected_floorplan_asset_id: null, has_report: false } as SessionResponse;
+    mocks.uploadSessionFloorplan.mockReturnValue(new Promise(() => {}));
+    const { container, rerender } = render(<SessionChat sessionId="s" initialSession={empty} />);
+    fireEvent.click(screen.getByRole('button', { name: '평면도 사진 올리기' }));
+    fireEvent.drop(screen.getByTestId('floorplan-dropzone'), {
+      dataTransfer: { types: ['Files'], files: [new File(['x'], 'plan.jpg', { type: 'image/jpeg' })] }
+    });
+    await waitFor(() => expect(mocks.uploadSessionFloorplan).toHaveBeenCalled());
+    await waitFor(() => expect(input().disabled).toBe(true));
+    // 올리는 사이 앞선 답변이 도착해 대화가 길어져도 카드는 남아 있어야 한다.
+    mocks.history.mockReturnValue([{ id: 'late', role: 'assistant', content: '앞선 질문의 답변이에요.' }]);
+    rerender(<SessionChat sessionId="s" initialSession={empty} />);
+    expect(container.querySelector('#upload-s')).toBeTruthy();
   });
 
   it('답변 중에도 둥근 버튼은 보내기로 남고, 눌러도 적은 글을 지우거나 보내지 않는다', () => {

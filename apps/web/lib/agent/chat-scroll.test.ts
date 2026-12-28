@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { distanceToEnd, followAfterScroll, followTop, isNearEnd } from './chat-scroll';
+import { distanceToEnd, endPinAfterScroll, followAfterScroll, followTop, isNearEnd } from './chat-scroll';
 
 describe('followTop', () => {
   it('새 카드가 없으면 대화 끝에 맞춘다', () => {
@@ -30,6 +30,29 @@ describe('isNearEnd', () => {
 
   it('대화 아래 고지 영역까지 내려가도 맨 아래다', () => {
     expect(distanceToEnd({ scrollTop: 1420, clientHeight: 500, end: 1800 })).toBe(0);
+  });
+});
+
+describe('endPinAfterScroll', () => {
+  it('고객이 긴 카드의 끝으로 내려오면 그 카드를 끝에 둔 것으로 기억한다', () => {
+    expect(endPinAfterScroll(null, true, true, 'card')).toBe('card');
+  });
+
+  it('우리가 옮긴 스크롤은 기억을 바꾸지 않는다', () => {
+    expect(endPinAfterScroll('card', false, false, 'card')).toBe('card');
+    expect(endPinAfterScroll(null, false, true, 'card')).toBeNull();
+  });
+
+  it('고객이 다시 위로 올리면 잊는다', () => {
+    expect(endPinAfterScroll('card', true, false, 'card')).toBeNull();
+  });
+
+  it('끝에 둔 카드는 머리가 아니라 끝에 맞추고, 새 카드는 다시 머리에 맞춘다', () => {
+    const view = { clientHeight: 500, end: 1800 };
+    const top = (pinned: string | null, anchor: string) =>
+      followTop(view, pinned === anchor ? null : 1100, 16);
+    expect(top('card', 'card')).toBe(1300);
+    expect(top('card', 'next')).toBe(1084);
   });
 });
 

@@ -25,7 +25,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { FloorplanRequestCard } from '@/components/a2ui/cards/FloorplanRequestCard';
 import { a2uiRootType, awaitingAddressPick } from '@/components/a2ui/presentation';
 import { ChatActionsProvider, CurrentAssistantTurn, isSessionSnapshot, type SelectionDraft } from '@/components/agent/chat-actions';
-import { followAfterScroll, followTop, isNearEnd, type ScrollView } from '@/lib/agent/chat-scroll';
+import { endPinAfterScroll, followAfterScroll, followTop, isNearEnd, type ScrollView } from '@/lib/agent/chat-scroll';
 import { trackPrecheckSessionStart } from '@/lib/analytics/sessions-funnel';
 import { ensureAnonymousSession } from '@/lib/leads/ensure-anonymous-session';
 import { useAgentStream } from '@/lib/agent/useAgentStream';
@@ -114,7 +114,10 @@ function Conversation({
   const [uploadEntry, setUploadEntry] = useState<number | null>(pendingFirstMessage?.upload ? 0 : null);
   const canAttach = sessionRow?.selected_floorplan_asset_id === null && !sessionRow.floorplan_needs_refresh &&
     !hasConsultation && !sessionRow.has_report;
-  const showUpload = uploadEntry === messages.length && !!sessionRow && !hasConsultation && !sessionRow.has_report;
+  // 올리는 중에는 대화가 이어져도 카드를 거두지 않는다 — 거두면 올리던 사진이 등록되지 않고 버려진다.
+  const [uploadPending, setUploadPending] = useState(false);
+  const showUpload = (uploadEntry === messages.length || uploadPending) &&
+    !!sessionRow && !hasConsultation && !sessionRow.has_report;
   const [reviewSync, setReviewSync] = useState<'current' | 'waiting' | 'failed'>('current');
   const floorplanReplaced = sessionRow ? sessionRow.floorplan_replaced === true : undefined;
   const selectedFloorplanAssetId = sessionRow?.selected_floorplan_asset_id;
@@ -143,6 +146,8 @@ function Conversation({
   const following = useRef(true);
   // 우리가 마지막으로 옮겨 둔 자리. 스크롤 이벤트가 고객의 움직임인지 가르는 기준이다.
   const expectedTop = useRef<number | null>(null);
+  // 고객이 직접 끝까지 내려 읽은 카드. 같은 카드의 머리로 다시 끌어올리지 않는다.
+  const endPin = useRef<HTMLElement | null>(null);
   const lastId = useRef<string | undefined>(undefined);
   const [atBottom, setAtBottom] = useState(true);
   const viewOf = useCallback((el: HTMLElement): ScrollView => ({
@@ -158,6 +163,10 @@ function Conversation({
     // 본문이 길어졌을 뿐 고객이 움직이지 않았다면 따라가기를 끄지 않는다. 결과 카드가
     // 붙는 순간의 스크롤 이벤트가 따라가기를 꺼서 카드가 화면 밖에 열리던 문제를 막는다.
     following.current = followAfterScroll(following.current, view, expectedTop.current);
+    const moved = expectedTop.current === null || Math.abs(el.scrollTop - expectedTop.current) > 1;
+    endPin.current = endPinAfterScroll(
+      endPin.current, moved, isNearEnd(view), moved ? arrivalOf(columnRef.current, el)?.el ?? null : null
+    );
     expectedTop.current = el.scrollTop;
     // 임계값 80px — 거의 바닥이면 버튼을 숨겨 깜빡임을 막는다.
     setAtBottom(isNearEnd(view));
@@ -213,7 +222,8 @@ function Conversation({
       const view = viewOf(el);
       const anchor = arrivalOf(columnRef.current, el);
       const inset = parseFloat(getComputedStyle(el).scrollPaddingTop) || 0;
-      const top = followTop(view, anchor ? anchor.top : null, inset);
+      const pinned = anchor !== null && endPin.current === anchor.el;
+      const top = followTop(view, anchor && !pinned ? anchor.top : null, inset);
       const toHead = anchor !== null && top < followTop(view, null);
       // 카드 안에서 입력하는 중에는 카드 머리로 끌어올리지 않는다.
       if (!(toHead && anchor.el.contains(document.activeElement))) el.scrollTop = top;
@@ -431,7 +441,7 @@ function Conversation({
               {showUpload && (
                 <CurrentAssistantTurn.Provider value>
                   <Box className="chat-tools" data-arrival id={`upload-${sessionId}`} tabIndex={-1}>
-                    <FloorplanRequestCard entry payload={{ prior_asset_id: null }} />
+                    <FloorplanRequestCard entry payload={{ prior_asset_id: null }} onPending={setUploadPending} />
                   </Box>
                 </CurrentAssistantTurn.Provider>
               )}
@@ -500,6 +510,8 @@ function Conversation({
                   return send(text);
                 }}
                 busy={busy}
+                // 사진을 올리는 중에 보낸 말이 분석 요청과 겹치지 않게 잠깐 막는다.
+                disabled={uploadPending}
                 variant="dock"
                 initialValue={pendingFirstMessage?.draft}
                 recoverText={error && last?.role === 'user' ? last.content : undefined}

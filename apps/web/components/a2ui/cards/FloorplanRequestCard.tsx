@@ -89,15 +89,26 @@ export function isFloorplanRequestPayload(
  * entry — 고객이 직접 연 올리기 카드(시작 화면·입력창의 '평면도 올리기').
  * 주소로 준공도면을 찾는 단계를 거치지 않고 올리기 폼을 바로 보여 준다.
  */
-export function FloorplanRequestCard({ payload, entry = false }: { payload: FloorplanRequestPayload; entry?: boolean }) {
+export function FloorplanRequestCard({ payload, entry = false, onPending }: {
+  payload: FloorplanRequestPayload;
+  entry?: boolean;
+  /** 올리기·등록이 진행 중인지 알린다. 그동안 대화 화면이 이 카드를 거두지 않게 한다. */
+  onPending?: (pending: boolean) => void;
+}) {
   const actions = useChatActions();
   // 주소가 달라지면 첨부 대기 파일, 재시도, 계속 기다리기 선택까지 함께 초기화한다.
   // 같은 요청을 대화 아래에 다시 보여 줄 때는 입력을 그대로 유지한다.
   const key = JSON.stringify([actions?.sessionId, payload.work_address_revision ?? actions?.session?.work_detail_revision]);
-  return <SessionPlanRequest key={key} payload={payload} entry={entry || payload.direct_upload === true} />;
+  return (
+    <SessionPlanRequest key={key} payload={payload} entry={entry || payload.direct_upload === true} onPending={onPending} />
+  );
 }
 
-function SessionPlanRequest({ payload, entry }: { payload: FloorplanRequestPayload; entry: boolean }) {
+function SessionPlanRequest({ payload, entry, onPending }: {
+  payload: FloorplanRequestPayload;
+  entry: boolean;
+  onPending?: (pending: boolean) => void;
+}) {
   const actions = useChatActions();
   const currentTurn = useContext(CurrentAssistantTurn);
   const titleId = useId();
@@ -107,6 +118,10 @@ function SessionPlanRequest({ payload, entry }: { payload: FloorplanRequestPaylo
   const [phase, setPhase] = useState<'uploading' | 'registering' | 'checking' | null>(null);
   const [uncertain, setUncertain] = useState(false);
   const busy = phase !== null;
+  useEffect(() => {
+    onPending?.(busy);
+    return () => onPending?.(false);
+  }, [busy, onPending]);
   const uploading = useRef(false);
   const mounted = useRef(false);
   useEffect(() => {
