@@ -45,7 +45,11 @@ const addressCandidate = z.object({
   id: z.string(),
   road_address: z.string(),
   jibun_address: z.string().optional(),
-  building_name: z.string().optional()
+  building_name: z.string().optional(),
+  // 같은 단지 이름을 가려 보는 동 목록(서버가 줄 때만).
+  buildings: z.string().optional(),
+  det_bd_nm: z.string().nullable().optional(),
+  is_apartment: z.boolean().optional()
 });
 
 const overlayRegion = z.object({
@@ -67,9 +71,14 @@ export const a2uiCatalog = defineCatalog(schema, {
         // asset 이 붙었는가"를 판정하는 근거(#floorplan-request-prior-asset).
         prior_asset_id: z.string().nullable().optional(),
         work_address_revision: z.string().optional(),
+        // 평면도를 갖고 있다는 고객에게 주소 찾기를 건너뛰고 올리기부터 여는 표시. 선언하지
+        // 않으면 Zod 가 지워 카드가 주소부터 묻는다.
+        direct_upload: z.boolean().optional(),
         address_options: z.array(z.object({
           road_address: z.string().min(1).max(200),
-          apartment_name: z.string().max(100).optional()
+          apartment_name: z.string().max(100).optional(),
+          // 그 주소에 속한 동 목록 — 같은 단지 이름을 가려 보는 줄.
+          buildings: z.string().max(100).optional()
         })).max(10).optional()
       }),
       description:

@@ -116,6 +116,16 @@ const FALLBACK: ToolDisplay = {
   hidden: true
 };
 
+/** 길게는 1분쯤 걸리는 도면 분석 — 대기 시간 안내를 붙이는 유일한 단계다. */
+export const ANALYSIS_TOOL = 'segment_floorplan';
+
+/** 한 번 실패한 작업을 같은 턴에서 다시 시작했을 때의 문구. */
+export function toolRetryText(toolName: string): string {
+  if (toolName === ANALYSIS_TOOL) return '분석이 길어져 도면을 다시 분석하고 있어요';
+  const { label } = toolDisplay(toolName);
+  return `${label || '처리'} 단계를 다시 시도하고 있어요`;
+}
+
 export function toolDisplay(toolName: string): ToolDisplay {
   return Object.hasOwn(TOOL_DISPLAY, toolName) ? TOOL_DISPLAY[toolName]! : FALLBACK;
 }

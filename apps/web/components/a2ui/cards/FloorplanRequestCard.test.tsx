@@ -352,3 +352,38 @@ describe('FloorplanRequestCard 미리보기 스텁 (simulateUploads)', () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 });
+
+describe('주소 찾기를 건너뛰는 올리기 카드', () => {
+  const work = {
+    id: 'session-1', selected_floorplan_asset_id: null, work_enabled: true, work_can_search: false,
+    work_detail_revision: null, has_report: false
+  };
+  function Direct({ payload, entry }: { payload: FloorplanRequestPayload; entry?: boolean }) {
+    return (
+      <ChatActionsProvider value={{
+        sessionId: 'session-1', busy: false, sendMessage: vi.fn(),
+        session: work as never, selectedFloorplanAssetId: null
+      }}>
+        <FloorplanRequestCard payload={payload} entry={entry} />
+      </ChatActionsProvider>
+    );
+  }
+
+  it('direct_upload 가 온 카드는 주소를 묻지 않고 올리기 폼을 바로 연다', () => {
+    const { container } = render(<Direct payload={{ prior_asset_id: null, direct_upload: true }} />);
+    expect(screen.getByText('평면도 사진을 올려 주세요')).toBeTruthy();
+    expect(container.querySelector('input[type=file]')).toBeTruthy();
+    expect(screen.queryByLabelText('지역과 아파트 이름')).toBeNull();
+  });
+
+  it('고객이 직접 연 올리기 카드(entry)도 같다', () => {
+    const { container } = render(<Direct payload={{ prior_asset_id: null }} entry />);
+    expect(container.querySelector('input[type=file]')).toBeTruthy();
+    expect(screen.queryByLabelText('지역과 아파트 이름')).toBeNull();
+  });
+
+  it('direct_upload 는 불리언만 뜻을 갖고, 없는 구 서버 카드는 종전대로 둔다', () => {
+    expect(isFloorplanRequestPayload({ direct_upload: true })).toBe(true);
+    expect(isFloorplanRequestPayload({})).toBe(true);
+  });
+});

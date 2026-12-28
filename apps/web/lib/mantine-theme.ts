@@ -136,9 +136,12 @@ export const jippinTokens = {
   },
   // 비활성 입력 상태 토큰 (COLOR_SYSTEM.md §3.1). prefill 된 실제 데이터가 또렷이
   // 읽히도록 진한 텍스트색을 둔다 — 일반 비활성 텍스트(content.subtle)와 구분.
+  // controlBorder: 입력란·선택 줄처럼 조작하는 컨트롤의 외곽선. 흰 바탕 대비 3.7:1
+  // (WCAG 1.4.11 비텍스트 대비 3:1). 카드·구분선은 계속 brand.border 를 쓴다.
   form: {
     disabledSurface: '#F0F0F0',
-    disabledText: '#1C1C1C'
+    disabledText: '#1C1C1C',
+    controlBorder: '#768891'
   }
 } as const;
 
@@ -235,6 +238,7 @@ export const jippinCssVariablesResolver: CSSVariablesResolver = () => ({
     '--jippin-notice-legal': jippinTokens.notice.legal,
     '--jippin-form-disabled-surface': jippinTokens.form.disabledSurface,
     '--jippin-form-disabled-text': jippinTokens.form.disabledText,
+    '--jippin-form-control-border': jippinTokens.form.controlBorder,
     // 제도 격자 캔버스 토큰 — globals.css body 배경이 소비한다.
     '--jippin-grid-minor': jippinTokens.brand.gridMinor,
     '--jippin-grid-major': jippinTokens.brand.gridMajor,

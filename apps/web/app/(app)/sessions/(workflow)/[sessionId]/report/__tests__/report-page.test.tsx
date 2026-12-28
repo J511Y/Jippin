@@ -82,15 +82,25 @@ describe('SessionReportPage (2026-09 재설계)', () => {
     });
     render(<SessionReportPage />);
 
-    // 페이지 h1 은 항상 '리포트' 정체성, 판정은 h2(display) — 실패/미준비 상태에서도 헤딩이 남는다.
-    const h2 = await screen.findByRole('heading', { level: 2, name: /조건부 가능/ });
-    expect(h2.textContent).toContain('조건부 가능');
-    expect(screen.getByRole('heading', { level: 1, name: 'AI 사전검토 리포트' })).toBeTruthy();
+    // 결론이 준비되면 결론이 이 화면의 제목(h1, display)이다. 문서 이름과 판정 일시는 그 위의
+    // 작은 줄로 내린다 — '리포트'라는 제목이 결론보다 크게 보이지 않게.
+    const verdict = await screen.findByRole('heading', { level: 1, name: /조건부 가능/ });
+    expect(verdict.textContent).toContain('조건부 가능');
+    expect(verdict.className).toContain('report-verdict');
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
     // 판정은 한 번만 — 옛 화면의 '판단 결과' 카드 중복 제거.
     expect(screen.getAllByText('조건부 가능')).toHaveLength(1);
-    // PageHeader 부제: 판정 일시만(날짜 + 시각, '판정' 접미 없음).
-    expect(screen.getByText('2026년 6월 29일 12:00')).toBeTruthy();
+    expect(screen.getByText('AI 사전검토 리포트 · 2026년 6월 29일 12:00')).toBeTruthy();
+    // 무엇을 검토했는지 — 주소를 결론과 함께 밝힌다.
+    expect(screen.getByText('서울특별시 강남구 테헤란로 101 래미안아파트 103동 1201호')).toBeTruthy();
     expect(screen.getByText('2곳 선택')).toBeTruthy();
+    // 다음 행동(상담·PDF)은 결론 바로 아래, 세부 사실보다 앞에 둔다.
+    const pdf = screen.getByRole('button', { name: 'PDF 리포트 받기' });
+    expect(pdf.compareDocumentPosition(screen.getByText('2곳 선택')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 결론이 안내하는 '필요 시설'은 접어 두지 않고 같은 이름의 구역으로 보여 준다.
+    expect(screen.getByRole('heading', { level: 3, name: '필요 시설' })).toBeTruthy();
+    expect(screen.getByText('방화판')).toBeTruthy();
+    expect(screen.getByRole('link', { name: '1가지 · 아래에서 확인' }).getAttribute('href')).toBe('#report-facilities');
     expect(screen.getByText('필요')).toBeTruthy();
     expect(screen.getByText('1건')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'PDF 리포트 받기' })).toBeTruthy();
@@ -160,7 +170,7 @@ describe('SessionReportPage (2026-09 재설계)', () => {
     });
     apiMocks.getSession.mockResolvedValueOnce({ selected_floorplan_asset_id: null, judgment_schema: {} });
     render(<SessionReportPage />);
-    await screen.findByRole('heading', { level: 2, name: /어려움/ });
+    await screen.findByRole('heading', { level: 1, name: /어려움/ });
     expect(screen.queryByText('예상 견적')).toBeNull();
   });
 
@@ -232,7 +242,7 @@ describe('리포트 스냅샷 재시도', () => {
     apiMocks.getSessionReport.mockResolvedValueOnce(REPORT);
     apiMocks.getSession.mockRejectedValueOnce(new Error('network'));
     render(<SessionReportPage />);
-    await screen.findByRole('heading', { level: 2 });
+    await screen.findByRole('heading', { level: 1, name: /조건부 가능/ });
     expect(screen.getByText('도면 이미지를 지금 불러올 수 없어요')).toBeTruthy();
     expect(screen.getByRole('button', { name: '다시 시도' })).toBeTruthy();
     // 선택 수도 0 을 사실처럼 말하지 않는다.

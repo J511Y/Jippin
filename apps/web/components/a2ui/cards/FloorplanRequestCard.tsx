@@ -50,10 +50,12 @@ import { NO_PLAN_HELP_MESSAGE, WorkFloorplans } from './WorkFloorplans';
 export type FloorplanRequestPayload = {
   reason?: string;
   work_address_revision?: string;
-  address_options?: { road_address: string; apartment_name?: string }[];
+  address_options?: { road_address: string; apartment_name?: string; buildings?: string }[];
   /** 카드 발행 시점에 세션에 이미 선택돼 있던 asset id (서버 스탬프). null=발행
    *  시점에 도면 없음, undefined=스탬프 없는 구 카드(#floorplan-request-prior-asset). */
   prior_asset_id?: string | null;
+  /** 평면도를 이미 갖고 있다는 고객 — 주소로 준공도면을 찾지 않고 올리기부터 연다. 구 서버는 보내지 않는다. */
+  direct_upload?: boolean;
 };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -83,15 +85,30 @@ export function isFloorplanRequestPayload(
   );
 }
 
-export function FloorplanRequestCard({ payload }: { payload: FloorplanRequestPayload }) {
+/**
+ * entry — 고객이 직접 연 올리기 카드(시작 화면·입력창의 '평면도 올리기').
+ * 주소로 준공도면을 찾는 단계를 거치지 않고 올리기 폼을 바로 보여 준다.
+ */
+export function FloorplanRequestCard({ payload, entry = false, onPending }: {
+  payload: FloorplanRequestPayload;
+  entry?: boolean;
+  /** 올리기·등록이 진행 중인지 알린다. 그동안 대화 화면이 이 카드를 거두지 않게 한다. */
+  onPending?: (pending: boolean) => void;
+}) {
   const actions = useChatActions();
   // 주소가 달라지면 첨부 대기 파일, 재시도, 계속 기다리기 선택까지 함께 초기화한다.
   // 같은 요청을 대화 아래에 다시 보여 줄 때는 입력을 그대로 유지한다.
   const key = JSON.stringify([actions?.sessionId, payload.work_address_revision ?? actions?.session?.work_detail_revision]);
-  return <SessionPlanRequest key={key} payload={payload} />;
+  return (
+    <SessionPlanRequest key={key} payload={payload} entry={entry || payload.direct_upload === true} onPending={onPending} />
+  );
 }
 
-function SessionPlanRequest({ payload }: { payload: FloorplanRequestPayload }) {
+function SessionPlanRequest({ payload, entry, onPending }: {
+  payload: FloorplanRequestPayload;
+  entry: boolean;
+  onPending?: (pending: boolean) => void;
+}) {
   const actions = useChatActions();
   const currentTurn = useContext(CurrentAssistantTurn);
   const titleId = useId();
@@ -101,6 +118,10 @@ function SessionPlanRequest({ payload }: { payload: FloorplanRequestPayload }) {
   const [phase, setPhase] = useState<'uploading' | 'registering' | 'checking' | null>(null);
   const [uncertain, setUncertain] = useState(false);
   const busy = phase !== null;
+  useEffect(() => {
+    onPending?.(busy);
+    return () => onPending?.(false);
+  }, [busy, onPending]);
   const uploading = useRef(false);
   const mounted = useRef(false);
   useEffect(() => {
@@ -174,7 +195,7 @@ function SessionPlanRequest({ payload }: { payload: FloorplanRequestPayload }) {
   const hasPriorFloorplan = currentAssetId != null || locallyAttached;
   const disabled = busy || selecting || streaming || attached || !interactive;
   // 세션 조회가 끝나고 실제로 비어 있는 최신 요청에만 연결한다.
-  const legacyLookup = session?.work_enabled && !currentAssetId && !payload.work_address_revision;
+  const legacyLookup = !entry && session?.work_enabled && !currentAssetId && !payload.work_address_revision;
   const revision = legacyLookup
     ? !session.work_detail_revision ? 'needs_address'
       : session.work_can_search ? session.work_detail_revision : 'unit:' + session.work_detail_revision

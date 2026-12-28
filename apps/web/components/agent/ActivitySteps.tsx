@@ -2,9 +2,12 @@
 
 import { Button, VisuallyHidden } from '@mantine/core';
 import { IconAlertTriangle, IconCheck, IconChevronDown, IconCircle } from '@tabler/icons-react';
+import { useEffect, useState } from 'react';
 
 import type { ChatActivityStep } from '@/components/a2ui';
+import { analysisWait, elapsedLabel } from '@/lib/agent/activity';
 import type { PlanTodo } from '@/lib/agent/useAgentStream';
+import { getFloorplanAssetSignedUrl } from '@/lib/sessions/api';
 
 import { type ChatActions, useChatActions } from './chat-actions';
 
@@ -26,11 +29,56 @@ export function canRetryAnalysis(steps: ChatActivityStep[], actions: ChatActions
     schema && !schema.wall_objects && !schema.window_objects && !schema.selected_walls && !schema.selected_windows);
 }
 
+/** 분석 중인 도면을 작게 보여 준다. 링크를 받지 못하면 아무것도 그리지 않는다. */
+function PlanThumb({ sessionId, assetId }: { sessionId: string; assetId: string }) {
+  const [src, setSrc] = useState<string>();
+  useEffect(() => {
+    let ignore = false;
+    getFloorplanAssetSignedUrl(sessionId, assetId).then(
+      (url) => { if (!ignore && url) setSrc(url); },
+      () => undefined
+    );
+    return () => { ignore = true; };
+  }, [sessionId, assetId]);
+  if (!src) return null;
+  // eslint-disable-next-line @next/next/no-img-element -- 짧게 쓰는 서명 URL 이라 최적화 대상이 아니다.
+  return <img className="chat-wait__plan" src={src} alt="분석 중인 도면" onError={() => setSrc(undefined)} />;
+}
+
+/**
+ * 도면 분석은 길게는 1분쯤 걸린다. 같은 한 줄만 두면 멈춘 것처럼 보이므로 보통 걸리는
+ * 시간과 지난 시간을 함께 알린다. 매초 바뀌는 숫자는 읽어 주지 않게 한다(aria-hidden).
+ */
+function AnalysisWait({ wait }: { wait: NonNullable<ChatActivityStep['wait']> }) {
+  const actions = useChatActions();
+  const [now, setNow] = useState(wait.startedAt);
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const first = window.setTimeout(tick, 0);
+    const timer = window.setInterval(tick, 1000);
+    return () => { window.clearTimeout(first); window.clearInterval(timer); };
+  }, []);
+  const elapsed = Math.max(0, (now - wait.startedAt) / 1000);
+  const { note, progress } = analysisWait(elapsed, wait.retry);
+  const asset = actions && !actions.simulateUploads && actions.session?.id === actions.sessionId
+    ? actions.session.selected_floorplan_asset_id : null;
+  return (
+    <div className="chat-wait" data-retry={wait.retry || undefined}>
+      {actions && asset && <PlanThumb key={asset} sessionId={actions.sessionId} assetId={asset} />}
+      <div>
+        <p>{note}</p>
+        <progress aria-hidden value={progress} max={1} />
+        <p className="chat-wait__time" aria-hidden>{elapsedLabel(elapsed)}</p>
+      </div>
+    </div>
+  );
+}
+
 function WorkList({ steps, planned }: { steps: ChatActivityStep[]; planned: PlanTodo[] }) {
   return (
     <ol className="chat-activity__list" aria-label="진행 단계">
-      {steps.map(({ id, status, text }) => (
-        <li key={id} data-state={status}>
+      {steps.map(({ id, status, text, wait }) => (
+        <li key={id} data-state={status} data-wait={status === 'started' && wait ? true : undefined}>
           {status === 'succeeded' ? <IconCheck size={17} aria-hidden />
             : status === 'failed' ? <IconAlertTriangle size={17} aria-hidden />
             : <span className="chat-spinner" aria-hidden />}
@@ -38,6 +86,7 @@ function WorkList({ steps, planned }: { steps: ChatActivityStep[]; planned: Plan
             <VisuallyHidden>{status === 'succeeded' ? '완료' : status === 'failed' ? '실패' : '진행 중'} </VisuallyHidden>
             {text}
           </span>
+          {status === 'started' && wait && <AnalysisWait wait={wait} />}
         </li>
       ))}
       {planned.map(({ content, status }, index) => (
