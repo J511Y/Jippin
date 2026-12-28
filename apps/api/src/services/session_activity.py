@@ -355,7 +355,9 @@ async def retry(
     overlay = None
     try:
         if mode == "address":
-            data = await leads.search_addresses(keyword=request.keyword or "")
+            data = await leads.search_addresses(
+                keyword=request.keyword or "", prefer_buildings=True
+            )
             addresses = [
                 item["road_addr_part1"]
                 for item in data["items"]

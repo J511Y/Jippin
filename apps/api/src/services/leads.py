@@ -474,7 +474,40 @@ def _normalize_juso_item(juso: dict[str, Any]) -> dict[str, Any]:
         "si_nm": juso.get("siNm") or None,
         "sgg_nm": juso.get("sggNm") or None,
         "emd_nm": juso.get("emdNm") or None,
+        # 같은 단지 이름이 여러 줄로 나올 때 가려 볼 수 있는 값: 그 주소에 속한 동 목록
+        # (예: "101동, 102동")과 공동주택 여부.
+        "det_bd_nm": (juso.get("detBdNmList") or "").strip() or None,
+        "is_apartment": juso.get("bdKdcd") == "1",
     }
+
+
+#: 건물 이름으로 찾을 때 한 번에 받아 다시 줄 세우는 후보 수(도로명주소 API 상한 100).
+_BUILDING_RANK_WINDOW = 50
+
+
+def rank_building_matches(
+    items: list[dict[str, Any]], keyword: str
+) -> list[dict[str, Any]]:
+    """건물 이름이 검색어와 맞는 후보를 앞으로 올린다(같은 등급 안의 순서는 그대로).
+
+    도로명주소 API 는 "은마"를 도로 이름 "은마길"과도 맞춰, 아파트를 찾는 사람에게
+    다른 도시의 도로 주소가 먼저 나온다. 건물 이름이 검색어를 담은 공동주택 →
+    건물 이름이 검색어를 담은 그 밖의 건물 → 나머지 순으로 둔다. 도로명·지번으로 찾은
+    경우에는 건물 이름이 맞는 후보가 없어 순서가 바뀌지 않는다.
+    """
+
+    tokens = [t for t in keyword.split() if len(t) >= 2]
+    whole = "".join(keyword.split())
+    if len(whole) < 2:
+        return items
+
+    def tier(item: dict[str, Any]) -> int:
+        name = "".join(str(item.get("bd_nm") or "").split())
+        if not name or not (whole in name or any(t in name for t in tokens)):
+            return 2
+        return 0 if item.get("is_apartment") else 1
+
+    return sorted(items, key=tier)
 
 
 async def search_addresses(
@@ -483,8 +516,13 @@ async def search_addresses(
     page: int = 1,
     per_page: int = 10,
     http_client: httpx.AsyncClient | None = None,
+    prefer_buildings: bool = False,
 ) -> dict[str, Any]:
-    """도로명주소 API 를 프록시한다. 승인키는 서버측에만 둔다."""
+    """도로명주소 API 를 프록시한다. 승인키는 서버측에만 둔다.
+
+    ``prefer_buildings`` 면 첫 쪽에서 후보를 넉넉히 받아 건물 이름이 맞는 것을 앞세운 뒤
+    ``per_page`` 개만 돌려준다(rank_building_matches). 둘째 쪽부터는 API 순서 그대로다.
+    """
 
     settings = get_settings()
     if not settings.juso_confm_key:
@@ -498,10 +536,12 @@ async def search_addresses(
     if not keyword:
         raise _bad_request("검색어를 입력해 주세요.", code="ADDRESS_KEYWORD_REQUIRED")
 
+    rerank = prefer_buildings and page == 1
+    fetch = max(per_page, _BUILDING_RANK_WINDOW) if rerank else per_page
     params = {
         "confmKey": settings.juso_confm_key,
         "currentPage": str(page),
-        "countPerPage": str(per_page),
+        "countPerPage": str(fetch),
         "keyword": keyword,
         "resultType": "json",
     }
@@ -538,10 +578,12 @@ async def search_addresses(
             details={"juso_error_code": error_code},
         )
 
-    juso_list = results.get("juso") or []
+    items = [_normalize_juso_item(j) for j in results.get("juso") or []]
+    if rerank:
+        items = rank_building_matches(items, keyword)[:per_page]
     return {
         "total_count": int(common.get("totalCount") or 0),
         "page": page,
         "per_page": per_page,
-        "items": [_normalize_juso_item(j) for j in juso_list],
+        "items": items,
     }

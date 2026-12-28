@@ -220,6 +220,9 @@ class AddressSearchItem(BaseModel):
     si_nm: str | None = None
     sgg_nm: str | None = None
     emd_nm: str | None = None
+    # 그 주소에 속한 동 목록("101동, 102동")과 공동주택 여부 — 같은 단지 이름을 가려 본다.
+    det_bd_nm: str | None = None
+    is_apartment: bool = False
 
 
 class AddressSearchResponse(BaseModel):
