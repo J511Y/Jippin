@@ -611,7 +611,22 @@ def _with_register(js: dict, address: dict, floor: str) -> dict:
         ("**(예: 방화판)**을 써요", "(**예: 방화판**)을 써요"),
         ("결과는 **조건부 가능**이에요", "결과는 **조건부 가능**이에요"),
         ('**"조건부 가능"** 판정이에요', '**"조건부 가능"** 판정이에요'),
-        ("**330,000원(부가세 포함)**이에요", "**330,000원(부가세 포함**)이에요"),
+        # 끝의 괄호가 안쪽 중간에서 열렸으면 짝이 갈라지지 않게 그 앞에서 굵게를 끝낸다.
+        ("**330,000원(부가세 포함)**이에요", "**330,000원**(부가세 포함)이에요"),
+        (
+            "**비내력벽 후보(건물 무게를 받지 않는 것으로 추정되는 벽)**로 보여요",
+            "**비내력벽 후보**(건물 무게를 받지 않는 것으로 추정되는 벽)로 보여요",
+        ),
+        ("**대행 (기본 패키지)**는 있어요", "**대행** (기본 패키지)는 있어요"),
+        ('**판정 "조건부 가능"**이에요', '**판정** "조건부 가능"이에요'),
+        ("**판정 “조건부 가능”**이에요", "**판정** “조건부 가능”이에요"),
+        ("**내력벽(a(b))**이라", "**내력벽**(a(b))이라"),
+        # 짝이 없는 닫는 괄호·마침표는 그 글자만 밖으로.
+        ("**가능해요.**그리고", "**가능해요**.그리고"),
+        ("**조건부 가능)**이라고", "**조건부 가능**)이라고"),
+        # 굵게로 잘 읽히는 것은 건드리지 않는다.
+        ("**330,000원(부가세 포함)** 이에요", "**330,000원(부가세 포함)** 이에요"),
+        ("**330,000원(부가세 포함)**.", "**330,000원(부가세 포함)**."),
     ],
 )
 def test_bold_that_would_show_asterisks_is_repaired(before: str, after: str) -> None:
@@ -772,3 +787,83 @@ async def test_direct_upload_card_skips_the_address_step(monkeypatch) -> None:
     assert result["floorplan_card"] is True and result["unit_required"] is False
     assert "사진을 바로 올릴 수 없다고" in result["floorplan_guidance"]
     assert "customer_has_plan=true" in SYSTEM_PROMPT
+
+
+# --- 고객의 방 이름 ↔ 도면 표기 --------------------------------------------------
+
+
+def _production_shape() -> dict:
+    # 운영 리뷰 세션과 같은 모양: 거실–침실1 사이는 내력벽 후보, 고를 수 있는 벽은 다른 자리.
+    return _plan_session(
+        [
+            {"id": "pred:53", "wall_type": "LOAD_BEARING"},
+            {"id": "pred:63", "wall_type": "LOAD_BEARING"},
+            {"id": "pred:16", "wall_type": "NON_LOAD_BEARING"},
+            {"id": "pred:20", "wall_type": "NON_LOAD_BEARING"},
+            {"id": "pred:31", "wall_type": "UNKNOWN"},
+        ],
+        [
+            _wall("pred:53", "거실과 침실1 사이 하부", "UNCERTAIN"),
+            _wall("pred:63", "침실2와 욕실1 사이", "LOAD_BEARING"),
+            _wall("pred:16", "침실2와 드레스룸 사이"),
+            _wall("pred:20", "주방과 다용도실 사이"),
+            _wall("pred:31", "욕실2 옆 벽", "UNCERTAIN"),
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "said", ["작은방", "작은 방", "아이방", "큰방", "안방", "침실", "공부방"]
+)
+def test_customer_room_names_are_matched_to_plan_bedrooms(said: str) -> None:
+    ctx = build_session_state_context(
+        _production_shape(),
+        None,
+        user_message=f"거실이랑 {said} 사이 벽을 철거하고 싶어요. 가능할까요?",
+    )
+    assert ctx is not None
+    assert "고객이 이번에 말한 벽(거실·침실 사이)으로 볼 수 있는 도면의 벽" in ctx
+    assert "«거실과 침실1 사이 하부»(내력벽 후보 · 선택 불가)" in ctx
+    assert "한 곳뿐이니 이 벽을 두고 답할 것" in ctx
+    assert "'그 자리에 벽이 잡히지 않았다'고 답하지 말 것" in ctx
+
+
+def test_several_possible_bedroom_walls_are_listed_with_status() -> None:
+    session = _plan_session(
+        [
+            {"id": "a", "wall_type": "LOAD_BEARING"},
+            {"id": "b", "wall_type": "NON_LOAD_BEARING"},
+            {"id": "c", "wall_type": "UNKNOWN"},
+        ],
+        [
+            _wall("a", "거실과 침실1 사이", "LOAD_BEARING"),
+            _wall("b", "거실과 침실2 사이"),
+            _wall("c", "거실과 침실3 사이", "UNCERTAIN"),
+        ],
+    )
+    ctx = build_session_state_context(
+        session, None, user_message="거실이랑 작은방 사이 벽 없애도 돼요?"
+    )
+    assert ctx is not None
+    assert "«거실과 침실2 사이»(비내력벽 후보 · 선택 가능)" in ctx
+    assert "«거실과 침실3 사이»(미확정 벽 · 선택 가능)" in ctx
+    assert "«거실과 침실1 사이»(내력벽 후보 · 선택 불가)" in ctx
+    assert "여러 곳이니 각 벽의 상태를 짧게 나열하고" in ctx
+
+
+def test_no_match_note_without_a_plausible_wall_or_with_one_room_only() -> None:
+    shape = _production_shape()
+    for message in ("부엌이랑 거실 사이 벽 없애고 싶어요", "작은방 벽 철거돼요?", None):
+        ctx = build_session_state_context(shape, None, user_message=message)
+        assert ctx is not None and "고객이 이번에 말한 벽" not in ctx
+
+
+def test_prompt_maps_room_names_and_splits_cost_from_construction() -> None:
+    assert "작은방·아이방·공부방·끝방은 도면의 침실1~3 중 하나" in SYSTEM_PROMPT
+    assert "침실 후보가 하나라도 있는 동안에는" in SYSTEM_PROMPT
+    assert (
+        "벽 철거가 되는지와 비용을 한 번에 물어도 금액을 빼놓지 않습니다"
+        in SYSTEM_PROMPT
+    )
+    assert "현장을 본 시공업체 견적이 필요하다고 분명히 말합니다" in SYSTEM_PROMPT
+    assert "구조 검토가\n     먼저 필요하다는 점을 덧붙입니다" in SYSTEM_PROMPT

@@ -247,8 +247,17 @@ _ROOM_SYNONYMS = (
     ("베란다", "발코니"),
     ("화장실", "욕실"),
     ("큰방", "안방"),
+    ("큰 방", "안방"),
     ("작은방", "침실"),
     ("작은 방", "침실"),
+    ("아이방", "침실"),
+    ("아이 방", "침실"),
+    ("애들방", "침실"),
+    ("애기방", "침실"),
+    ("아기방", "침실"),
+    ("공부방", "침실"),
+    ("끝방", "침실"),
+    ("문간방", "침실"),
     ("옷방", "드레스룸"),
     ("마루", "거실"),
 )
@@ -281,6 +290,25 @@ def _room_stems(text: str) -> set[str]:
     if found - {"방"}:
         found.discard("방")  # '안방'·'다용도실'에 든 글자일 뿐인 경우
     return found
+
+
+def _asked_wall_matches(
+    user_message: str | None, walls: list[tuple[str, str]]
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """고객이 "A랑 B 사이 벽"이라고 한 말에 맞을 수 있는 벽(위치, 상태).
+
+    고객은 작은방·아이방·큰방이라 하고 도면은 침실1~3·드레스룸이라 적는다. 모델이 이 둘을
+    잇지 못해 "그 자리엔 벽이 없다"고 답한 일이 있어, 공간 이름이 겹치는 벽을 코드로 찾아
+    준다(#asked-wall-room-names). 공간을 둘 이상 말했을 때만 찾는다.
+    """
+
+    asked = _room_stems(user_message or "")
+    # 안방은 도면에 침실1 로도 적힌다 — 침실만 맞아도 후보로 본다.
+    required = asked - {"안방"} if "안방" in asked else asked
+    if len(required) < 2:
+        return [], []
+    matches = [(loc, status) for loc, status in walls if required <= _room_stems(loc)]
+    return sorted(required), matches
 
 
 def _most_relevant(items: list[str], user_message: str | None, limit: int) -> list[str]:
@@ -639,6 +667,7 @@ def build_session_state_context(
             # 후보도 따로 알려 준다 — 고객이 묻는 벽이 내력벽 후보인데 에이전트가 그 사실을
             # 몰라 "도면에서 골라 주세요"만 되풀이하던 문제를 막는다(#asked-wall-load-bearing).
             orient: list[str] = []
+            located_walls: list[tuple[str, str]] = []
             unread = 0
             for w in walls:
                 if not isinstance(w, dict) or not isinstance(w.get("id"), str):
@@ -650,6 +679,7 @@ def build_session_state_context(
                 if isinstance(loc, str) and loc.strip():
                     kind = _WALL_TYPE_LABEL.get(str(w.get("wall_type")), "벽")
                     orient.append(f"{w['id']}={_data(loc)}({kind})")
+                    located_walls.append((loc, f"{kind} · 선택 가능"))
                 else:
                     unread += 1
             if isinstance(windows, list):
@@ -669,6 +699,8 @@ def build_session_state_context(
                 walls, {} if low_conf else assessments
             )
             unread += fixed_unread
+            located_walls.extend((loc, "내력벽 후보 · 선택 불가") for loc in fixed)
+            asked_rooms, asked_walls = _asked_wall_matches(user_message, located_walls)
             shown = _most_relevant(orient, user_message, _MAX_ORIENT_ITEMS)
             shown_fixed = _most_relevant(
                 [_data(loc) for loc in fixed], user_message, _MAX_ORIENT_ITEMS
@@ -688,6 +720,23 @@ def build_session_state_context(
                     "그 벽은 내력벽 후보라 이 화면에서 철거 검토 대상으로 고를 수 없고, "
                     "내력벽 철거는 원칙적으로 어려워 구조 검토가 필요하다고 먼저 답한 뒤 "
                     "전문가 상담을 안내할 것.)"
+                )
+            if asked_walls:
+                listed = "; ".join(
+                    f"{_data(loc)}({status})" for loc, status in asked_walls[:6]
+                )
+                lines.append(
+                    "  (고객이 이번에 말한 벽("
+                    + "·".join(asked_rooms)
+                    + " 사이)으로 볼 수 있는 도면의 벽 — 고객이 말하는 작은방·아이방·큰방은 "
+                    f"도면에 침실1~3 으로 적힘: {listed}. "
+                    + (
+                        "한 곳뿐이니 이 벽을 두고 답할 것(도면에 적힌 이름으로 부를 것). "
+                        if len(asked_walls) == 1
+                        else "여러 곳이니 각 벽의 상태를 짧게 나열하고 어느 방 쪽인지 "
+                        "한 가지만 물을 것. "
+                    )
+                    + "이 벽이 있는 한 '그 자리에 벽이 잡히지 않았다'고 답하지 말 것.)"
                 )
             if shown or shown_fixed:
                 omitted = len(orient) - len(shown) + len(fixed) - len(shown_fixed)
