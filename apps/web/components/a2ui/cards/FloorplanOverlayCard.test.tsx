@@ -1,8 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from '@/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { nearestPlanTarget } from '@/lib/sessions/plan-selection';
-import { ChatActionsProvider } from '@/components/agent/chat-actions';
+import { ChatActionsProvider, PastTurn, type SelectionDraft } from '@/components/agent/chat-actions';
 
 const apiMocks = vi.hoisted(() => ({
   getFloorplanAssetSignedUrl: vi.fn(() => Promise.resolve('https://example.test/plan.jpg')),
@@ -567,7 +566,6 @@ describe('도면 번호와 선택 확인', () => {
     expect(view.getByRole('list', { name: '고를 수 있어요' }).children).toHaveLength(3);
     expect(view.getByRole('list', { name: '고를 수 없어요' }).children).toHaveLength(1);
     const svg = view.getByRole('group', { name: '도면 분석 오버레이' });
-    expect(svg.querySelectorAll('.fp-touch[stroke-width="44"]')).toHaveLength(3);
     const items = svg.querySelectorAll<SVGPolygonElement>('.fp-poly-selectable');
     expect(items).toHaveLength(3);
     expect([...items].map((item) => item.tabIndex)).toEqual([0, -1, -1]);
@@ -576,12 +574,20 @@ describe('도면 번호와 선택 확인', () => {
     expect([...items].map((item) => item.tabIndex)).toEqual([-1, -1, 0]);
     fireEvent.keyDown(items[2]!, { key: 'Home' });
     expect(document.activeElement).toBe(items[0]);
-    expect(svg.querySelector('.fp-poly:not(.fp-poly-selectable)')?.getAttribute('pointer-events')).toBe('all');
-    // 내력벽과 선택 가능한 벽의 획이 겹치는 경계에서도 내력벽 쪽은 선택되지 않는다.
-    expect(svg.querySelectorAll('.fp-poly').item(3)).toBe(svg.querySelector('.fp-poly:not(.fp-poly-selectable)'));
-    expect(svg.querySelector('[stroke-dasharray="6 4"]')).toBeTruthy();
-    expect(svg.querySelector('[stroke-dasharray="2 3"]')).toBeTruthy();
-    expect(svg.querySelector('[stroke-width="5"] + polygon[stroke-width="1.5"]')).toBeTruthy();
+    // 내력벽 후보는 고를 수 있는 곳 아래에 그리고 클릭을 가로채지 않는다(누름은 위치로 푼다).
+    const rc = svg.querySelector('.fp-poly-bearing')!;
+    expect(rc.getAttribute('pointer-events')).toBe('none');
+    expect(rc.hasAttribute('tabindex')).toBe(false);
+    expect(rc.compareDocumentPosition(items[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 색 없이도 갈리는 네 가지 선: 긴 파선 · 점선 · 두 줄 · 빗금 채움. 모두 흰 테를 깐다.
+    expect(items[0]!.getAttribute('stroke-dasharray')).toBe('8 4');
+    expect(items[1]!.getAttribute('stroke-dasharray')).toBe('0.1 5');
+    expect(items[1]!.getAttribute('stroke-linecap')).toBe('round');
+    expect(items[2]!.hasAttribute('stroke-dasharray')).toBe(false);
+    expect(items[2]!.parentElement?.querySelector('.fp-window-gap')).toBeTruthy();
+    expect(rc.getAttribute('fill')).toMatch(/^url\(#fp-hatch-/);
+    expect(svg.querySelectorAll('.fp-halo')).toHaveLength(4);
+    expect(svg.querySelector('.fp-halo')!.compareDocumentPosition(rc) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('창호부터 골라도 리포트 순서로 번호를 붙이고 빼기 후 목록, 핀, 실제 저장을 일치시킨다', async () => {
@@ -628,17 +634,179 @@ describe('도면 번호와 선택 확인', () => {
     expect(sendMessage).not.toHaveBeenCalled();
     expect(view.getByRole('button', { name: '1번 비내력벽 후보 빼기' })).toBeTruthy();
   });
+});
 
-  it('누름 영역이 겹치면 가장 가까운 곳만 선택하고 모호하거나 먼 곳은 건너뛴다', () => {
-    const regions = [
-      { region_id: 'first', polygon: [0, 0, 2, 0, 2, 100, 0, 100] },
-      { region_id: 'second', polygon: [40, 0, 42, 0, 42, 100, 40, 100] }
-    ];
-    expect(nearestPlanTarget(regions, -22, 50, 1)).toBe('first');
-    expect(nearestPlanTarget(regions, -23, 50, 1)).toBeNull();
-    expect(nearestPlanTarget(regions, -23, 50, 2)).toBe('first');
-    expect(nearestPlanTarget(regions, 21, 50, 1)).toBeNull();
-    expect(nearestPlanTarget(regions, 24, 50, 1)).toBe('second');
-    expect(nearestPlanTarget(regions, 39, 50, 0)).toBeNull();
+describe('누른 자리로 고르기 (겹친 판독)', () => {
+  const box = (x: number, y: number, w: number, h: number) => [x, y, x + w, y, x + w, y + h, x, y + h];
+  // 운영 도면에서 본 겹침을 줄인 것 — 비내력벽 후보를 미확정 벽이 통째로 덮고, 그 미확정 벽
+  // 위에 창호가 걸쳐 있다. 내력벽 후보(rc)가 덮은 미확정 벽(under-rc)은 누를 수 없던 곳이다.
+  const payload: FloorplanOverlayPayload = {
+    asset_id: 'asset-1',
+    image: { width: 100, height: 100 },
+    vocab_version: 4,
+    regions: [
+      { region_id: 'green', class_name: 'wall_nonbearing', polygon: box(20, 20, 20, 4) },
+      { region_id: 'grey', class_name: 'wall_other', polygon: box(18, 18, 40, 8) },
+      { region_id: 'glass', class_name: 'window', polygon: box(50, 16, 12, 12) },
+      { region_id: 'alone', class_name: 'wall_nonbearing', polygon: box(20, 80, 30, 4) },
+      { region_id: 'under-rc', class_name: 'wall_other', polygon: box(72, 52, 6, 20) },
+      { region_id: 'rc', class_name: 'wall_reinforced_concrete', polygon: box(70, 50, 10, 40) },
+      { region_id: 'room', class_name: 'space_living_room', polygon: box(18, 26, 40, 54) }
+    ]
+  };
+
+  async function open() {
+    apiMocks.getSession.mockResolvedValueOnce({
+      id: 'session-1', selected_floorplan_asset_id: 'asset-1', judgment_schema: {}
+    });
+    const view = render(<Card payload={payload} />);
+    const svg = await showPlan(view);
+    // 화면 1px = 도면 1칸. 좌표가 있는 실제 누름(detail 1)만 위치로 푼다.
+    svg.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
+    const tap = (x: number, y: number) => fireEvent.click(svg, { detail: 1, clientX: x, clientY: y });
+    const pressed = () => [...svg.querySelectorAll('.fp-poly-selectable[aria-pressed="true"]')]
+      .map((item) => item.getAttribute('data-region'));
+    return { view, svg, tap, pressed };
+  }
+
+  it('겹치지 않은 곳은 얇은 선 옆을 눌러도 바로 그곳이 골라지고 위치가 목록에 나온다', async () => {
+    const { view, svg, tap, pressed } = await open();
+    tap(30, 90);
+    expect(pressed()).toEqual(['alone']);
+    expect(view.queryByRole('group', { name: '겹쳐 있는 곳 중에서 고르기' })).toBeNull();
+    const item = view.getByRole('list', { name: '고른 곳' }).querySelector('li')!;
+    expect(item.textContent).toContain('비내력벽 후보');
+    expect(item.textContent).toContain('거실 쪽');
+    // 고른 곳은 다른 도형에 가려지지 않게 맨 위에 한 번 더 그린다.
+    const top = svg.querySelector('.fp-picked')!;
+    expect(top.getAttribute('points')).toBe(svg.querySelector('[data-region="alone"]')!.getAttribute('points'));
+    expect(svg.querySelector('[data-region="glass"]')!.compareDocumentPosition(top) & Node.DOCUMENT_POSITION_FOLLOWING)
+      .toBeTruthy();
+  });
+
+  it('겹친 곳은 그려진 순서대로 고르지 않고 무엇을 고를지 물어본다', async () => {
+    const { view, tap, pressed } = await open();
+    tap(30, 22);
+    expect(pressed()).toEqual([]);
+    const chooser = view.getByRole('group', { name: '겹쳐 있는 곳 중에서 고르기' });
+    const options = [...chooser.querySelectorAll('.fp-choice__item')];
+    expect(options.map((option) => option.querySelector('b')?.textContent)).toEqual(['비내력벽 후보', '미확정 벽']);
+    expect(options.every((option) => option.querySelector('small')?.textContent)).toBe(true);
+    fireEvent.click(options[0]!);
+    expect(pressed()).toEqual(['green']);
+    expect(view.queryByRole('group', { name: '겹쳐 있는 곳 중에서 고르기' })).toBeNull();
+    // 같은 자리를 다시 누르면 고른 곳이 무엇인지 보이고, 거기서 뺄 수 있다.
+    tap(30, 22);
+    const again = view.getByRole('group', { name: '겹쳐 있는 곳 중에서 고르기' });
+    expect(again.querySelector('[aria-pressed="true"]')?.textContent).toContain('1번 · 빼기');
+    fireEvent.keyDown(again, { key: 'Escape' });
+    expect(view.queryByRole('group', { name: '겹쳐 있는 곳 중에서 고르기' })).toBeNull();
+    expect(pressed()).toEqual(['green']);
+  });
+
+  it('미확정 벽과 창호가 겹친 자리도 둘 다 선택지에 나온다', async () => {
+    const { view, tap, pressed } = await open();
+    tap(54, 22);
+    const chooser = view.getByRole('group', { name: '겹쳐 있는 곳 중에서 고르기' });
+    expect([...chooser.querySelectorAll('.fp-choice__item b')].map((b) => b.textContent).sort())
+      .toEqual(['미확정 벽', '창호']);
+    fireEvent.click([...chooser.querySelectorAll('.fp-choice__item')].find((item) => item.textContent?.startsWith('창호'))!);
+    expect(pressed()).toEqual(['glass']);
+  });
+
+  it('내력벽 후보를 누르면 고를 수 없다고 알리고, 덮인 곳은 범례와 도면에서 뺀다', async () => {
+    const { view, svg, tap, pressed } = await open();
+    expect(svg.querySelector('[data-region="under-rc"]')).toBeNull();
+    expect(view.getByRole('list', { name: '고를 수 있어요' }).textContent).toContain('미확정 벽· 추가 확인1곳');
+    const notice = view.container.querySelector('.fp-notice')!;
+    expect(notice.getAttribute('aria-live')).toBe('polite');
+    expect(notice.textContent).toBe('');
+    tap(75, 60);
+    expect(pressed()).toEqual([]);
+    expect(notice.textContent).toContain('내력벽 후보라 철거 검토 대상으로 고를 수 없어요');
+    expect(notice.textContent).toContain('전문가 상담');
+    expect(view.queryByRole('button', { name: /1곳 철거 검토하기/ })).toBeNull();
+    // 다른 곳을 고르면 안내는 사라진다.
+    tap(30, 90);
+    expect(notice.textContent).toBe('');
+  });
+
+  it('이미 저장된 선택은 내력벽 후보에 덮였어도 보여 주고 뺄 수 있게 둔다', async () => {
+    apiMocks.getSession.mockResolvedValueOnce({
+      id: 'session-1', selected_floorplan_asset_id: 'asset-1',
+      judgment_schema: { selected_walls: ['under-rc'], selected_windows: [] }
+    });
+    const view = render(<Card payload={payload} />);
+    await showPlan(view);
+    fireEvent.click(await view.findByRole('button', { name: '고른 곳 바꾸기' }));
+    const svg = await showPlan(view);
+    expect(svg.querySelector('[data-region="under-rc"]')?.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(view.getByRole('button', { name: '1번 미확정 벽 빼기' }));
+    expect(svg.isConnected ? svg.querySelector('[data-region="under-rc"]') : null).toBeNull();
+  });
+
+  it('문구 — 누르면 넣고 빼는 말과, 고를 수 있다는 말에 어긋나지 않는 창호 안내', async () => {
+    const { view, svg } = await open();
+    const wall = svg.querySelector('[data-region="alone"]')!;
+    expect(wall.getAttribute('aria-label')).toBe('비내력벽 후보, 누르면 철거 검토 대상에 넣어요 · 위치 거실 쪽');
+    fireEvent.keyDown(wall, { key: 'Enter' });
+    expect(wall.getAttribute('aria-label')).toBe('1번 비내력벽 후보, 누르면 철거 검토 대상에서 빼요 · 위치 거실 쪽');
+    expect(view.container.textContent).not.toMatch(/대상으로 해제|철거할 수 없어요\.$/);
+    expect(view.getByText(/창호도 골라서 검토를 요청할 수 있어요/).textContent).toContain('바깥 공기와 바로 닿는 창은 검토해도');
+  });
+});
+
+describe('다시 고르기 카드와 이전 결과 (#311 회귀)', () => {
+  const saved = {
+    id: 'session-1', selected_floorplan_asset_id: 'asset-1', has_report: true,
+    judgment_schema: { selected_walls: ['wall:1'], selected_windows: [] }
+  };
+  const reselect = { ...wallPayload, reason: '다른 벽도 골라 주세요' };
+
+  function host(payload: FloorplanOverlayPayload, past: boolean) {
+    const drafts: (SelectionDraft | null)[] = [];
+    const view = render(
+      <ChatActionsProvider value={{
+        sessionId: 'session-1', busy: false, sendMessage: vi.fn(),
+        setSelectionDraft: (draft) => { drafts.push(draft); }
+      }}>
+        <PastTurn.Provider value={past}>
+          <FloorplanOverlayCard payload={payload} />
+        </PastTurn.Provider>
+      </ChatActionsProvider>
+    );
+    return { view, picking: () => drafts.at(-1) != null };
+  }
+
+  it('대화가 뒤로 이어진 다시 고르기 카드는 새로고침해도 고르는 중으로 되살아나지 않는다', async () => {
+    apiMocks.getSession.mockResolvedValueOnce(saved);
+    const { view, picking } = host(reselect, true);
+    await showPlan(view);
+    expect(await view.findByText('1곳 검토를 요청했어요.')).toBeTruthy();
+    expect(picking()).toBe(false);
+    // 고객이 직접 바꾸기를 누르면 그때부터 고르는 중이다.
+    fireEvent.click(view.getByRole('button', { name: '고른 곳 바꾸기' }));
+    expect(picking()).toBe(true);
+    await showPlan(view);
+    fireEvent.click(view.getByRole('button', { name: '바꾸기 취소' }));
+    expect(picking()).toBe(false);
+  });
+
+  it('방금 받은 다시 고르기 카드는 저장된 선택을 되살린 채 고르는 중으로 남는다', async () => {
+    apiMocks.getSession.mockResolvedValueOnce(saved);
+    const { view, picking } = host(reselect, false);
+    await showPlan(view);
+    expect(await view.findByRole('button', { name: '1곳 철거 검토하기' })).toBeTruthy();
+    expect(picking()).toBe(true);
+  });
+
+  it('선택이 저장되지 않은 지난 카드는 고객이 손대기 전까지 결과를 가리지 않는다', async () => {
+    apiMocks.getSession.mockResolvedValueOnce({ ...saved, judgment_schema: {} });
+    const { view, picking } = host(reselect, true);
+    await showPlan(view);
+    expect(view.getByRole('button', { name: '철거 검토하기' })).toBeTruthy();
+    expect(picking()).toBe(false);
+    fireEvent.click(view.getByRole('button', { name: /비내력벽 후보, 누르면/ }));
+    expect(picking()).toBe(true);
   });
 });
