@@ -184,6 +184,16 @@ def selected_evidence(js: dict[str, Any]) -> dict[str, dict[str, Any]]:
         else []
     )
     result = {}
+    from .places import place_names
+
+    picked = {
+        s
+        for kind in ("wall", "window")
+        if _valid_ids(js, kind)
+        for s in js.get(f"selected_{kind}s") or []
+        if isinstance(s, str)
+    }
+    places = place_names(js, picked) if picked else {}
     for kind in ("wall", "window"):
         if not _valid_ids(js, kind):
             continue
@@ -213,6 +223,9 @@ def selected_evidence(js: dict[str, Any]) -> dict[str, dict[str, Any]]:
             }
             if len(locations) == 1:
                 item["model_location"] = locations.pop()[:120]
+            # 고를 때 목록에 보였던 이름. 화면은 이것을 먼저 쓴다(#place-name-one-source).
+            if key in places:
+                item["place"] = places[key]
             if item:
                 result[key] = item
     return result
@@ -343,7 +356,9 @@ def form(
             targets = []
             for rid, reason in held_walls(js):
                 target = {"kind": "wall", "region_id": rid, "reason": reason}
-                place = located.get(rid, {}).get("model_location")
+                place = located.get(rid, {}).get("place") or located.get(rid, {}).get(
+                    "model_location"
+                )
                 if place:
                     target["location"] = place
                 targets.append(target)

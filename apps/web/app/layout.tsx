@@ -1,10 +1,9 @@
-import { Box, ColorSchemeScript, mantineHtmlProps } from '@mantine/core';
+import { ColorSchemeScript, mantineHtmlProps } from '@mantine/core';
 import { GoogleAnalytics, GoogleTagManager } from '@next/third-parties/google';
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import { AnonymousLeadClaimer } from '@/components/AnonymousLeadClaimer';
-import { LegalNotice } from '@/components/LegalNotice';
-import { MobileLegalFooter } from '@/components/MobileLegalFooter';
+import { DesktopLegalFooter, MobileLegalFooter } from '@/components/MobileLegalFooter';
 import { WebVitals } from '@/components/WebVitals';
 import { Providers } from '@/lib/providers';
 import {
@@ -113,9 +112,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
               (Drawer) 안에서 계속 노출된다. 모바일 compact 푸터는 채팅(고정 100dvh)
               라우트를 제외해야 sticky 입력 도크가 밀리지 않으므로 pathname 을 아는
               MobileLegalFooter(클라이언트)가 게이트한다. */}
-          <Box visibleFrom="sm">
-            <LegalNotice />
-          </Box>
+          <DesktopLegalFooter />
           <MobileLegalFooter />
         </Providers>
         <AnonymousLeadClaimer />

@@ -107,7 +107,7 @@ export type ReviewForm =
     };
 
 export interface SessionResponse {
-  selected_region_evidence?: Record<string, { model_score?: number; model_location?: string }>;
+  selected_region_evidence?: Record<string, { model_score?: number; model_location?: string; place?: string }>;
   id: string;
   user_id: string;
   status: SessionStatus;

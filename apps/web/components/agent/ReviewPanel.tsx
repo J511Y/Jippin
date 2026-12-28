@@ -6,7 +6,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { resolveReviewAnswer } from '@/lib/sessions/api';
 import { checkFloor } from '@/lib/sessions/floor-input';
-import { selectedTargetsOf } from '@/lib/sessions/plan-selection';
+import { placeNameOf, selectedTargetsOf } from '@/lib/sessions/plan-selection';
 import type { RegisterState, ReviewForm, ReviewQuestion, SessionResponse } from '@/lib/sessions/api';
 
 import { useChatActions } from './chat-actions';
@@ -438,7 +438,7 @@ function ReviewQuestions({ form, previousMemo, reread, onReread }: {
             <div className="chat-review__targets">
               {targets.map(({ number, label, id }) => (
                 <span className="plan-target" key={number}>
-                  <span className="plan-number">{number}</span> {(id && actions?.session?.selected_region_evidence?.[id]?.model_location) || label}
+                  <span className="plan-number">{number}</span> {(id && placeNameOf(actions?.session?.selected_region_evidence?.[id])) || label}
                 </span>
               ))}
             </div>

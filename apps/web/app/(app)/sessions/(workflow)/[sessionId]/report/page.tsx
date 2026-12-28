@@ -46,7 +46,7 @@ import {
 import { PageColumn, PageHeader } from '@/components/ui';
 import { trackPrecheckReportView } from '@/lib/analytics/sessions-funnel';
 import { friendlyApiMessage, parseApiError } from '@/lib/api/error';
-import { selectedTargetsOf } from '@/lib/sessions/plan-selection';
+import { placeNameOf, selectedTargetsOf } from '@/lib/sessions/plan-selection';
 import {
   getSession,
   getSessionReport,
@@ -471,7 +471,7 @@ export default function SessionReportPage() {
                     {targets.length > 0 && (
                       <ol className="report-targets" aria-label="검토한 곳">
                         {targets.map(({ number, label, id }) => {
-                          const where = id ? session?.selected_region_evidence?.[id]?.model_location : undefined;
+                          const where = id ? placeNameOf(session?.selected_region_evidence?.[id]) : undefined;
                           return (
                             <li key={number}>
                               <span className="plan-number">{number}</span>

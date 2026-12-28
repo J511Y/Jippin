@@ -58,7 +58,9 @@ const overlayRegion = z.object({
   polygon: z.array(z.number()),
   bbox: z.array(z.number()).optional(),
   score: z.number().optional(),
-  requires_hitl: z.boolean().optional()
+  requires_hitl: z.boolean().optional(),
+  // 서버가 계산한 위치 이름. 선언해야 Zod 가 걷어내지 않고 카드에 닿는다.
+  place: z.string().optional()
 });
 
 export const a2uiCatalog = defineCatalog(schema, {

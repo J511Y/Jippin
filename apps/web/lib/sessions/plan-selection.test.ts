@@ -8,6 +8,7 @@ import {
   planPlaceOf,
   pointInPolygon,
   resolvePlanTap,
+  placeNameOf,
   selectedTargetsOf,
   type PlanRegion
 } from './plan-selection';
@@ -184,6 +185,17 @@ describe('고른 곳 설명', () => {
     wall_objects: [{ id: 'w1', wall_type: 'NON_LOAD_BEARING' }, { id: 'w2', wall_type: 'UNKNOWN' }],
     window_objects: []
   };
+
+  it('고를 때 보였던 이름을 검토 뒤에도 쓴다 — 판독 위치 설명은 그 이름이 없을 때만 쓴다', () => {
+    const targets = selectedTargetsOf(judgment, {
+      w1: { place: '발코니·현관 사이', model_location: '상부 중앙의 실내 칸막이' },
+      w2: { model_location: '거실 쪽 벽' }
+    });
+    expect(targets[0]?.detail).toBe('도면 판독 위치 · 발코니·현관 사이');
+    expect(targets[1]?.detail).toBe('도면 판독 위치 · 거실 쪽 벽');
+    expect(placeNameOf({ place: '  ', model_location: ' 거실 쪽 ' })).toBe('거실 쪽');
+    expect(placeNameOf(undefined)).toBe('');
+  });
 
   it('분류 점수를 숫자로 보여 주지 않고, 판독이 뚜렷하지 않을 때만 말로 알린다', () => {
     const targets = selectedTargetsOf(judgment, {
