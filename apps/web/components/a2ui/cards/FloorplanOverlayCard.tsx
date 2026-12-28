@@ -909,7 +909,8 @@ function FloorplanSelection({
 
         {imageReady && (
           <div className="plan-selection__dock">
-            {hasSelectable && (
+            {/* 마지막으로 남은 선택을 빼서 고를 곳이 없어져도 '바꾸기 취소'는 남긴다. */}
+            {(hasSelectable || previousPick) && (
               <div className="plan-selection__selection">
                 <VisuallyHidden role="status">{selection}</VisuallyHidden>
                 {/* 카드 제목과 같은 안내라 화면에는 반복하지 않고, 도면 영역의 설명으로만 잇는다. */}
@@ -1009,6 +1010,8 @@ type Choice = {
   /** 선택지를 띄울 자리(도면 영역 기준 px) — 누른 곳 가까이, 화면에 보이는 범위 안. */
   left: number;
   top: number;
+  /** 화면에 보이는 도면 높이 안에서 쓸 수 있는 최대 높이. 넘치는 항목은 안에서 스크롤한다. */
+  maxHeight: number;
   /** 선택지를 띄운 시점의 화면. 확대·이동하면 자리가 어긋나므로 닫는다. */
   at: string;
 };
@@ -1300,13 +1303,16 @@ function OverlayCanvas({
     } else if (tap.kind === 'targets') {
       setNotice(0);
       setPreview(null);
-      const ids = tap.ids.slice(0, 5);
+      // 겹친 후보는 하나도 빼지 않는다. 많으면 선택지 안에서 스크롤한다.
+      const ids = tap.ids;
+      const room = Math.max(44 + 46 * 2 + 18, seenBottom - seenTop - 16);
       // 제목 줄 44px + 항목마다 46px + 안쪽 여백.
-      const height = 44 + ids.length * 46 + 18;
+      const height = Math.min(44 + ids.length * 46 + 18, room);
       setChoice({
         ids,
         left: Math.max(8, Math.min(left - 120, rect.width - 248)),
         top: Math.max(seenTop + 8, Math.min(top + 14, seenBottom - height - 8)),
+        maxHeight: room,
         at: viewKey
       });
     } else {
@@ -1570,7 +1576,7 @@ function OverlayCanvas({
             className="fp-choice"
             role="group"
             aria-label="겹쳐 있는 곳 중에서 고르기"
-            style={{ left: openChoice.left, top: openChoice.top }}
+            style={{ left: openChoice.left, top: openChoice.top, maxHeight: openChoice.maxHeight }}
             onKeyDown={(e) => {
               if (e.key !== 'Escape') return;
               // 크게 보기를 닫는 Escape 와 겹치지 않게 여기서 멈춘다.

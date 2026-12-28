@@ -745,6 +745,46 @@ describe('누른 자리로 고르기 (겹친 판독)', () => {
     expect(svg.isConnected ? svg.querySelector('[data-region="under-rc"]') : null).toBeNull();
   });
 
+  it('여섯 곳 넘게 겹쳐도 선택지에서 하나도 빠지지 않는다', async () => {
+    const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+    apiMocks.getSession.mockResolvedValueOnce({
+      id: 'session-1', selected_floorplan_asset_id: 'asset-1', judgment_schema: {}
+    });
+    const view = render(<Card payload={{
+      ...payload,
+      regions: ids.map((id, n) => ({
+        region_id: id,
+        class_name: n % 2 ? 'wall_other' : 'wall_nonbearing',
+        polygon: box(20 + n, 20 + n, 30, 30)
+      }))
+    }} />);
+    const svg = await showPlan(view);
+    svg.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
+    fireEvent.click(svg, { detail: 1, clientX: 40, clientY: 40 });
+    const chooser = view.getByRole('group', { name: '겹쳐 있는 곳 중에서 고르기' });
+    expect(chooser.querySelectorAll('.fp-choice__item')).toHaveLength(6);
+    expect(chooser.textContent).toContain('6곳이 겹쳐 있어요');
+    fireEvent.click(chooser.querySelectorAll('.fp-choice__item')[5]!);
+    expect(svg.querySelectorAll('.fp-poly-selectable[aria-pressed="true"]')).toHaveLength(1);
+  });
+
+  it('덮인 선택 하나만 남은 도면에서 그것을 빼도 바꾸기 취소로 되돌릴 수 있다', async () => {
+    apiMocks.getSession.mockResolvedValueOnce({
+      id: 'session-1', selected_floorplan_asset_id: 'asset-1',
+      judgment_schema: { selected_walls: ['under-rc'], selected_windows: [] }
+    });
+    const view = render(<Card payload={{
+      ...payload,
+      regions: payload.regions.filter((r) => ['under-rc', 'rc', 'room'].includes(r.region_id))
+    }} />);
+    await showPlan(view);
+    fireEvent.click(await view.findByRole('button', { name: '고른 곳 바꾸기' }));
+    await showPlan(view);
+    fireEvent.click(view.getByRole('button', { name: '1번 미확정 벽 빼기' }));
+    fireEvent.click(view.getByRole('button', { name: '바꾸기 취소' }));
+    expect(await view.findByRole('button', { name: '고른 곳 바꾸기' })).toBeTruthy();
+  });
+
   it('문구 — 누르면 넣고 빼는 말과, 고를 수 있다는 말에 어긋나지 않는 창호 안내', async () => {
     const { view, svg } = await open();
     const wall = svg.querySelector('[data-region="alone"]')!;
