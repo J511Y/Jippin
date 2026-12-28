@@ -32,14 +32,19 @@
 
 /* ===========================================================================
    도면 오버레이 카드(FloorplanOverlay) — SVG 폴리곤 인터랙션.
-   선택 가능 벽: 점선(형태 신호) + hover/포커스 피드백 + 선택 시 흰 실선. stroke 는
+   종류별 선 모양(긴 파선·점선·두 줄·빗금) + 흰 테 + hover/포커스 피드백. stroke 는
    non-scaling 이라 줌 무관 일정 두께(149개 영역 줌아웃에서도 안 뭉갬).
    =========================================================================== */
 /* touch-action 은 상속되지 않으므로 SVG 의 모든 자식(폴리곤 포함)에 명시한다 — 벽
    폴리곤을 터치해 끌어도 부모(채팅)가 스크롤되지 않게(#scroll-chain). */
-.fp-overlay > svg,
-.fp-overlay > svg * {
+.fp-overlay svg,
+.fp-overlay svg * {
   touch-action: none;
+}
+
+/* 도면은 조금 흐리게 깔아 그 위의 분석 선이 도면 선과 섞이지 않게 한다. */
+.fp-image {
+  opacity: 0.8;
 }
 
 .fp-poly {
@@ -52,10 +57,10 @@
 .fp-poly-selectable:not([data-selected='1']):hover {
   fill-opacity: 0.46;
 }
-/* 포커스는 도형 밖에 둔다. 미확정 벽의 회색 점선과 선택 후 흰 실선을 덮지 않는다. */
+/* 포커스는 도형 밖에 둔다. 남색 테두리와 그 바깥의 흰 테를 SVG 안(.fp-ring)에서 그린다 —
+   CSS outline 한 줄로는 도면의 검은 선 위에서 보이지 않았다. */
 .fp-poly-selectable:focus-visible {
-  outline: 2px solid var(--jippin-brand-professional);
-  outline-offset: 3px;
+  outline: none;
 }
 /* 진입 펄스 — 선택 가능 벽이 "여길 누르세요"를 1회 알린다(모션 비선호 시 생략). */
 @media (prefers-reduced-motion: no-preference) {
@@ -1486,19 +1491,45 @@ body:has(.chat-shell[data-full-plan]) {
   border-bottom: 1px solid var(--jippin-brand-border);
 }
 
-.chat-shell[data-full-plan] .plan-selection__submit:not(:empty) {
+/* 크게 보기는 도면 비율에 묶지 않고 남은 화면을 도면이 다 쓴다(제목 48px + 아래 여백 제외). */
+.chat-shell[data-full-plan] .plan-selection {
+  min-height: calc(100cqh - 48px - var(--mantine-spacing-sm));
+}
+
+.chat-shell[data-full-plan] .plan-selection__drawing {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  max-width: none;
+  align-self: stretch;
+}
+
+.chat-shell[data-full-plan] .plan-selection__dock {
   bottom: 0;
 }
 
 @media (min-width: 62em) {
   .chat-shell[data-full-plan] .plan-selection {
-    grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(15rem, 20rem);
     gap: var(--mantine-spacing-md);
   }
+}
 
-  .chat-shell[data-full-plan] .plan-selection__drawing {
-    position: sticky;
-    top: calc(48px + var(--mantine-spacing-md));
+@media (width < 62em) {
+  /* 좁은 화면의 크게 보기는 도면이 먼저다. 창호 안내는 작게 보기에 남긴다. */
+  .chat-shell[data-full-plan] .plan-selection__window {
+    display: none;
+  }
+}
+
+@media (width < 48em) {
+  /* 휴대폰의 크게 보기는 화면 전체를 도면에 쓴다. 입력창은 작게 보기로 돌아가면 다시 나온다. */
+  .chat-shell[data-full-plan] .chat-dock {
+    display: none;
+  }
+
+  .chat-shell[data-full-plan] .plan-selection__dock:has(ol, button, [role='alert']) {
+    padding-bottom: max(var(--mantine-spacing-xs), env(safe-area-inset-bottom, 0px));
   }
 }
 
@@ -1532,6 +1563,11 @@ body:has(.chat-shell[data-full-plan]) {
   grid-area: guide;
 }
 
+.plan-selection__keys {
+  display: grid;
+  gap: var(--mantine-spacing-sm);
+}
+
 .plan-selection__key {
   display: grid;
   gap: var(--mantine-spacing-xs);
@@ -1560,30 +1596,43 @@ body:has(.chat-shell[data-full-plan]) {
   font-variant-numeric: tabular-nums;
 }
 
-.plan-selection__legend i {
+.plan-selection__legend .narrow-detail {
+  display: none;
+}
+
+/* 범례와 겹친 곳 선택지의 선 견본 — 도면 위의 선 모양과 같다(긴 파선·점선·두 줄·빗금). */
+.plan-selection__legend i,
+.fp-choice__item i {
   flex: none;
   width: 26px;
   border-top: 3px dashed var(--floorplan-wall-nonload);
 }
 
-.plan-selection__legend [data-kind='uncertain'] {
+:is(.plan-selection__legend, .fp-choice__item) [data-kind='uncertain'] {
   border-top: 3px dotted var(--floorplan-wall-uncertain);
 }
 
-.plan-selection__legend [data-kind='window'] {
-  border-top: 5px double var(--floorplan-window);
+:is(.plan-selection__legend, .fp-choice__item) [data-kind='window'] {
+  border-top: 6px double var(--floorplan-window);
 }
 
 .plan-selection__legend [data-kind='bearing'] {
-  border-top: 3px solid var(--floorplan-wall-load);
+  height: 12px;
+  border: 2px solid var(--floorplan-wall-load);
+  background: repeating-linear-gradient(
+    45deg,
+    var(--floorplan-wall-load) 0 2px,
+    transparent 2px 5px
+  );
 }
 
 .plan-selection__drawing {
   grid-area: drawing;
   width: 100%;
+  /* 도면 높이가 화면의 절반을 넘지 않게 폭을 정한다(--plan-ratio = 도면 가로/세로). */
+  max-width: min(100%, calc(var(--plan-ratio, 1.3) * 48dvh));
   margin-inline: auto;
   align-self: start;
-  order: -1;
 }
 
 .plan-selection__drawing .fp-overlay {
@@ -1603,9 +1652,50 @@ body:has(.chat-shell[data-full-plan]) {
   }
 }
 
-.fp-overlay > svg,
-.plan-selection__markers {
+/* 도면과 번호·안내·선택지가 겹쳐 놓이는 자리. 안에서 띄운 것이 아래 고정 영역 위로 올라오지 않게 한다. */
+.fp-stage {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.fp-stage > svg,
+.fp-stage > .plan-selection__markers {
   grid-area: 1 / 1;
+}
+
+.plan-selection__drawing .fp-overlay[data-fill] {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.fp-overlay[data-fill] .fp-stage {
+  display: block;
+  flex: 1 1 auto;
+  min-height: max(16rem, 50cqh);
+}
+
+.fp-overlay[data-fill] .fp-stage > svg,
+.fp-overlay[data-fill] .fp-stage > .plan-selection__markers {
+  position: absolute;
+  inset: 0;
+}
+
+/* 크게 보기에서는 확대 도구를 도면 위에 띄워 그 한 줄만큼 도면을 더 키운다. */
+.fp-overlay[data-fill] .plan-selection__toolbar {
+  position: absolute;
+  right: var(--mantine-spacing-xs);
+  bottom: var(--mantine-spacing-xs);
+  z-index: 2;
+  border: 1px solid var(--jippin-brand-border);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-white);
+  box-shadow: var(--mantine-shadow-sm);
 }
 
 .plan-selection[data-empty-error] .fp-overlay {
@@ -1637,6 +1727,8 @@ body:has(.chat-shell[data-full-plan]) {
   position: absolute;
   height: 2px;
   background: var(--jippin-brand-professional);
+  /* 도면 선 위에서도 이어진 선이 보이게 흰 테를 둔다. */
+  box-shadow: 0 0 0 1px var(--mantine-color-white);
   transform-origin: left center;
 }
 
@@ -1646,22 +1738,138 @@ body:has(.chat-shell[data-full-plan]) {
   outline: 2px solid var(--mantine-color-white);
 }
 
-.plan-selection__toolbar,
-.plan-selection__selection {
+/* 내력벽 후보를 눌렀을 때의 안내 — 도면 위쪽에 잠깐 띄운다. 비어 있을 때는 자리를 차지하지 않는다. */
+.fp-notice {
+  position: absolute;
+  inset: var(--mantine-spacing-xs) var(--mantine-spacing-xs) auto;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.fp-notice span {
+  display: block;
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border: 1px solid var(--mantine-color-danger-3);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-danger-0);
+  box-shadow: var(--mantine-shadow-sm);
+  color: var(--jippin-brand-ink);
+  font-size: var(--mantine-font-size-sm);
+  line-height: 1.45;
+  word-break: keep-all;
+}
+
+/* 누른 자리에 여러 곳이 겹쳤을 때 무엇을 고를지 묻는 작은 목록. */
+.fp-choice {
+  position: absolute;
+  z-index: 3;
+  display: grid;
+  gap: 2px;
+  width: min(15rem, calc(100% - 1rem));
+  max-height: calc(100% - 1rem);
+  overflow-y: auto;
+  padding: var(--mantine-spacing-xs);
+  border: 1px solid var(--jippin-brand-border);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-white);
+  box-shadow: var(--mantine-shadow-md);
+  word-break: keep-all;
+}
+
+.fp-choice__head {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  min-height: 44px;
+}
+
+.fp-choice p {
+  flex: 1;
+  margin: 0;
+  color: var(--jippin-brand-ink);
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.fp-choice__item {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  min-height: 44px;
+  padding: calc(var(--mantine-spacing-xs) / 2) var(--mantine-spacing-xs);
+  border: 0;
+  border-radius: var(--mantine-radius-sm);
+  background: none;
+  color: var(--jippin-brand-ink);
+  font: inherit;
+  font-size: var(--mantine-font-size-sm);
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fp-choice__item:is(:hover, :focus-visible) {
+  background: var(--jippin-brand-surface);
+}
+
+.fp-choice__item:focus-visible {
+  outline: 2px solid var(--jippin-brand-professional);
+  outline-offset: -2px;
+}
+
+.fp-choice__item > span {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.fp-choice__item b {
+  font-weight: 600;
+}
+
+.fp-choice__item small {
+  color: var(--jippin-brand-copy);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.fp-choice__item em {
+  flex: none;
+  color: var(--jippin-brand-primary);
+  font-size: var(--mantine-font-size-xs);
+  font-style: normal;
+  font-weight: 600;
+}
+
+.plan-selection__toolbar {
   border-top: 1px solid var(--jippin-brand-border);
 }
 
-.plan-selection__selection {
-  grid-area: selection;
-  display: grid;
-  gap: var(--mantine-spacing-xs);
-  padding-top: var(--mantine-spacing-sm);
+.plan-selection__window {
+  grid-area: note;
+  color: var(--jippin-brand-copy);
 }
 
+/* 고른 곳 목록과 검토 버튼. 좁은 화면에서는 대화 아래에 붙어 도면을 훑는 동안에도 보인다. */
+.plan-selection__dock {
+  grid-area: dock;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mantine-spacing-xs);
+  align-content: start;
+  min-width: 0;
+}
+
+.plan-selection__selection {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mantine-spacing-xs);
+  min-width: 0;
+}
+
+/* 화면낭독기용 안내만 남은 빈 목록은 자리를 차지하지 않는다(숨기면 읽어 주지 못한다). */
 .plan-selection__selection:not(:has(ol, button)) {
-  border: 0;
-  padding: 0;
-  margin-bottom: calc(-1 * var(--mantine-spacing-sm));
+  margin-bottom: calc(-1 * var(--mantine-spacing-xs));
 }
 
 .plan-selection__list {
@@ -1686,23 +1894,19 @@ body:has(.chat-shell[data-full-plan]) {
   font-size: var(--mantine-font-size-sm);
 }
 
+.plan-selection__pick {
+  display: grid;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.plan-selection__place {
+  color: var(--jippin-brand-copy);
+  font-size: var(--mantine-font-size-xs);
+}
+
 .plan-selection__list button {
   margin-inline-start: auto;
-}
-
-.plan-selection__submit:not(:empty) {
-  grid-area: submit;
-  position: sticky;
-  /* 채팅 스크롤의 아래 여백까지 가려 고른 곳 목록이 버튼 밑으로 비치지 않게 한다. */
-  bottom: calc(-1 * var(--mantine-spacing-sm));
-  border-top: 1px solid var(--jippin-brand-border);
-  z-index: 1;
-  background: var(--jippin-brand-surface-alt);
-  padding-block: var(--mantine-spacing-xs);
-}
-
-.plan-selection__window {
-  color: var(--jippin-brand-copy);
 }
 
 .plan-selection__done {
@@ -1716,10 +1920,25 @@ body:has(.chat-shell[data-full-plan]) {
 }
 
 @media (width < 62em) {
-  .plan-selection__key:has([data-kind='bearing']) {
+  /* 범례는 도면 위에 한두 줄로 둔다 — 아래 고정 버튼에 가려지지 않는다. */
+  .plan-selection__keys {
     display: flex;
-    align-items: center;
     flex-wrap: wrap;
+    gap: calc(var(--mantine-spacing-xs) / 2) var(--mantine-spacing-sm);
+  }
+
+  .plan-selection__key {
+    display: contents;
+  }
+
+  .plan-selection__key > p,
+  .plan-selection__legend .wide-detail,
+  .plan-selection__selection > p {
+    display: none;
+  }
+
+  .plan-selection__legend .narrow-detail {
+    display: inline;
   }
 
   .plan-selection__legend li {
@@ -1730,32 +1949,42 @@ body:has(.chat-shell[data-full-plan]) {
     width: 1.4em;
   }
 
-  .plan-selection__key > p {
-    font-size: var(--mantine-font-size-xs);
+  .plan-selection__dock:has(ol, button, [role='alert']) {
+    position: sticky;
+    /* 채팅 스크롤의 아래 여백까지 가려 도면이 버튼 밑으로 비치지 않게 한다. */
+    bottom: calc(-1 * var(--mantine-spacing-sm));
+    z-index: 1;
+    border-top: 1px solid var(--jippin-brand-border);
+    background: var(--jippin-brand-surface-alt);
+    padding-block: var(--mantine-spacing-xs);
   }
 
-  .plan-selection__legend:has(li:nth-child(3)) .wide-detail,
-  .plan-selection__selection > p {
-    display: none;
-  }
-
-  .plan-selection__selection {
-    padding-top: 0;
-    border: 0;
+  /* 고른 곳은 버튼 바로 위 한 줄에 둔다. 많으면 옆으로 민다. */
+  .plan-selection__list {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
   }
 
   .plan-selection__list li {
     gap: calc(var(--mantine-spacing-xs) / 2);
+    max-width: min(20rem, 82%);
   }
 }
 
 @media (min-width: 62em) {
   .plan-selection {
     display: grid;
-    grid-template-areas: 'drawing guide' 'drawing selection' 'drawing submit';
-    grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr);
+    grid-template-areas: 'drawing guide' 'drawing note' 'drawing dock';
+    grid-template-columns: minmax(0, 2.4fr) minmax(15rem, 1fr);
     grid-template-rows: auto auto 1fr;
     gap: var(--mantine-spacing-md) var(--mantine-spacing-xl);
+  }
+
+  /* 넓은 화면은 카드 폭을 도면이 쓴다. 도면과 확대 도구가 한 화면에 들어오는 높이까지만 키운다. */
+  .plan-selection__drawing {
+    max-width: min(100%, calc(var(--plan-ratio, 1.3) * max(48dvh, 100dvh - 17rem)));
   }
 
   .plan-selection__legend,
@@ -1764,16 +1993,15 @@ body:has(.chat-shell[data-full-plan]) {
     font-size: var(--mantine-font-size-sm);
   }
 
+  .plan-selection__selection:has(ol, button) {
+    border-top: 1px solid var(--jippin-brand-border);
+    padding-top: var(--mantine-spacing-sm);
+  }
+
   .plan-selection__list li {
     border: 0;
     border-radius: 0;
     background: none;
-    padding: 0;
-  }
-
-  .plan-selection__submit:not(:empty) {
-    position: static;
-    border: 0;
     padding: 0;
   }
 }
