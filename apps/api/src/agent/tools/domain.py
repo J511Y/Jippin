@@ -924,7 +924,13 @@ async def build_current_overlay(
             asset.get("height_px"), int
         ):
             image = {"width": asset["width_px"], "height": asset["height_px"]}
-        spec = build_overlay_spec(asset_id=asset_id, image=image, regions=regions)
+        vlm = js.get("vlm_supplement")
+        spec = build_overlay_spec(
+            asset_id=asset_id,
+            image=image,
+            regions=regions,
+            supplement=vlm if isinstance(vlm, dict) else None,
+        )
         source = "rebuilt"
 
     root = spec.get("root")

@@ -65,7 +65,15 @@ export type OverlayRegion = {
   requires_hitl?: boolean;
   /** 서버가 계산한 위치 이름. 검토 뒤 화면이 쓰는 이름과 같다. */
   place?: string;
+  /** 비내력벽 후보지만 도면 판독이 달리 봐서, 고르면 전문가 확인으로 보류되는 벽. */
+  needs_expert?: boolean;
 };
+
+/** 자동 검토까지 가는 비내력벽 후보인가 — 판독이 달리 본 후보는 미확정 벽으로 보여 준다. */
+export const isSureWall = (r: Pick<OverlayRegion, 'class_name' | 'needs_expert'> | undefined) =>
+  r?.class_name === 'wall_nonbearing' && !r.needs_expert;
+const isWallClass = (r: OverlayRegion) =>
+  r.class_name === 'wall_nonbearing' || r.class_name === 'wall_other' || r.class_name === 'wall_unknown';
 
 export type CropFrame = { x: number; y: number; w: number; h: number };
 
@@ -133,7 +141,8 @@ function normalizeRegions(raw: unknown): OverlayRegion[] {
       polygon: poly as number[],
       score: typeof item.score === 'number' ? item.score : undefined,
       requires_hitl: item.requires_hitl === true,
-      ...(typeof item.place === 'string' && item.place.trim() ? { place: item.place.trim() } : {})
+      ...(typeof item.place === 'string' && item.place.trim() ? { place: item.place.trim() } : {}),
+      ...(item.needs_expert === true ? { needs_expert: true } : {})
     });
   }
   return out;
@@ -312,7 +321,7 @@ function PlanLegend({ title, items }: { title: string; items: LegendItem[] }) {
           <li key={kind}>
             <i data-kind={kind} aria-hidden />
             <span>{label}</span>
-            {kind === 'uncertain' && <span className="wide-detail">· 추가 확인</span>}
+            {kind === 'uncertain' && <span className="wide-detail">· 전문가 확인</span>}
             {/* 좁은 화면은 묶음 제목을 접는다. 고를 수 없다는 뜻은 항목에 남긴다. */}
             {kind === 'bearing' && <span className="narrow-detail" aria-hidden>· 고를 수 없어요</span>}
             <b>{count}<VisuallyHidden>곳</VisuallyHidden></b>
@@ -439,12 +448,12 @@ function FloorplanSelection({
     [coveredIds, selected]
   );
   const wallRegions = useMemo(
-    () => candidateRegions.filter((r) => r.class_name === 'wall_nonbearing' && shown(r)),
+    () => candidateRegions.filter((r) => isSureWall(r) && shown(r)),
     [candidateRegions, shown]
   );
   const uncertainWallRegions = useMemo(
     () => candidateRegions.filter(
-      (r) => (r.class_name === 'wall_other' || r.class_name === 'wall_unknown') && shown(r)
+      (r) => isWallClass(r) && !isSureWall(r) && shown(r)
     ),
     [candidateRegions, shown]
   );
@@ -905,10 +914,19 @@ function FloorplanSelection({
           )}
         </div>
 
-        {imageReady && windowRegions.length > 0 && (
-          <Text className="plan-selection__window" size="xs">
-            창호도 골라서 검토를 요청할 수 있어요. 다만 바깥 공기와 바로 닿는 창은 검토해도 철거할 수 없다고 나와요.
-          </Text>
+        {imageReady && (uncertainWallRegions.length > 0 || windowRegions.length > 0) && (
+          <Stack className="plan-selection__window" gap={4}>
+            {uncertainWallRegions.length > 0 && (
+              <Text size="xs">
+                미확정 벽은 도면만으로 구조를 가리기 어려워요. 골라도 자동 검토 대신 전문가 확인으로 이어져요.
+              </Text>
+            )}
+            {windowRegions.length > 0 && (
+              <Text size="xs">
+                창호도 골라서 검토를 요청할 수 있어요. 다만 바깥 공기와 바로 닿는 창은 검토해도 철거할 수 없다고 나와요.
+              </Text>
+            )}
+          </Stack>
         )}
 
         {imageReady && (
@@ -944,7 +962,7 @@ function FloorplanSelection({
                           <li key={id}>
                             <span className="plan-number" aria-hidden>{index + 1}</span>
                             <span className="plan-selection__pick">
-                              <span>{kindOf(id)}{kindOf(id) === '미확정 벽' && ' · 추가 확인'}</span>
+                              <span>{kindOf(id)}{kindOf(id) === '미확정 벽' && ' · 전문가 확인'}</span>
                               {place && <span className="plan-selection__place">{place}</span>}
                             </span>
                             <ActionIcon
@@ -1330,7 +1348,7 @@ function OverlayCanvas({
   const colorOf = (r: OverlayRegion) =>
     r.class_name === 'window'
       ? 'var(--floorplan-window)'
-      : r.class_name === 'wall_nonbearing'
+      : isSureWall(r)
         ? 'var(--floorplan-wall-nonload)'
         : 'var(--floorplan-wall-uncertain)';
   // 종류는 색만이 아니라 선 모양으로도 가른다 — 긴 파선(비내력벽 후보) · 점선(미확정 벽) ·
@@ -1338,7 +1356,7 @@ function OverlayCanvas({
   const lineOf = (r: OverlayRegion) =>
     r.class_name === 'window'
       ? { width: 6 }
-      : r.class_name === 'wall_nonbearing'
+      : isSureWall(r)
         ? { width: 3, dash: '8 4' }
         : { width: 3.5, dash: '0.1 5', cap: 'round' as const };
   const hatch = 7 * (full.w / (measured ? stageW : 360));
@@ -1609,7 +1627,7 @@ function OverlayCanvas({
               const number = numbers.get(id);
               const where = placeOf(id);
               const kind = region?.class_name === 'window' ? 'window'
-                : region?.class_name === 'wall_nonbearing' ? 'wall' : 'uncertain';
+                : isSureWall(region) ? 'wall' : 'uncertain';
               return (
                 <button
                   key={id}

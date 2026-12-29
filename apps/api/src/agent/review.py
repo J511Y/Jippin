@@ -33,8 +33,7 @@ def derive_wall_type(judgment_schema: dict[str, Any]) -> str | None:
     if any(t == "LOAD_BEARING" for t in types):
         return "LOAD_BEARING"
     if types and all(t == "NON_LOAD_BEARING" for t in types):
-        opinions = _region_assessments_by_id(judgment_schema)
-        if any(opinions.get(rid) in ("LOAD_BEARING", "UNCERTAIN") for rid in ids):
+        if expert_check_walls(judgment_schema) & set(ids):
             return None
         return "NON_LOAD_BEARING"
     return None
@@ -54,6 +53,27 @@ def windows_hold_reason(judgment_schema: dict[str, Any]) -> str | None:
     if ((vlm or {}).get("judgment_hints") or {}).get("fire_zone") is True:
         return "방화구획에 해당하는지 전문가 확인이 필요해요."
     return None
+
+
+def expert_check_walls(judgment_schema: dict[str, Any]) -> set[str]:
+    """비내력벽 후보 가운데 도면 판독이 달리 봐서, 고르면 전문가 확인으로 보류될 벽의 id.
+
+    ``derive_wall_type`` 이 None 으로 강등하는 조건과 같은 판정이다 — 고르기 화면이 이
+    벽들을 고르기 **전에** 구분해 보여 주는 데 쓴다(#hold-hint). 판정 기준은 바꾸지 않는다.
+    """
+
+    walls = judgment_schema.get("wall_objects")
+    if not isinstance(walls, list):
+        return set()
+    opinions = _region_assessments_by_id(judgment_schema)
+    return {
+        w["id"]
+        for w in walls
+        if isinstance(w, dict)
+        and isinstance(w.get("id"), str)
+        and w.get("wall_type") == "NON_LOAD_BEARING"
+        and opinions.get(w["id"]) in ("LOAD_BEARING", "UNCERTAIN")
+    }
 
 
 def held_walls(judgment_schema: dict[str, Any]) -> list[tuple[str, str]]:

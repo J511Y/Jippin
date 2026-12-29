@@ -645,7 +645,11 @@ def _overlay_safe_regions(regions: list[dict[str, Any]]) -> list[dict[str, Any]]
 
 
 def build_overlay_spec(
-    *, asset_id: Any, image: dict[str, Any] | None, regions: list[dict[str, Any]]
+    *,
+    asset_id: Any,
+    image: dict[str, Any] | None,
+    regions: list[dict[str, Any]],
+    supplement: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """오버레이 카드(FloorplanOverlay) json-render spec — 서버가 구성한다(LLM 미관여).
 
@@ -655,6 +659,10 @@ def build_overlay_spec(
 
     ``vocab_version`` 은 카드가 class_name 을 어느 어휘로 읽어야 하는지 알려 준다 — 저장된
     옛 카드가 새 의미로 재해석되지 않게 하는 판별자다.
+
+    ``supplement``(도면 판독 결과)를 주면, 비내력벽 후보 가운데 판독이 달리 봐서 고르면
+    전문가 확인으로 보류될 벽에 ``needs_expert`` 를 싣는다(#hold-hint). 화면이 고르기
+    전에 그 벽을 미확정 벽처럼 구분해 보여 준다. 옛 번들은 모르는 키라 무시한다.
     """
     # 고를 때 보이는 위치 이름을 서버가 싣는다 — 검토 뒤 화면이 쓰는 이름과 같은 계산이다
     # (#place-name-one-source). 옛 번들은 모르는 키라 무시하고 제 계산을 쓴다.
@@ -664,10 +672,17 @@ def build_overlay_spec(
     names = place_names(
         {"wall_objects": walls, "space_objects": spaces, "window_objects": windows}
     )
-    shown = [
-        {**r, "place": names[r["region_id"]]} if r.get("region_id") in names else r
-        for r in _overlay_safe_regions(regions)
-    ]
+    from ..review import expert_check_walls
+
+    held = expert_check_walls({"wall_objects": walls, "vlm_supplement": supplement})
+    shown = []
+    for r in _overlay_safe_regions(regions):
+        rid = r.get("region_id")
+        if rid in names:
+            r = {**r, "place": names[rid]}
+        if rid in held:
+            r = {**r, "needs_expert": True}
+        shown.append(r)
     props: dict[str, Any] = {
         "asset_id": str(asset_id),
         "image": image or {},
@@ -1536,7 +1551,9 @@ async def segment_session_floorplan(
         from .domain import emit_ui_component_impl
 
         # 오버레이는 머지된(VLM 교정 반영) regions 로 띄운다.
-        spec = build_overlay_spec(asset_id=asset["id"], image=image, regions=regions)
+        spec = build_overlay_spec(
+            asset_id=asset["id"], image=image, regions=regions, supplement=supplement
+        )
         try:
             await emit_ui_component_impl(
                 run_context=run_context, run_id=run_id, components=[spec]
@@ -1557,7 +1574,18 @@ async def segment_session_floorplan(
     # 한 벽이 경계로 쪼개져 온 조각들이 그대로 세어진다 — 그 값을 그대로 쓰면 에이전트가
     # "비내력벽 후보 5곳"이라 말하는데 오버레이엔 선택 가능한 벽이 2곳만 보이는 불일치가
     # 난다. VLM 교정으로 클래스가 바뀐 것도 여기서 함께 반영된다.
-    summary = summarize_counts(_counts_by_class(regions))
+    counts = _counts_by_class(regions)
+    # 도면 판독이 달리 본 비내력벽 후보는 화면이 미확정 벽으로 보여 준다(#hold-hint).
+    # 요약의 개수도 화면과 같게 센다.
+    from ..review import expert_check_walls
+
+    doubted = len(
+        expert_check_walls({"wall_objects": walls, "vlm_supplement": supplement})
+    )
+    if doubted:
+        counts["wall_nonbearing"] = counts.get("wall_nonbearing", 0) - doubted
+        counts["wall_unknown"] = counts.get("wall_unknown", 0) + doubted
+    summary = summarize_counts(counts)
     from .vlm import is_low_confidence
 
     low_conf = is_low_confidence(supplement)

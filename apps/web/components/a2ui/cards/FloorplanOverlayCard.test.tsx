@@ -281,6 +281,24 @@ describe('도면의 선택 안내', () => {
     expect(view.getByRole('status').textContent).toBe('창호 1곳');
   });
 
+  it('고르면 전문가 확인으로 보류될 비내력벽 후보는 미확정 벽으로 보여 준다', async () => {
+    const view = render(<Card payload={{
+      ...wallPayload,
+      regions: [
+        { region_id: 'sure:1', class_name: 'wall_nonbearing', polygon: [10, 10, 20, 10, 20, 20] },
+        { region_id: 'doubt:1', class_name: 'wall_nonbearing', polygon: [50, 50, 60, 50, 60, 60], needs_expert: true }
+      ]
+    }} />);
+    await showPlan(view);
+    const legend = view.getByRole('list', { name: '고를 수 있어요' }).textContent;
+    expect(legend).toContain('비내력벽 후보1곳');
+    expect(legend).toContain('미확정 벽· 전문가 확인1곳');
+    expect(view.getByText(/골라도 자동 검토 대신 전문가 확인으로 이어져요/)).toBeTruthy();
+    expect(view.getAllByRole('button', { name: /비내력벽 후보, 누르면/ })).toHaveLength(1);
+    fireEvent.click(view.getByRole('button', { name: /미확정 벽, 누르면/ }));
+    expect(view.getByRole('status').textContent).toBe('미확정 벽 1곳');
+  });
+
   it('미확정 벽도 함께 고를 수 있으면 벽과 창호를 모두 안내한다', async () => {
     const view = render(<Card payload={{
       ...wallPayload,
@@ -291,7 +309,7 @@ describe('도면의 선택 안내', () => {
     }} />);
     await showPlan(view);
     expect(view.getByText('철거하고 싶은 곳을 눌러 주세요')).toBeTruthy();
-    expect(view.getByText('미확정 벽').closest('li')?.textContent).toContain('추가 확인');
+    expect(view.getByText('미확정 벽').closest('li')?.textContent).toContain('전문가 확인');
     expect(view.queryByText(/창호는 점선/)).toBeNull();
     fireEvent.click(view.getByRole('button', { name: /미확정 벽, 누르면/ }));
     fireEvent.click(view.getByRole('button', { name: /창호, 누르면/ }));
@@ -717,7 +735,7 @@ describe('누른 자리로 고르기 (겹친 판독)', () => {
   it('내력벽 후보를 누르면 고를 수 없다고 알리고, 덮인 곳은 범례와 도면에서 뺀다', async () => {
     const { view, svg, tap, pressed } = await open();
     expect(svg.querySelector('[data-region="under-rc"]')).toBeNull();
-    expect(view.getByRole('list', { name: '고를 수 있어요' }).textContent).toContain('미확정 벽· 추가 확인1곳');
+    expect(view.getByRole('list', { name: '고를 수 있어요' }).textContent).toContain('미확정 벽· 전문가 확인1곳');
     const notice = view.container.querySelector('.fp-notice')!;
     expect(notice.getAttribute('aria-live')).toBe('polite');
     expect(notice.textContent).toBe('');

@@ -122,3 +122,40 @@ def test_only_the_asked_ids_are_named() -> None:
     assert set(place_names(_judgment(), {"w1"})) == {"w1"}
     assert place_names({"wall_objects": "broken"}) == {}
     assert place_names(None) == {}
+
+
+def test_the_card_marks_walls_that_would_end_in_an_expert_check() -> None:
+    """고르면 보류될 비내력벽 후보를 카드가 미리 표시한다 — 판정 조건과 같은 벽이다."""
+
+    w1 = next(r for r in _REGIONS if r["region_id"] == "w1")
+    assert w1["class_name"] == "wall_nonbearing"
+    supplement = {
+        "confidence": 0.9,
+        "is_floorplan": True,
+        "region_assessments": [
+            {"region_id": "w1", "kind": "wall", "assessment": "UNCERTAIN"}
+        ],
+    }
+
+    def marked(sup: dict | None) -> set[str]:
+        spec = build_overlay_spec(
+            asset_id="a",
+            image={"width": 1000, "height": 1000},
+            regions=_REGIONS,
+            supplement=sup,
+        )
+        return {
+            r["region_id"]
+            for r in spec["elements"]["ov"]["props"]["regions"]
+            if r.get("needs_expert")
+        }
+
+    assert marked(supplement) == {"w1"}
+    assert marked(None) == set()
+    # 표시된 벽을 고르면 실제로 보류되고, 표시되지 않은 판정은 그대로다.
+    js = _judgment(selected_walls=["w1"], vlm_supplement=supplement)
+    assert review.expert_check_walls(js) == {"w1"}
+    assert review.derive_wall_type(js) is None
+    assert (
+        review.derive_wall_type(_judgment(selected_walls=["w1"])) == "NON_LOAD_BEARING"
+    )
