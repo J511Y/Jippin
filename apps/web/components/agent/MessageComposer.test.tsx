@@ -50,16 +50,16 @@ describe('첫 질문과 주소 검색 복구', () => {
     const input = screen.getByLabelText('메시지 입력') as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: '다음 질문' } });
 
-    // 둥근 버튼은 답변 중에도 '보내기'다. 눌러도 답변을 멈추지 않는다.
+    // 적은 글이 있으면 둥근 버튼은 답변 중에도 '보내기'다. 눌러도 답변을 멈추지 않는다.
     const sendButton = screen.getByRole('button', { name: '메시지 보내기' });
     expect(sendButton.hasAttribute('disabled')).toBe(false);
     expect(sendButton.getAttribute('aria-disabled')).toBe('true');
+    // 안내는 보내 보기 전에도 떠 있고, 멈추기는 그 옆에 있다.
+    expect(screen.getByRole('status').textContent).toBe('답변이 끝나면 보낼 수 있어요.');
     fireEvent.click(sendButton);
     expect(stop).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
     expect(input.value).toBe('다음 질문');
-    const notice = screen.getByRole('status');
-    expect(notice.textContent).toBe('답변이 끝나면 보낼 수 있어요. 적은 내용은 그대로 남아 있어요.');
 
     // Enter 도 같은 안내로 답한다.
     fireEvent.keyDown(input, { key: 'Enter' });
@@ -75,27 +75,42 @@ describe('첫 질문과 주소 검색 복구', () => {
     expect(stop).not.toHaveBeenCalled();
   });
 
-  it('멈추기는 이름이 적힌 별도 버튼으로만 한다', () => {
+  it('답변 중이고 적은 글이 없으면 보내기 자리의 버튼이 멈추기가 된다', () => {
     const stop = vi.fn();
     const send = vi.fn();
     const view = (stopping: boolean) => (
       <MessageComposer busy stopping={stopping} onStop={stop} onSend={send} />
     );
-    const { rerender } = render(view(false));
+    const { rerender, container } = render(view(false));
+    // 보내기 버튼은 없고, 같은 자리(입력창 안)의 버튼 하나가 멈추기다.
+    expect(screen.queryByRole('button', { name: '메시지 보내기' })).toBeNull();
     const stopButton = screen.getByRole('button', { name: '답변 멈추기' });
-    expect(stopButton.textContent).toBe('답변 멈추기');
+    expect(container.querySelector('.chat-composer')?.contains(stopButton)).toBe(true);
+    expect(screen.queryByRole('status')).toBeNull();
     fireEvent.click(stopButton);
     expect(stop).toHaveBeenCalledTimes(1);
+    // 빈 입력의 Enter 는 멈추지 않는다.
+    fireEvent.keyDown(screen.getByLabelText('메시지 입력'), { key: 'Enter' });
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).toBeNull();
     rerender(view(true));
     expect(screen.getByRole('button', { name: '멈추는 중' }).hasAttribute('disabled')).toBe(true);
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('빈 입력으로 답변 중에 보내기를 눌러도 안내나 오류를 띄우지 않는다', () => {
-    render(<MessageComposer busy onStop={vi.fn()} onSend={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: '메시지 보내기' }));
+  it('글을 적어 둔 동안에는 안내 옆의 버튼으로 멈춘다', () => {
+    const stop = vi.fn();
+    render(<MessageComposer busy onStop={stop} onSend={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('메시지 입력'), { target: { value: '다음 질문' } });
+    const stopButton = screen.getByRole('button', { name: '답변 멈추기' });
+    expect(stopButton.textContent).toBe('답변 멈추기');
+    fireEvent.click(stopButton);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect((screen.getByLabelText('메시지 입력') as HTMLTextAreaElement).value).toBe('다음 질문');
+    // 글을 지우면 안내가 사라지고 멈추기는 다시 보내기 자리로 간다.
+    fireEvent.change(screen.getByLabelText('메시지 입력'), { target: { value: '' } });
     expect(screen.queryByRole('status')).toBeNull();
-    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getAllByRole('button', { name: '답변 멈추기' })).toHaveLength(1);
   });
 
   it('평면도 올리기 버튼은 길이 있을 때만 보이고 답변 중에는 잠근다', () => {

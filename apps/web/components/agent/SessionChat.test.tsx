@@ -607,7 +607,7 @@ describe('사전검토 대화', () => {
     expect(container.querySelector('#upload-s')).toBeTruthy();
   });
 
-  it('답변 중에도 둥근 버튼은 보내기로 남고, 눌러도 적은 글을 지우거나 보내지 않는다', () => {
+  it('답변 중에 글을 적으면 둥근 버튼은 보내기로 남고, 눌러도 적은 글을 지우거나 보내지 않는다', () => {
     mocks.status.mockReturnValue('streaming');
     render(<SessionChat sessionId="s" initialSession={unit as SessionResponse} />);
     fireEvent.change(input(), { target: { value: '다음 질문' } });
@@ -616,14 +616,19 @@ describe('사전검토 대화', () => {
     fireEvent.click(button);
     expect(input().value).toBe('다음 질문');
     expect(mocks.send).not.toHaveBeenCalled();
-    expect(screen.getByText('답변이 끝나면 보낼 수 있어요. 적은 내용은 그대로 남아 있어요.')).toBeTruthy();
+    expect(screen.getByText('답변이 끝나면 보낼 수 있어요.')).toBeTruthy();
   });
 
-  it('대화 화면에 법적 고지와 사업자 표기를 둔다', () => {
+  it('대화 화면은 입력창 아래에 법적 고지 전문을 두고, 사업자 표기는 눌러서 펼친다', async () => {
     render(<SessionChat sessionId="s" initialSession={unit as SessionResponse} />);
     const legal = screen.getByRole('contentinfo', { name: '서비스 고지' });
     expect(legal.textContent).toContain('본 서비스는 AI 기반 사전 검토 시스템입니다. 최종 행위허가 여부는 관할 행정기관 판단에 따라 달라질 수 있습니다.');
-    expect(legal.textContent).toContain('사업자등록번호');
-    expect(screen.getByRole('region', { name: '사전검토 대화' }).contains(legal)).toBe(true);
+    // 대화(스크롤) 안이 아니라 입력창과 같은 도크에 있다 — 답변 바로 밑에 붙지 않는다.
+    expect(legal.closest('.chat-dock')).toBeTruthy();
+    expect(legal.closest('.chat-scroll')).toBeNull();
+    expect(screen.queryByText(/사업자등록번호/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '사업자 정보' }));
+    expect(await screen.findByText(/사업자등록번호/)).toBeTruthy();
+    expect(screen.getByText('개인정보처리방침').getAttribute('href')).toBe('/privacy');
   });
 });

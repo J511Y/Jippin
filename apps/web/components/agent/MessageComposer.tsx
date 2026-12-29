@@ -7,9 +7,10 @@
  * sticky)를 같은 컴포넌트로 지원한다. 첫 질문은 세션 생성까지 보존하고, 대화 도중에는
  * 전송 즉시 비운다. 답변 중에도 다음 질문은 작성할 수 있다.
  *
- * 답변 중에도 둥근 버튼은 언제나 '보내기'다. 멈추기는 이름이 적힌 별도 버튼으로 둔다 —
- * 같은 자리의 버튼이 '멈추기'로 바뀌면, 질문을 적고 보내려던 고객이 답변을 멈추게 된다.
- * 답변 중에 보내려 하면 초안은 그대로 두고, 답변이 끝나면 보낼 수 있다고 알린다.
+ * 답변 중에는 둥근 보내기 버튼이 같은 자리에서 '멈추기'로 바뀐다(다른 대화형 서비스와 같은
+ * 익숙한 자리). 다만 입력창에 적은 글이 있으면 버튼은 '보내기'로 남는다 — 질문을 적고
+ * 보내려던 고객이 답변을 멈추게 되지 않게. 그때는 초안을 그대로 두고 답변이 끝나면 보낼 수
+ * 있다고 알리며, 멈추기는 그 안내 옆에 둔다.
  *
  * Enter 정책: 데스크톱은 Enter=전송 / Shift+Enter=줄바꿈. 터치 기기(hover:none 또는
  * pointer:coarse)는 Enter=줄바꿈이고 전송은 버튼으로만 한다 — 모바일 소프트 키보드의
@@ -43,7 +44,7 @@ type Props = {
   onFindAddress?: (draft: string) => void;
   /** 평면도 사진을 바로 올리는 길. 주면 버튼을 보여 준다. */
   onAttach?: (draft: string) => void;
-  /** 입력창 위 한 줄의 왼쪽 자리(맨 아래로 이동 등). 멈추기 버튼과 같은 줄을 쓴다. */
+  /** 입력창 위 한 줄(맨 아래로 이동 등). */
   toolbar?: ReactNode;
   focusOnMount?: boolean;
   /** 실패한 마지막 질문을 자동 재전송하지 않고 직접 검토하도록 한다. */
@@ -69,8 +70,6 @@ export function MessageComposer({
 }: Props) {
   const [value, setValue] = useState(initialValue);
   const [error, setError] = useState('');
-  // 답변 중에 보내려던 초안. 그 글이 그대로인 동안만 안내를 보여 준다.
-  const [held, setHeld] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   // 서버 HTML이 먼저 보일 때 붙여 넣은 첫 질문도 전송할 수 있도록 복원한다.
   const attachTextarea = useCallback((node: HTMLTextAreaElement | null) => {
@@ -105,24 +104,23 @@ export function MessageComposer({
   const canStop = busy && !!onStop;
   // 대화 중에는 답변을 기다리는 동안에도 보내기 버튼을 눌러 볼 수 있다(안내로 답한다).
   const waiting = busy && variant === 'dock';
-  const holding = waiting && held !== null && held === value;
+  // 적은 글이 없을 때만 보내기 자리를 멈추기로 쓴다. 글이 있으면 안내 옆에서 멈춘다.
+  const drafted = Boolean(value.trim());
+  const holding = waiting && drafted;
+  const stopHere = canStop && variant === 'dock' && !drafted;
   const exampleDisabled = busy || disabled || Boolean(value.trim());
 
   const submit = useCallback(() => {
     const trimmed = value.trim();
     if (disabled) return;
-    if (busy) {
-      // 멈추지도 보내지도 않는다. 적은 글은 그대로 두고 언제 보낼 수 있는지만 알린다.
-      if (variant === 'dock' && trimmed) setHeld(value);
-      return;
-    }
+    // 답변 중에는 멈추지도 보내지도 않는다. 적은 글은 그대로 둔다(안내는 holding 이 맡는다).
+    if (busy) return;
     if (!trimmed || trimmed.length > AGENT_MESSAGE_MAX_CHARS) {
       setError(trimmed ? '질문을 8,000자 안으로 줄여 주세요.' : '궁금한 점을 적어 주세요.');
       textareaRef.current?.focus();
       return;
     }
     setError('');
-    setHeld(null);
     // 세션을 만들기 전엔 전송 실패 시 말풍선도 없다. 성공하면 곧바로 대화 화면으로
     // 전환하므로 첫 질문은 지우지 않고 실패 시 그대로 편집할 수 있게 한다.
     if (variant === 'dock') setValue('');
@@ -180,42 +178,25 @@ export function MessageComposer({
       />
       <ActionIcon
         className="chat-composer__send"
-        aria-label="메시지 보내기"
-        aria-disabled={waiting || undefined}
-        data-waiting={waiting || undefined}
+        aria-label={stopHere ? (stopping ? '멈추는 중' : '답변 멈추기') : '메시지 보내기'}
+        aria-disabled={(!stopHere && waiting) || undefined}
+        data-waiting={(!stopHere && waiting) || undefined}
+        data-stop={stopHere || undefined}
         color="jippin"
-        disabled={disabled || (busy && !waiting)}
-        loading={busy && !waiting}
-        onClick={submit}
+        disabled={stopHere ? stopping : disabled || (busy && !waiting)}
+        loading={stopHere ? stopping : busy && !waiting}
+        onClick={stopHere ? onStop : submit}
         radius={999}
         size={32}
         variant="filled"
       >
-        <IconArrowUp size={18} aria-hidden />
+        {stopHere ? <IconPlayerStopFilled size={14} aria-hidden /> : <IconArrowUp size={18} aria-hidden />}
       </ActionIcon>
     </Box>
   );
 
-  // 입력창 위 한 줄 — 왼쪽은 호스트가 주는 도구, 오른쪽은 이름이 적힌 멈추기 버튼.
-  const bar = (toolbar || canStop) ? (
-    <div className="chat-composer__bar">
-      {toolbar}
-      {canStop && (
-        <Button
-          className="chat-composer__stop"
-          variant="default"
-          size="sm"
-          mih={44}
-          radius={999}
-          disabled={stopping}
-          leftSection={<IconPlayerStopFilled size={14} aria-hidden />}
-          onClick={onStop}
-        >
-          {stopping ? '멈추는 중' : '답변 멈추기'}
-        </Button>
-      )}
-    </div>
-  ) : null;
+  // 입력창 위 한 줄 — 호스트가 주는 도구(맨 아래로 이동).
+  const bar = toolbar ? <div className="chat-composer__bar">{toolbar}</div> : null;
 
   if (variant === 'compose') {
     return (
@@ -299,9 +280,14 @@ export function MessageComposer({
       ) : null}
       {bar}
       {holding ? (
-        <Text role="status" size="sm" className="chat-composer__hold">
-          답변이 끝나면 보낼 수 있어요. 적은 내용은 그대로 남아 있어요.
-        </Text>
+        <div className="chat-composer__hold">
+          <Text role="status" size="sm">답변이 끝나면 보낼 수 있어요.</Text>
+          {canStop && (
+            <UnstyledButton className="chat-composer__hold-stop" disabled={stopping} onClick={onStop}>
+              {stopping ? '멈추는 중' : '답변 멈추기'}
+            </UnstyledButton>
+          )}
+        </div>
       ) : null}
       <div className="chat-composer__row">
         {onAttach && (
