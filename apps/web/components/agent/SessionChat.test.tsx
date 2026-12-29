@@ -619,16 +619,17 @@ describe('사전검토 대화', () => {
     expect(screen.getByText('답변이 끝나면 보낼 수 있어요.')).toBeTruthy();
   });
 
-  it('대화 화면은 입력창 아래에 법적 고지 전문을 두고, 사업자 표기는 눌러서 펼친다', async () => {
+  it('대화 화면은 입력창 아래에 법적 고지 전문과 사업자 표기를 늘 보이게 둔다', () => {
     render(<SessionChat sessionId="s" initialSession={unit as SessionResponse} />);
     const legal = screen.getByRole('contentinfo', { name: '서비스 고지' });
     expect(legal.textContent).toContain('본 서비스는 AI 기반 사전 검토 시스템입니다. 최종 행위허가 여부는 관할 행정기관 판단에 따라 달라질 수 있습니다.');
     // 대화(스크롤) 안이 아니라 입력창과 같은 도크에 있다 — 답변 바로 밑에 붙지 않는다.
     expect(legal.closest('.chat-dock')).toBeTruthy();
     expect(legal.closest('.chat-scroll')).toBeNull();
-    expect(screen.queryByText(/사업자등록번호/)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '사업자 정보' }));
-    expect(await screen.findByText(/사업자등록번호/)).toBeTruthy();
+    // 사업자 표기는 누르지 않아도 보인다(DESIGN.md §4.8).
+    expect(legal.textContent).toContain('신한이너텍 주식회사');
+    expect(legal.textContent).toContain('사업자등록번호 106-86-55414');
+    expect(screen.queryByRole('button', { name: '사업자 정보' })).toBeNull();
     expect(screen.getByText('개인정보처리방침').getAttribute('href')).toBe('/privacy');
   });
 });

@@ -2287,38 +2287,32 @@ body:has(.chat-shell[data-full-plan]) {
   backdrop-filter: blur(8px);
 }
 
-/* 입력창 아래 한 줄 — 법적 고지. 강조하지 않는다(COLOR_SYSTEM §5). */
+/* 입력창 아래 — 법적 고지와 compact 사업자 표기. 강조하지 않는다(COLOR_SYSTEM §5). */
 .chat-dock__foot {
   padding-block: calc(var(--mantine-spacing-xs) / 2);
   text-align: center;
   word-break: keep-all;
 }
 
-.chat-dock__notice,
-.chat-dock__business {
+.chat-dock__foot p,
+.chat-dock__foot a {
   font-size: var(--jippin-fz-legal);
   line-height: 1.15rem;
   color: var(--jippin-notice-legal);
 }
 
-.chat-dock__business {
+.chat-dock__foot a {
   position: relative;
   white-space: nowrap;
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
-/* 보이는 글은 작게, 누르는 영역은 44px. */
-.chat-dock__business::after {
+/* 보이는 글은 작게, 누르는 영역은 위아래로 넓힌다(옆 링크와 겹치지 않게 좌우는 조금만). */
+.chat-dock__foot a::after {
   content: '';
   position: absolute;
-  inset: -13px -8px;
-}
-
-.chat-legal.chat-legal--pop {
-  margin-top: 0;
-  border-top: 0;
-  padding-block: var(--mantine-spacing-xs) 0;
+  inset: -13px -4px;
 }
 
 /* 등록번호·전화번호는 하이픈에서 줄이 갈리지 않게 한다. */
