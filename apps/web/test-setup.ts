@@ -4,8 +4,10 @@
 
 if (typeof window !== 'undefined') {
   if (typeof window.matchMedia !== 'function') {
+    // '모션 줄이기'만 켜진 것으로 답한다 — test-utils 의 respectReducedMotion 과 짝을 이뤄
+    // Mantine 전환(Transition)을 즉시 끝내게 한다(이유는 test-utils.tsx 주석).
     window.matchMedia = ((query: string) => ({
-      matches: false,
+      matches: query.includes('prefers-reduced-motion'),
       media: query,
       onchange: null,
       addListener: () => {},
