@@ -49,7 +49,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from ...services.floorplan_regions import distinct_regions
+from ...services.floorplan_regions import distinct_regions, expert_check_walls
 from ...errors import ZippinException
 from ...logging import get_logger
 
@@ -672,17 +672,13 @@ def build_overlay_spec(
     names = place_names(
         {"wall_objects": walls, "space_objects": spaces, "window_objects": windows}
     )
-    from ..review import expert_check_walls
-
-    held = expert_check_walls({"wall_objects": walls, "vlm_supplement": supplement})
-    shown = []
-    for r in _overlay_safe_regions(regions):
-        rid = r.get("region_id")
-        if rid in names:
-            r = {**r, "place": names[rid]}
-        if rid in held:
-            r = {**r, "needs_expert": True}
-        shown.append(r)
+    shown = [
+        {**r, "place": names[r["region_id"]]} if r.get("region_id") in names else r
+        for r in _overlay_safe_regions(regions)
+    ]
+    shown = stamp_expert_hints(
+        shown, {"wall_objects": walls, "vlm_supplement": supplement}
+    )
     props: dict[str, Any] = {
         "asset_id": str(asset_id),
         "image": image or {},
@@ -696,6 +692,26 @@ def build_overlay_spec(
         "root": "ov",
         "elements": {"ov": {"type": "FloorplanOverlay", "props": props}},
     }
+
+
+def stamp_expert_hints(
+    regions: list[dict[str, Any]], judgment_schema: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """카드 region 의 ``needs_expert`` 를 **현재** 판단객체 기준으로 다시 매긴다.
+
+    저장된 옛 카드를 다시 띄울 때도 부른다 — 표시가 없던 카드에는 붙이고, 판독이 바뀌어
+    더는 보류되지 않는 벽의 표시는 뗀다(#hold-hint).
+    """
+
+    held = expert_check_walls(judgment_schema)
+    out: list[dict[str, Any]] = []
+    for r in regions:
+        if isinstance(r, dict):
+            r = {k: v for k, v in r.items() if k != "needs_expert"}
+            if r.get("region_id") in held:
+                r["needs_expert"] = True
+        out.append(r)
+    return out
 
 
 def build_judgment_objects(
@@ -1577,8 +1593,6 @@ async def segment_session_floorplan(
     counts = _counts_by_class(regions)
     # 도면 판독이 달리 본 비내력벽 후보는 화면이 미확정 벽으로 보여 준다(#hold-hint).
     # 요약의 개수도 화면과 같게 센다.
-    from ..review import expert_check_walls
-
     doubted = len(
         expert_check_walls({"wall_objects": walls, "vlm_supplement": supplement})
     )

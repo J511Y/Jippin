@@ -20,6 +20,8 @@ import base64
 from io import BytesIO
 from typing import Any
 
+from .floorplan_regions import expert_check_walls
+
 # ① ~ ⑳ 원형 숫자. 초과분은 "(n)" 으로 폴백.
 _CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
 
@@ -118,7 +120,7 @@ def build_overlay(
     # 색 의미는 웹 오버레이 카드와 동일하게 유지한다(파랑=창호, #color-semantics).
     caption = (
         "네이비 강조 = 선택한 철거 검토 대상 · 초록 = 비내력벽 후보 · "
-        "빨강 = 내력벽 후보(선택 불가) · 파랑 = 창호 · 회색 = 미확정 벽"
+        "빨강 = 내력벽 후보(선택 불가) · 파랑 = 창호 · 회색 = 미확정 벽(전문가 확인)"
     )
 
     if not image_bytes:
@@ -212,6 +214,8 @@ def build_overlay(
     shown: set[str] = set()
     dashed: set[str] = set()
     numbered = False
+    # 고르기 화면이 미확정 벽으로 보여 준 후보는 리포트에서도 미확정 벽이다(#hold-hint).
+    doubted = expert_check_walls(judgment_schema)
 
     for w in drawables:
         pts = [(x * scale_x, y * scale_y) for x, y in _coords_of(w)]
@@ -220,7 +224,7 @@ def build_overlay(
         wid = w.get("id")
         wt = w.get("wall_type") if isinstance(w.get("wall_type"), str) else "UNKNOWN"
         is_selected = isinstance(wid, str) and wid in selected_ids
-        if wt not in labels:
+        if wt not in labels or wid in doubted:
             wt = "UNKNOWN"
         shown.add(wt)
         if not is_selected and wt != "LOAD_BEARING":

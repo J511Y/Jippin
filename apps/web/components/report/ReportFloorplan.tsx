@@ -21,7 +21,7 @@ import { IconRefresh } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { getFloorplanAssetSignedUrl } from '@/lib/sessions/api';
-import { selectedIdsOf } from '@/lib/sessions/plan-selection';
+import { expertCheckWallIds, selectedIdsOf } from '@/lib/sessions/plan-selection';
 
 export { selectedIdsOf };
 
@@ -56,6 +56,8 @@ function toPts(raw: unknown): Pt[] {
 export function overlayObjectsOf(judgment: unknown): WallLike[] {
   if (!isRecord(judgment)) return [];
   const out: WallLike[] = [];
+  // 고르기 화면이 미확정 벽으로 보여 준 후보는 리포트에서도 미확정 벽이다.
+  const doubted = expertCheckWallIds(judgment);
   const walls = Array.isArray(judgment.wall_objects) ? judgment.wall_objects : [];
   for (const w of walls) {
     if (!isRecord(w) || typeof w.id !== 'string') continue;
@@ -64,7 +66,7 @@ export function overlayObjectsOf(judgment: unknown): WallLike[] {
     out.push({
       id: w.id,
       kind: 'wall',
-      wallType: typeof w.wall_type === 'string' ? w.wall_type : 'UNKNOWN',
+      wallType: typeof w.wall_type === 'string' && !doubted.has(w.id) ? w.wall_type : 'UNKNOWN',
       pts
     });
   }

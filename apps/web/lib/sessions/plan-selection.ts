@@ -250,3 +250,25 @@ export function selectedTargetsOf(judgment: unknown, evidence?: Record<string, R
   }
   return targets;
 }
+
+/**
+ * 비내력벽 후보 가운데 도면 판독이 달리 봐서, 고르면 전문가 확인으로 보류될 벽의 id.
+ * 서버 `expert_check_walls` 와 같은 판정이다 — 고르기 화면과 리포트 도면이 같은 벽을
+ * 같은 종류(미확정 벽)로 보여 주게 한다.
+ */
+export function expertCheckWallIds(judgment: unknown): Set<string> {
+  const out = new Set<string>();
+  if (typeof judgment !== 'object' || judgment === null) return out;
+  const { wall_objects: walls, vlm_supplement: vlm } = judgment as Record<string, unknown>;
+  const items = (vlm as { region_assessments?: unknown } | null | undefined)?.region_assessments;
+  if (!Array.isArray(walls) || !Array.isArray(items)) return out;
+  const doubted = new Set<string>();
+  for (const a of items) {
+    if (a && typeof a.region_id === 'string' &&
+        (a.assessment === 'LOAD_BEARING' || a.assessment === 'UNCERTAIN')) doubted.add(a.region_id);
+  }
+  for (const w of walls) {
+    if (w && typeof w.id === 'string' && w.wall_type === 'NON_LOAD_BEARING' && doubted.has(w.id)) out.add(w.id);
+  }
+  return out;
+}
