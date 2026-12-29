@@ -20,10 +20,10 @@ function BusinessLines() {
     <>
       <Text component="p">
         {BUSINESS_INFO.company} · 대표 {BUSINESS_INFO.representative} · 사업자등록번호{' '}
-        {BUSINESS_INFO.businessRegistrationNumber}
+        <span className="chat-legal__num">{BUSINESS_INFO.businessRegistrationNumber}</span>
       </Text>
       <Text component="p">
-        {BUSINESS_INFO.address} · {BUSINESS_INFO.phone}
+        {BUSINESS_INFO.address} · <span className="chat-legal__num">{BUSINESS_INFO.phone}</span>
       </Text>
       <nav aria-label="약관">
         <Anchor href="/terms">이용약관</Anchor>

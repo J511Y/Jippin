@@ -2318,7 +2318,12 @@ body:has(.chat-shell[data-full-plan]) {
 .chat-legal.chat-legal--pop {
   margin-top: 0;
   border-top: 0;
-  padding-block: 0;
+  padding-block: var(--mantine-spacing-xs) 0;
+}
+
+/* 등록번호·전화번호는 하이픈에서 줄이 갈리지 않게 한다. */
+.chat-legal__num {
+  white-space: nowrap;
 }
 
 
