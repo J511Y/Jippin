@@ -8,7 +8,7 @@ import re
 from typing import Any
 
 from ..services import report_content, rule_engine, unit_address
-from ..services.floorplan_regions import distinct_regions
+from ..services.floorplan_regions import distinct_regions, expert_check_walls
 from ..services.session_register import current_request
 
 
@@ -33,8 +33,7 @@ def derive_wall_type(judgment_schema: dict[str, Any]) -> str | None:
     if any(t == "LOAD_BEARING" for t in types):
         return "LOAD_BEARING"
     if types and all(t == "NON_LOAD_BEARING" for t in types):
-        opinions = _region_assessments_by_id(judgment_schema)
-        if any(opinions.get(rid) in ("LOAD_BEARING", "UNCERTAIN") for rid in ids):
+        if expert_check_walls(judgment_schema) & set(ids):
             return None
         return "NON_LOAD_BEARING"
     return None

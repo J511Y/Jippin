@@ -1,4 +1,5 @@
 import type { SessionResponse } from '@/lib/sessions/api';
+import { expertCheckWallIds } from '@/lib/sessions/plan-selection';
 
 import type { FloorplanOverlayPayload, OverlayRegion } from './cards/FloorplanOverlayCard';
 
@@ -47,6 +48,7 @@ export function savedWorkOverlay(session?: SessionResponse | null): FloorplanOve
 
   const [width, height] = size;
   const regions: OverlayRegion[] = [];
+  const doubted = expertCheckWallIds(schema);
   for (const [group, objects] of [['wall', schema.wall_objects], ['window', schema.window_objects]] as const) {
     for (const object of objects) {
       const kind = group === 'window' ? 'window'
@@ -61,7 +63,10 @@ export function savedWorkOverlay(session?: SessionResponse | null): FloorplanOve
             point.x < 0 || point.y < 0 || point.x > width || point.y > height) return null;
         polygon.push(point.x, point.y);
       }
-      regions.push({ region_id: object.id, class_name: kind, polygon });
+      regions.push({
+        region_id: object.id, class_name: kind, polygon,
+        ...(doubted.has(object.id) ? { needs_expert: true } : {})
+      });
     }
   }
   if (!regions.length) return null;

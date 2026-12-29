@@ -122,3 +122,88 @@ def test_only_the_asked_ids_are_named() -> None:
     assert set(place_names(_judgment(), {"w1"})) == {"w1"}
     assert place_names({"wall_objects": "broken"}) == {}
     assert place_names(None) == {}
+
+
+def test_the_card_marks_walls_that_would_end_in_an_expert_check() -> None:
+    """고르면 보류될 비내력벽 후보를 카드가 미리 표시한다 — 판정 조건과 같은 벽이다."""
+
+    w1 = next(r for r in _REGIONS if r["region_id"] == "w1")
+    assert w1["class_name"] == "wall_nonbearing"
+    supplement = {
+        "confidence": 0.9,
+        "is_floorplan": True,
+        "region_assessments": [
+            {"region_id": "w1", "kind": "wall", "assessment": "UNCERTAIN"}
+        ],
+    }
+
+    def marked(sup: dict | None) -> set[str]:
+        spec = build_overlay_spec(
+            asset_id="a",
+            image={"width": 1000, "height": 1000},
+            regions=_REGIONS,
+            supplement=sup,
+        )
+        return {
+            r["region_id"]
+            for r in spec["elements"]["ov"]["props"]["regions"]
+            if r.get("needs_expert")
+        }
+
+    assert marked(supplement) == {"w1"}
+    assert marked(None) == set()
+    # 표시된 벽을 고르면 실제로 보류되고, 표시되지 않은 판정은 그대로다.
+    js = _judgment(selected_walls=["w1"], vlm_supplement=supplement)
+    assert review.expert_check_walls(js) == {"w1"}
+    assert review.derive_wall_type(js) is None
+    assert (
+        review.derive_wall_type(_judgment(selected_walls=["w1"])) == "NON_LOAD_BEARING"
+    )
+
+
+def test_a_reshown_card_gets_the_marks_of_the_current_reading() -> None:
+    """옛 카드를 다시 띄울 때 표시를 현재 판독으로 다시 매긴다 — 붙이고, 낡은 표시는 뗀다."""
+
+    from src.agent.tools.segmentation import stamp_expert_hints
+
+    saved = [
+        {"region_id": "w1", "class_name": "wall_nonbearing"},
+        {"region_id": "w2", "class_name": "wall_unknown", "needs_expert": True},
+    ]
+    doubt = {
+        "region_assessments": [
+            {"region_id": "w1", "kind": "wall", "assessment": "LOAD_BEARING"}
+        ]
+    }
+    out = stamp_expert_hints(saved, _judgment(vlm_supplement=doubt))
+    assert [r.get("needs_expert") for r in out] == [True, None]
+    assert "needs_expert" not in saved[0]  # 저장된 카드는 건드리지 않는다
+    cleared = stamp_expert_hints(out, _judgment())
+    assert all("needs_expert" not in r for r in cleared)
+
+
+def test_the_pdf_plan_draws_a_doubted_candidate_as_an_uncertain_wall() -> None:
+    from src.services import report_overlay
+    from tests.test_report_pdf import _png
+
+    js = _judgment(
+        vlm_supplement={
+            "region_assessments": [
+                {"region_id": "w1", "kind": "wall", "assessment": "UNCERTAIN"}
+            ]
+        }
+    )
+    js["wall_objects"] = [w for w in js["wall_objects"] if w["id"] == "w1"]
+    js["window_objects"] = []
+
+    def colors(judgment: dict) -> str:
+        return report_overlay.build_overlay(
+            image_bytes=_png(1000, 1000),
+            content_type="image/png",
+            judgment_schema=judgment,
+            entries=[],
+        )["svg"]
+
+    green = report_overlay._tone_stroke("NON_LOAD_BEARING")
+    assert green not in colors(js)
+    assert green in colors({**js, "vlm_supplement": None})

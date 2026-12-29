@@ -924,8 +924,22 @@ async def build_current_overlay(
             asset.get("height_px"), int
         ):
             image = {"width": asset["width_px"], "height": asset["height_px"]}
-        spec = build_overlay_spec(asset_id=asset_id, image=image, regions=regions)
+        vlm = js.get("vlm_supplement")
+        spec = build_overlay_spec(
+            asset_id=asset_id,
+            image=image,
+            regions=regions,
+            supplement=vlm if isinstance(vlm, dict) else None,
+        )
         source = "rebuilt"
+
+    else:
+        # 저장된 카드를 그대로 다시 띄울 때도 보류 예정 표시는 현재 판독 기준으로 맞춘다.
+        from .segmentation import stamp_expert_hints
+
+        found = _overlay_component_asset(spec)
+        if found is not None and isinstance(found[1].get("regions"), list):
+            found[1]["regions"] = stamp_expert_hints(found[1]["regions"], js)
 
     root = spec.get("root")
     props = spec["elements"][root]["props"]
