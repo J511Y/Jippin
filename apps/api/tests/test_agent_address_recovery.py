@@ -24,7 +24,7 @@ async def test_empty_lookup_offers_retry_and_upload_without_searching_previous_h
         agent_tools, "search_address_impl", AsyncMock(return_value=result)
     )
     response = await tools["search_address"].ainvoke({"keyword": "가상 단지"})
-    assert response["floorplan_card"] and response["await_attachment"]
+    assert response["floorplan_card"] and "await_attachment" not in response
     assert "지역과 아파트 이름" in response["floorplan_guidance"]
     assert "가상 단지" not in response["floorplan_guidance"]
     await tools["emit_floorplan_request"].ainvoke({})
@@ -75,7 +75,7 @@ async def test_search_sends_a_single_public_picker_and_waits_for_user(monkeypatc
     )
     ctx.user_message = "시험아파트 224동인데요"
     response = await tools["search_address"].ainvoke({"keyword": "시험아파트"})
-    assert response["floorplan_card"] and response["await_attachment"]
+    assert response["floorplan_card"] and "await_attachment" not in response
     assert "선택" in response["floorplan_guidance"]
     await tools["emit_address_candidates"].ainvoke(
         {

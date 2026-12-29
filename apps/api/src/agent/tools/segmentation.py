@@ -175,6 +175,14 @@ def _normalize_v3_predictions(raw_predictions: list[Any]) -> list[Any]:
     return out
 
 
+#: 응답 시간 초과 때 자동으로 다시 시도하는 횟수.
+SEGMENTATION_TIMEOUT_RETRIES = 1
+#: 자동 재시도에 들어갈 때 화면에 내보내는 진행 안내(tool_step started 의 summary).
+TIMEOUT_RETRY_PROGRESS = "분석이 오래 걸려 한 번 더 시도하고 있어요"
+#: 잠든 분석 서버를 깨우는 동안 한 번 내보내는 진행 안내.
+COLD_START_PROGRESS = "분석 서버를 깨우고 있어요. 평소보다 조금 더 걸려요"
+
+
 def _result(
     ok: bool,
     *,
@@ -648,10 +656,22 @@ def build_overlay_spec(
     ``vocab_version`` 은 카드가 class_name 을 어느 어휘로 읽어야 하는지 알려 준다 — 저장된
     옛 카드가 새 의미로 재해석되지 않게 하는 판별자다.
     """
+    # 고를 때 보이는 위치 이름을 서버가 싣는다 — 검토 뒤 화면이 쓰는 이름과 같은 계산이다
+    # (#place-name-one-source). 옛 번들은 모르는 키라 무시하고 제 계산을 쓴다.
+    from ..places import place_names
+
+    walls, spaces, windows = build_judgment_objects(regions)
+    names = place_names(
+        {"wall_objects": walls, "space_objects": spaces, "window_objects": windows}
+    )
+    shown = [
+        {**r, "place": names[r["region_id"]]} if r.get("region_id") in names else r
+        for r in _overlay_safe_regions(regions)
+    ]
     props: dict[str, Any] = {
         "asset_id": str(asset_id),
         "image": image or {},
-        "regions": _overlay_safe_regions(regions),
+        "regions": shown,
         "vocab_version": OVERLAY_VOCAB_VERSION,
     }
     crop = _compute_crop_box(regions, image)
@@ -1292,7 +1312,7 @@ async def segment_session_floorplan(
     if progress is not None:
         progress("도면에서 벽과 공간을 찾고 있어요")
     result = await segment_floorplan_impl(
-        image_url=signed, settings=settings, client=client
+        image_url=signed, settings=settings, client=client, progress=progress
     )
     if not result.get("ok"):
         return result
@@ -1571,8 +1591,17 @@ async def segment_floorplan_impl(
     image_url: str,
     settings: "Settings",
     client: httpx.AsyncClient | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """엔드포인트 호출 + 실패 분류. segmentation-result 형태 dict 반환(raise 안 함)."""
+    """엔드포인트 호출 + 실패 분류. segmentation-result 형태 dict 반환(raise 안 함).
+
+    응답 시간 초과는 **한 번 자동으로 다시 시도**한다(#segmentation-timeout-retry).
+    잠든 엔드포인트가 503 없이 연결만 받고 깨어나는 동안 첫 요청이 시간 초과로 끝나는
+    일이 운영에서 확인됐다. 예전에는 실패를 돌려준 뒤 모델이 도구를 다시 불러, 고객은
+    실패 안내를 본 다음 말없이 재시도가 이어졌다. 이제는 실패를 알리기 전에 여기서
+    다시 시도하고, 다시 시도한다는 사실을 진행 안내로 내보낸다. 두 번째도 시간 초과면
+    ``auto_retried=True`` 와 함께 실패를 돌려준다.
+    """
 
     endpoint = settings.hf_segmentation_endpoint_url
     if not endpoint:
@@ -1599,10 +1628,11 @@ async def segment_floorplan_impl(
     if client is None:
         client = httpx.AsyncClient(timeout=settings.hf_segmentation_timeout_seconds)
     try:
-        # 콜드스타트 재시도 예산은 **첫 503 부터의 wall-clock**(기본 60초)이다 — 횟수
+        # 콜드스타트 재시도 예산은 **첫 503 부터의 wall-clock**(기본 120초)이다 — 횟수
         # 예산은 Retry-After 힌트가 개입하면 실제 대기 시간이 불투명해진다. GPU 웨이크가
         # 약 26초이므로 세션 시작 핑 직후 제출돼도 이 예산 안에서 서빙이 시작된다.
         cold_start_deadline: float | None = None
+        timeouts = 0
         while True:
             try:
                 # 모델 카드 계약: inputs 는 data URL/base64/HTTP(S) URL 중 하나. 우리는
@@ -1638,11 +1668,20 @@ async def segment_floorplan_impl(
                     summary="엔드포인트에 연결할 수 없습니다(미배포/DNS).",
                 )
             except httpx.TimeoutException:
-                return _result(
+                timeouts += 1
+                if timeouts <= SEGMENTATION_TIMEOUT_RETRIES:
+                    log.warning("segmentation_timeout_retry", attempt=timeouts)
+                    if progress is not None:
+                        progress(TIMEOUT_RETRY_PROGRESS)
+                    continue
+                failed = _result(
                     False,
                     error_code="SEGMENTATION_TIMEOUT",
                     summary="추론 시간이 초과되었습니다.",
                 )
+                # 서버가 이미 다시 시도했다 — 모델이 같은 턴에 또 부르지 않게 알린다.
+                failed["auto_retried"] = True
+                return failed
             except httpx.RequestError:
                 # ReadError/RemoteProtocolError 등(연결 리셋·중도 끊김) 도 raise 하지
                 # 않고 구조화 에러로 degrade — 런 전체가 AGENT_RUNTIME_ERROR 되지 않게.
@@ -1663,12 +1702,18 @@ async def segment_floorplan_impl(
                 now = time.monotonic()
                 if cold_start_deadline is None:
                     cold_start_deadline = now + max_wait
+                    if progress is not None:
+                        progress(COLD_START_PROGRESS)
                 if now >= cold_start_deadline:
-                    return _result(
+                    failed = _result(
                         False,
                         error_code="SEGMENTATION_COLD_START_TIMEOUT",
                         summary="콜드스타트 대기 한도를 초과했습니다.",
                     )
+                    # 서버가 이미 한도까지 기다렸다 — 모델이 같은 턴에 또 불러 고객을 두 배로
+                    # 기다리게 하거나 상담으로 넘기지 않게, 시간 초과와 같은 신호를 준다.
+                    failed["auto_retried"] = True
+                    return failed
                 delay = _retry_delay(
                     resp, settings.hf_segmentation_cold_start_poll_seconds
                 )

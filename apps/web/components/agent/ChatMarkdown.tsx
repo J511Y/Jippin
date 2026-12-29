@@ -11,12 +11,15 @@
 import Markdown from 'react-markdown';
 import type { ComponentProps } from 'react';
 
+import { remarkLooseBold } from '@/lib/agent/loose-bold';
+
 type AnchorProps = ComponentProps<'a'>;
 
 export function ChatMarkdown({ content }: { content: string }) {
   return (
     <div className="chat-markdown">
       <Markdown
+        remarkPlugins={[remarkLooseBold]}
         components={{
           a: ({ href, children, ...rest }: AnchorProps) => (
             <a href={href} target="_blank" rel="noopener noreferrer" {...rest}>

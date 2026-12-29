@@ -68,6 +68,17 @@ export interface ReviewQuestion {
   title: string;
   when: Record<string, string>;
   options: { value: string; label: string }[];
+  /** 층 질문에만 온다. 서버가 받는 범위(구 서버는 보내지 않는다). */
+  min?: number;
+  max?: number;
+}
+
+/** 자동 검토를 보류시킨 대상과 이유. 구 서버는 보내지 않는다. */
+export interface HeldTarget {
+  kind: string;
+  region_id: string;
+  reason: string;
+  location?: string;
 }
 
 export type ReviewForm =
@@ -76,6 +87,10 @@ export type ReviewForm =
       message: string;
       /** 대장 없이 검토하다 만난 보류에만 온다. 대장을 다시 요구하지 않는다. */
       register_unchecked?: boolean;
+      /** 벽 때문에 보류일 때, 어느 대상이 왜 보류인지. */
+      held_targets?: HeldTarget[];
+      /** 보류 대상을 선택에서 빼면 바로 검토할 수 있는 대상. */
+      reviewable_targets?: { kind: string; region_id: string }[];
     }
   | {
       status: 'questions';
@@ -92,7 +107,7 @@ export type ReviewForm =
     };
 
 export interface SessionResponse {
-  selected_region_evidence?: Record<string, { model_score?: number; model_location?: string }>;
+  selected_region_evidence?: Record<string, { model_score?: number; model_location?: string; place?: string }>;
   id: string;
   user_id: string;
   status: SessionStatus;
@@ -299,7 +314,7 @@ export async function updateSelectedWalls(
 /**
  * 도면 추론(HF) 엔드포인트 웨이크업 핑 — 세션 진입 1회 + 세션 활성 동안 10분 간격
  * keep-alive(SessionChat). 백엔드가 GET /health 를 보낸다: 잠들어 있으면 스케일업
- * 시작(~26초 뒤 서빙), 웜이면 idle 타이머(15분) 리셋. best-effort — 실패해도
+ * 시작(~26초 뒤 서빙), 웜이면 idle 타이머(15분) 리셋. 로그인 전에도 받는다. best-effort — 실패해도
  * 무시하고, 백엔드가 스로틀하므로 자주 불러도 안전하다.
  */
 export async function warmupSegmentation(): Promise<void> {

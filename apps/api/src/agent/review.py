@@ -40,6 +40,49 @@ def derive_wall_type(judgment_schema: dict[str, Any]) -> str | None:
     return None
 
 
+def windows_hold_reason(judgment_schema: dict[str, Any]) -> str | None:
+    """벽을 빼고 창호만 남겨도 도면 판독 때문에 보류되는 이유(없으면 None).
+
+    ``form`` 이 대장 단계 뒤에 보는 조건과 같다. 대화 안내가 '창호만 다시 제출하면 결과가
+    나온다'고 약속하기 전에 확인한다.
+    """
+    from .tools.vlm import has_trusted_confidence
+
+    vlm = judgment_schema.get("vlm_supplement")
+    if not has_trusted_confidence(vlm):
+        return "도면만으로 위치를 구분하기 어려워 전문가 확인이 필요해요."
+    if ((vlm or {}).get("judgment_hints") or {}).get("fire_zone") is True:
+        return "방화구획에 해당하는지 전문가 확인이 필요해요."
+    return None
+
+
+def held_walls(judgment_schema: dict[str, Any]) -> list[tuple[str, str]]:
+    """선택한 벽 가운데 자동 검토를 보류시키는 벽과 그 이유(생활어) 목록.
+
+    ``derive_wall_type`` 이 NON_LOAD_BEARING 을 내지 못하는 원인을 벽 단위로 풀어 쓴
+    것이다 — 어느 벽 때문에 보류인지 화면과 에이전트가 짚어 말할 수 있게 한다.
+    """
+
+    selected = judgment_schema.get("selected_walls")
+    walls = judgment_schema.get("wall_objects")
+    if not isinstance(selected, list) or not isinstance(walls, list):
+        return []
+    by_id = {w.get("id"): w.get("wall_type") for w in walls if isinstance(w, dict)}
+    opinions = _region_assessments_by_id(judgment_schema)
+    held: list[tuple[str, str]] = []
+    for rid in selected:
+        if not isinstance(rid, str):
+            continue
+        kind = by_id.get(rid)
+        if kind == "LOAD_BEARING":
+            held.append((rid, "내력벽 후보예요"))
+        elif kind != "NON_LOAD_BEARING":
+            held.append((rid, "도면만으로 구조를 가리기 어려운 미확정 벽이에요"))
+        elif opinions.get(rid) in ("LOAD_BEARING", "UNCERTAIN"):
+            held.append((rid, "분석 분류와 도면 판독이 서로 달라요"))
+    return held
+
+
 def _region_assessments_by_id(judgment_schema: dict[str, Any]) -> dict[str, str]:
     """vlm_supplement.region_assessments → {region_id: assessment}."""
 
@@ -98,6 +141,13 @@ _EVIDENCE_KEYS = (
     "register_supplement",
 )
 _PARAMS = rule_engine.BASELINE_RULESET.parameters
+#: 세대 층으로 받는 최댓값. 국내 주거용 건물의 최고층(80층대)보다 조금 넉넉하게 잡는다.
+#: 99·200 같은 입력을 그대로 받으면 고층 전용 질문이 잘못 열린다.
+MAX_UNIT_FLOOR = 90
+FLOOR_RANGE_MESSAGE = (
+    f"층수는 1부터 {MAX_UNIT_FLOOR} 사이 숫자로 입력해 주세요. 지하층이거나 층을 "
+    "모르면 ‘잘 모르겠어요’를 골라 주세요."
+)
 #: 고객이 대장 없이 진행했을 때 판정과 함께 남기는 확인 사항(리포트·PDF·결과 카드 공통).
 REGISTER_UNCHECKED_NOTE = (
     "건축물대장을 확인하지 않았어요. 위반건축물 표시와 이 세대의 행위허가·사용검사 "
@@ -134,6 +184,16 @@ def selected_evidence(js: dict[str, Any]) -> dict[str, dict[str, Any]]:
         else []
     )
     result = {}
+    from .places import place_names
+
+    picked = {
+        s
+        for kind in ("wall", "window")
+        if _valid_ids(js, kind)
+        for s in js.get(f"selected_{kind}s") or []
+        if isinstance(s, str)
+    }
+    places = place_names(js, picked) if picked else {}
     for kind in ("wall", "window"):
         if not _valid_ids(js, kind):
             continue
@@ -163,6 +223,9 @@ def selected_evidence(js: dict[str, Any]) -> dict[str, dict[str, Any]]:
             }
             if len(locations) == 1:
                 item["model_location"] = locations.pop()[:120]
+            # 고를 때 목록에 보였던 이름. 화면은 이것을 먼저 쓴다(#place-name-one-source).
+            if key in places:
+                item["place"] = places[key]
             if item:
                 result[key] = item
     return result
@@ -275,14 +338,50 @@ def form(
         }
     vlm = js.get("vlm_supplement")
     held = None
+    wall_hold = False
     if not has_trusted_confidence(vlm):
         held = "도면만으로 위치를 구분하기 어려워 전문가 확인이 필요해요."
     elif walls and derive_wall_type(js) != "NON_LOAD_BEARING":
         held = "선택한 벽의 구조를 전문가와 확인해 주세요."
+        wall_hold = True
     elif (vlm.get("judgment_hints") or {}).get("fire_zone") is True:
         held = "방화구획에 해당하는지 전문가 확인이 필요해요."
     if held:
         hold: dict[str, Any] = {"status": "hold", "message": held}
+        if wall_hold:
+            # 어느 대상이 왜 보류인지 싣는다. 창호를 함께 골랐고 벽만 빼면 검토할 수
+            # 있으면 그 방법도 알린다 — 벽 하나의 보류가 창호 답까지 삼키지 않게
+            # (#mixed-selection-hold). 화면이 모르는 키는 무시된다.
+            located = selected_evidence(js)
+            targets = []
+            for rid, reason in held_walls(js):
+                target = {"kind": "wall", "region_id": rid, "reason": reason}
+                place = located.get(rid, {}).get("place") or located.get(rid, {}).get(
+                    "model_location"
+                )
+                if place:
+                    target["location"] = place
+                targets.append(target)
+            hold["held_targets"] = targets
+            alone = (
+                form(session_id, asset_id, {**js, "selected_walls": []}, address)
+                if windows
+                else None
+            )
+            if alone and alone.get("status") == "questions":
+                hold["reviewable_targets"] = [
+                    {"kind": "window", "region_id": rid}
+                    for rid in windows
+                    if isinstance(rid, str)
+                ]
+                places = [t["location"] for t in targets if t.get("location")]
+                where = (
+                    f"({', '.join(places[:2])})" if len(places) == len(targets) else ""
+                )
+                hold["message"] = (
+                    f"선택한 벽{where}은 구조를 전문가와 확인해야 해요. 함께 고른 창호는 "
+                    "이 벽을 선택에서 빼고 다시 제출하면 바로 검토할 수 있어요."
+                )
         if not detail:
             # 대장 없이 온 보류다. 화면이 대장을 다시 요구하지 않게 알린다.
             hold["register_unchecked"] = True
@@ -313,7 +412,10 @@ def form(
         expansion = {"scope": "expand"}
     floor = unit_floor(detail)
     if floor is None:
-        questions.append(_question("floor", "집이 몇 층에 있나요?", [], **expansion))
+        ask = _question("floor", "집이 몇 층에 있나요?", [], **expansion)
+        # 화면이 같은 범위로 입력을 막을 수 있게 싣는다. 제출 때 서버가 다시 확인한다.
+        ask["min"], ask["max"] = 1, MAX_UNIT_FLOOR
+        questions.append(ask)
     questions.append(
         _question(
             "sprinkler",
@@ -350,6 +452,12 @@ def form(
             stairs="one",
         )
     )
+    if floor is not None:
+        # 대장으로 층을 아는 집에는 그 층에서 절대 묻지 않을 질문을 보내지 않는다 —
+        # 화면의 '질문 n / 최대 m' 이 실제보다 크게 보이지 않게(#question-count).
+        questions = [
+            q for q in questions if floor >= int(q["when"].get("floor_min", 0))
+        ]
     if boundary == "EXTERIOR":
         questions.clear()  # The outer window already determines the window rule.
     if detail.get("permit_count"):
@@ -449,7 +557,7 @@ def _checked_choices(
         if unresolved:
             label = unresolved
         elif key == "floor":
-            if not re.fullmatch(r"[1-9][0-9]{0,2}", value) or int(value) > 200:
+            if not valid_floor(value):
                 return None
             floor = int(value)
             label = f"{floor}층"
@@ -477,6 +585,36 @@ def _checked_choices(
     if answers != choices or message not in valid_messages:
         return None
     return {"choices": choices, "floor": floor}
+
+
+def valid_floor(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and re.fullmatch(r"[1-9][0-9]{0,2}", value) is not None
+        and int(value) <= MAX_UNIT_FLOOR
+    )
+
+
+def submission_error(
+    form_data: dict[str, Any] | None, submission: dict[str, Any] | None
+) -> str | None:
+    """제출이 거절될 때 고객이 고칠 수 있는 입력 오류 안내(없으면 None)."""
+    answers = (submission or {}).get("answers")
+    if (
+        form_data
+        and form_data.get("status") == "questions"
+        and isinstance(answers, dict)
+        and any(q["key"] == "floor" for q in form_data["questions"])
+    ):
+        floor = answers.get("floor")
+        # 범위를 벗어난 층은 조용히 거절하지 않고 무엇을 고치면 되는지 알려 준다.
+        if (
+            isinstance(floor, str)
+            and _unconfirmed_label(floor) is None
+            and not valid_floor(floor)
+        ):
+            return FLOOR_RANGE_MESSAGE
+    return None
 
 
 def required_followup(

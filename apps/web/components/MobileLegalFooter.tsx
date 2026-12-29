@@ -24,3 +24,18 @@ export function MobileLegalFooter() {
     </Box>
   );
 }
+
+/**
+ * 데스크톱(sm+) 풀 푸터. 대화 화면에서는 그리지 않는다 — 대화 화면은 창 높이를 꽉 채우는
+ * 앱 셸이라, 그 아래에 푸터가 붙으면 대화 스크롤 바깥에 페이지 스크롤이 하나 더 생긴다.
+ * 대화 화면의 법적 고지와 사업자 표기는 대화 끝의 ChatLegal 이 맡는다(모바일과 같은 방식).
+ */
+export function DesktopLegalFooter() {
+  const pathname = usePathname() ?? '/';
+  if (isChatRoute(pathname)) return null;
+  return (
+    <Box visibleFrom="sm">
+      <LegalNotice />
+    </Box>
+  );
+}

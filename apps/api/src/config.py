@@ -211,6 +211,11 @@ class Settings(BaseSettings):
     # VLM(60s)·에이전트 왕복·멀티턴 여유로 1200s 를 유지한다 — 바깥 예산이 안쪽 대기
     # (콜드스타트/추론)보다 짧으면 아직 기다릴 수 있는 작업을 런너가 먼저 끊는다.
     agent_run_wallclock_timeout_seconds: int = Field(default=1200)
+    # 평면도를 이미 가진 고객에게 주소 찾기 없이 올리는 칸부터 여는 카드(#photo-first).
+    # 준공도면 조회가 켜진 환경에서만 의미가 있다. 화면(FloorplanRequestCard)이 카드의
+    # ``direct_upload`` 를 읽어 올리는 칸을 열도록 배포된 뒤에 켠다 — 그 전에 켜면
+    # 에이전트는 "사진을 올려 주세요"라고 하는데 화면은 주소 찾기를 보여 준다.
+    floorplan_direct_upload_enabled: bool = Field(default=False)
 
     # AI-002 VLM 도면 문맥 해석(SDD §4.4). Mask2Former 레이블을 OpenAI Vision 으로 보완·
     # 정합성 검증한다. 키는 agent 와 공유(openai_api_key). 비활성/실패 시 세그멘테이션
@@ -265,7 +270,7 @@ class Settings(BaseSettings):
     # 이후 26초가 지나기 전에 도면이 제출되는 창을 3초 간격 폴링으로 흡수한다 — 재시도
     # 예산은 첫 503 부터 **wall-clock 60초**(26초 웨이크의 2배 여유). Retry-After/
     # estimated_time 힌트가 오면 폴링 간격 대신 그 값을 따른다(상한 캡).
-    hf_segmentation_cold_start_max_wait_seconds: int = Field(default=60)
+    hf_segmentation_cold_start_max_wait_seconds: int = Field(default=120)
     hf_segmentation_cold_start_poll_seconds: int = Field(default=3)
     # 배포된 엔드포인트가 서빙하는 모델의 어휘 세대(3|4). **요청 파라미터는 응답을 보기
     # 전에 정해야 하므로**, 응답으로 어휘를 판별하는 것만으로는 threshold 를 맞출 수 없다

@@ -25,6 +25,7 @@ import { FloorplanRequestCard } from '@/components/a2ui/cards/FloorplanRequestCa
 import { a2uiRootType, hasOverlay, latestPlanRequest, presentThreadCards, requestRevision, type ThreadCard } from '@/components/a2ui/presentation';
 import { overlayKey, savedWorkOverlay } from '@/components/a2ui/work-overlay';
 import { ConsultationForms } from '@/components/leads/ConsultationForms';
+import { readReviewMessage } from '@/lib/agent/review-message';
 import { maskStreamingJson } from '@/lib/agent/streaming-text';
 import type { PlanTodo, ToolActivityStep } from '@/lib/agent/useAgentStream';
 
@@ -113,11 +114,15 @@ function AssistantTurn({
   const hasDynamics = cards.length > 0;
   if (!hasActivity && !hasContent && !hasDynamics && !typing) return null;
   return (
-    <div className="chat-assistant" data-settled={settled}>
+    <div className="chat-assistant" data-settled={settled} data-streaming={(streaming && hasContent) || undefined}>
       <Stack gap="xs">
         {hasActivity && <ActivitySteps steps={activity ?? []} plan={plan} streaming={streaming} current={current} />}
         {/* 마크다운은 버블 크롬 없이 본문에 직접 렌더한다(영역 확보·카드 UI 축소). */}
-        {hasContent ? <ChatMarkdown content={content!} /> : null}
+        {hasContent ? content === PLAN_REQUESTED ? (
+          // 조회 결과가 같은 턴의 카드에 뜨면 이 줄은 거둔다(globals.css .chat-plan-pending) —
+          // 결과 위에 '요청했어요'가 남으면 아직 찾는 중으로 읽힌다.
+          <div className="chat-plan-pending"><ChatMarkdown content={content} /></div>
+        ) : <ChatMarkdown content={content!} /> : null}
         {/* A2UI 카드(오버레이 등)는 본문 유무와 무관하게 렌더한다 — UI-only 메시지(빈 본문 +
             카드)가 새로고침 시 사라지던 문제 해소(#ui-only-render). */}
         {hasDynamics ? (
@@ -165,9 +170,21 @@ function AssistantTurn({
 }
 
 function UserBubble({ message, settled }: { message: ChatMessage; settled?: Settled }) {
+  // 확인 질문의 답은 '공사 실내 벽만 철거'처럼 항목과 답이 붙어 전송된다(서버가 그 글을
+  // 대조한다). 말풍선에서는 항목과 답을 나눠 읽기 좋게 보여 준다.
+  const review = readReviewMessage(message.content);
   return (
     <Box className="chat-user-text" data-settled={settled}>
-      {message.content}
+      {review ? (
+        <>
+          <dl className="chat-user-answers">
+            {review.answers.map(({ label, value }) => (
+              <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+            ))}
+          </dl>
+          {review.closing}
+        </>
+      ) : message.content}
     </Box>
   );
 }
@@ -344,9 +361,11 @@ function CurrentWorkPlan({ cards, restoredWorkId, lastActivity, announcing }: {
 
 // 발급은 대화가 끝난 뒤에도 진행된다. 현재 상태는 ReviewPanel에서만 갱신하고
 // 지난 요청에는 다른 주소의 결과를 연결하지 않는다. 추가 안내와 카드는 그대로 둔다.
+const PLAN_REQUESTED = '입력한 동·라인으로 준공도면 조회를 요청했어요.';
+
 function assistantText(message: ChatMessage, current: boolean, registerVisible: boolean) {
   if (message.role === 'assistant' && message.content.trim() === '준공도면이 나오면 방 배치와 좌우 방향을 확인해 주세요.') {
-    return '입력한 동·라인으로 준공도면 조회를 요청했어요.';
+    return PLAN_REQUESTED;
   }
   if (message.role !== 'assistant' || message.content.trim() !== '건축물대장을 조회하고 있어요.') {
     return message.content;

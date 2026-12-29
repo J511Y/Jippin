@@ -4,6 +4,7 @@ import { Button, Group, Stack, Text, TextInput, UnstyledButton } from '@mantine/
 import { IconChevronRight } from '@tabler/icons-react';
 import { useId, useRef, useState } from 'react';
 import { searchAddress, type AddressItem } from '@/lib/leads/api';
+import { distinguishingLine, repeatedNames } from '@/lib/agent/address-rows';
 import type { WorkAddressChoice } from '@/lib/sessions/work-floorplans';
 import { INITIAL_ADDRESS_COUNT, useAddressExpansion } from './useAddressExpansion';
 
@@ -12,7 +13,7 @@ type PlanAddressPick = (text: string, choice: WorkAddressChoice) => void;
 export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScreen = false, register = false }: {
   disabled: boolean;
   onPick: PlanAddressPick;
-  initialOptions?: { road_address: string; apartment_name?: string }[];
+  initialOptions?: { road_address: string; apartment_name?: string; buildings?: string }[];
   firstScreen?: boolean;
   register?: boolean;
 }) {
@@ -20,10 +21,11 @@ export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScree
   const input = useRef<HTMLInputElement>(null);
   const hint = useId();
   const [invalid, setInvalid] = useState(false);
-  const [items, setItems] = useState<Pick<AddressItem, 'road_addr_part1' | 'bd_nm'>[]>(() =>
+  const [items, setItems] = useState<(Pick<AddressItem, 'road_addr_part1' | 'bd_nm'> & { jibun_addr?: string | null; det_bd_nm?: string | null })[]>(() =>
     (Array.isArray(initialOptions) ? initialOptions : []).flatMap((item) =>
       typeof item?.road_address === 'string' && item.road_address.trim()
-        ? [{ road_addr_part1: item.road_address, bd_nm: typeof item.apartment_name === 'string' ? item.apartment_name : null }]
+        ? [{ road_addr_part1: item.road_address, bd_nm: typeof item.apartment_name === 'string' ? item.apartment_name : null,
+            det_bd_nm: typeof item.buildings === 'string' ? item.buildings : null }]
         : []
     ).slice(0, 10));
   const [editing, setEditing] = useState(() => !items.length);
@@ -31,6 +33,9 @@ export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScree
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState('');
   const locked = disabled || loading;
+  // 같은 단지 이름이 여러 줄이면(동마다 주소가 다른 큰 단지) 그 주소의 동 목록이나 지번을
+  // 한 줄 더 보여 줘 가려낼 수 있게 한다.
+  const repeated = repeatedNames(items.map((item) => item.bd_nm));
   async function lookup() {
     const query = keyword.trim();
     if (locked) return;
@@ -119,6 +124,7 @@ export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScree
             const name = item.bd_nm?.trim();
             // 도로명주소가 이미 건물 이름을 달고 오면 한 번만 적는다.
             const label = name && !road.endsWith(`(${name})`) ? `${road} (${name})` : road;
+            const more = name && repeated.has(name) ? distinguishingLine({ buildings: item.det_bd_nm, jibun: item.jibun_addr }) : '';
             return (
               <li key={label}>
                 <UnstyledButton
@@ -137,6 +143,7 @@ export function PlanAddressLookup({ disabled, onPick, initialOptions, firstScree
                   <span className="chat-address__result">
                     {name && <strong>{name}</strong>}
                     <span>{road}</span>
+                    {more && <span className="chat-address__more">{more}</span>}
                   </span>
                   <IconChevronRight className="a2ui-option__chevron" size={18} aria-hidden />
                 </UnstyledButton>

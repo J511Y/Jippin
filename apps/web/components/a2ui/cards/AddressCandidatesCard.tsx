@@ -19,6 +19,7 @@ import { useContext, useId, useState } from 'react';
 import { trackPrecheckAddressSelect } from '@/lib/analytics/sessions-funnel';
 import { PastTurn, useChatActions } from '@/components/agent/chat-actions';
 import { INITIAL_ADDRESS_COUNT, useAddressExpansion } from '@/components/agent/useAddressExpansion';
+import { distinguishingLine, repeatedNames } from '@/lib/agent/address-rows';
 import { CardHeader, CardRule, CardShell } from './CardShell';
 
 export type AddressCandidate = {
@@ -26,6 +27,9 @@ export type AddressCandidate = {
   road_address: string;
   jibun_address?: string;
   building_name?: string;
+  /** 그 주소에 속한 동 목록. 서버가 줄 때만 온다. */
+  buildings?: string;
+  det_bd_nm?: string | null;
 };
 
 export type AddressCandidatesPayload = {
@@ -77,6 +81,8 @@ export function AddressCandidatesCard({
   const interactive = actions !== null;
   const disabled = !interactive || (actions?.busy ?? false);
   const more = payload.candidates.length > INITIAL_ADDRESS_COUNT;
+  // 같은 단지 이름이 여러 줄이면 지번까지 보여 줘 가려낼 수 있게 한다.
+  const repeated = repeatedNames(payload.candidates.map((candidate) => candidate.building_name));
 
   function handleSelect(candidate: AddressCandidate) {
     if (!actions) {
@@ -128,6 +134,13 @@ export function AddressCandidatesCard({
               {candidate.building_name
                 ? <span>{candidate.road_address}</span>
                 : candidate.jibun_address && <span>지번 {candidate.jibun_address}</span>}
+              {candidate.building_name && repeated.has(candidate.building_name.trim()) && (() => {
+                const more = distinguishingLine({
+                  buildings: [candidate.buildings, candidate.det_bd_nm].find((v) => typeof v === 'string' && v.trim()),
+                  jibun: candidate.jibun_address
+                });
+                return more && <span className="chat-address__more">{more}</span>;
+              })()}
             </span>
             <IconChevronRight size={18} aria-hidden className="a2ui-option__chevron" />
           </UnstyledButton>

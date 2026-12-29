@@ -83,6 +83,10 @@ def build_tools(
     from langchain_core.tools import tool
 
     work_enabled = getattr(settings, "work_floorplan_enabled", False)
+    # 조회가 꺼진 환경의 카드는 원래 올리는 칸이다. 켜진 환경에서만 설정을 따른다.
+    direct_upload_enabled = bool(
+        getattr(settings, "floorplan_direct_upload_enabled", False)
+    )
 
     @tool
     async def search_address(keyword: str) -> dict[str, Any]:
@@ -111,6 +115,10 @@ def build_tools(
                     and len(name) <= 100
                 ):
                     option["apartment_name"] = name.strip()
+                # 같은 단지 이름이 여러 주소로 나올 때 가려 볼 수 있게 동 목록을 싣는다.
+                dongs = item.get("det_bd_nm")
+                if isinstance(dongs, str) and dongs.strip() and dongs.isprintable():
+                    option["buildings"] = dongs.strip()[:100]
                 if option not in options:
                     options.append(option)
                 if len(options) == 10:
@@ -137,7 +145,6 @@ def build_tools(
                     }
                 result.update(
                     floorplan_card=True,
-                    await_attachment=True,
                     floorplan_guidance=card["floorplan_guidance"],
                 )
         return result
@@ -280,7 +287,6 @@ def build_tools(
             if card.get("floorplan_card"):
                 result.update(
                     floorplan_card=True,
-                    await_attachment=True,
                     unit_required=card["unit_required"],
                     floorplan_guidance=card["floorplan_guidance"],
                 )
@@ -403,27 +409,47 @@ def build_tools(
         )
 
     @tool
-    async def emit_floorplan_request(reason: str | None = None) -> dict[str, Any]:
+    async def emit_floorplan_request(
+        reason: str | None = None, customer_has_plan: bool = False
+    ) -> dict[str, Any]:
         """평면도 첨부가 필요하거나 다른 도면이 필요할 때 카드를 한 번 띄운다.
         floorplan_card=true면 다시 호출하지 않는다. 지금 실제로 열린 카드의 다음 행동은
         floorplan_guidance에 있다. 그 안내를 답변에 반영한다. 성공해도 도면 확보나
         검색 성공을 뜻하지 않는다.
-        reason은 다시 올려야 하는 이유가 분명할 때만 짧은 생활어 한 문장으로 쓴다."""
-        return await emit_floorplan_request_impl(
+        reason은 다시 올려야 하는 이유가 분명할 때만 짧은 생활어 한 문장으로 쓴다.
+        customer_has_plan은 고객이 평면도 사진이나 파일을 이미 갖고 있다고 직접 말했을
+        때만 true로 둔다. 어떤 카드가 열렸는지는 floorplan_guidance로 확인한다."""
+        direct = bool(customer_has_plan and work_enabled and direct_upload_enabled)
+        result = await emit_floorplan_request_impl(
             run_context=run_context,
             run_id=run_id,
             session_id=session_id,
             reason=reason,
             work_enabled=work_enabled,
+            direct_upload=direct,
         )
+        if (
+            customer_has_plan
+            and work_enabled
+            and not direct
+            and result.get("floorplan_card")
+            and result.get("floorplan_guidance")
+        ):
+            # 주소 찾기가 먼저 열리는 환경이다. 가진 사진을 못 쓴다는 뜻으로 들리지 않게 한다.
+            result["floorplan_guidance"] += (
+                " 고객이 가진 평면도 사진은 주소로 준공도면을 확인한 다음 단계에서 올릴 수 "
+                "있다고 알려 주세요. 사진을 올릴 수 없다고 말하지 마세요."
+            )
+        return result
 
     @tool
     async def show_floorplan_overlay(reason: str | None = None) -> dict[str, Any]:
-        """이미 분석된 현재 도면의 **오버레이 선택 카드를 다시 띄운다**(재분석 없음).
-        사용자에게 "도면에서 (다른/추가) 벽이나 창호를 골라 달라"고 해야 할 때는 말로만
-        요청하지 말고 **반드시 이 도구를 호출**하라 — 예: 검토를 마친 뒤 사용자가 다른
-        벽(날개벽·다른 방 벽 등)을 묻거나, 고른 대상을 바꾸고 싶어 하거나, 외기 창을 빼고
-        다시 고르게 할 때. 카드는 저장된 선택을 복원하고 재선택·재제출을 허용한다.
+        """이미 분석된 현재 도면의 **선택 카드를 다시 띄운다**(재분석 없음).
+        고객이 **선택을 바꾸거나 더하려 할 때만** 부른다 — 다른 벽·창호를 추가로 검토해
+        달라고 했거나, 고른 대상을 바꾸고 싶어 하거나, 외기 창·보류된 벽을 빼고 다시 고를 때.
+        이 벽을 철거할 수 있는지, 왜 안 되는지, 비용이 얼마인지 같은 **질문에 답하려고 부르지
+        않는다**(글로 답한다). 고객이 물은 벽이 내력벽 후보(선택 불가)이거나 도면에 잡히지 않은
+        벽이면 부르지 않는다. 카드는 저장된 선택을 복원하고 재선택·재제출을 허용한다.
         reason 에 무엇을 고르면 되는지 생활어 한 문장(카드 머리말). 도면 미첨부/미분석이면
         ok=false 와 함께 다음 단계(emit_floorplan_request / segment_floorplan)를 알려 준다."""
         return await show_floorplan_overlay_impl(

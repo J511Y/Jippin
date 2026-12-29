@@ -46,6 +46,7 @@ import {
 import { PageColumn, PageHeader } from '@/components/ui';
 import { trackPrecheckReportView } from '@/lib/analytics/sessions-funnel';
 import { friendlyApiMessage, parseApiError } from '@/lib/api/error';
+import { placeNameOf, selectedTargetsOf } from '@/lib/sessions/plan-selection';
 import {
   getSession,
   getSessionReport,
@@ -288,6 +289,11 @@ export default function SessionReportPage() {
   const legalBasis = result?.legal_basis ?? [];
   const evaluatedKr = formatDateTimeKr(report?.evaluated_at);
   const selectedCount = selectedIdsOf(session?.judgment_schema).length;
+  // 무엇을 검토했는지 — 주소와 고른 곳의 위치. 세션을 읽지 못했으면 비워 둔다.
+  const addressLine = addressLineOf(
+    (report?.address ?? session?.address) as Record<string, unknown> | null | undefined
+  );
+  const targets = selectedTargetsOf(session?.judgment_schema);
   // HOLD(데이터 부족)면 엔진이 permit_required 를 보수적으로 true 로 직렬화하지만 실제
   // 행위허가 필요 여부는 미정이다. boolean 만 보고 '필요'로 단정하지 않는다.
   const permit =
@@ -300,10 +306,14 @@ export default function SessionReportPage() {
 
   return (
     <PageColumn width={withPlan ? 'full' : 'prose'} className="session-report">
-      <PageHeader
-        title="AI 사전검토 리포트"
-        subtitle={report !== null && evaluatedKr ? evaluatedKr : undefined}
-      />
+      {/* 결론이 준비되면 결론이 이 화면의 제목(h1)이다 — 문서 이름은 그 위의 작은 표시로 내린다.
+          결론보다 큰 '리포트' 제목이 화면 맨 위를 차지하던 것을 바꿨다. */}
+      {report !== null && result ? null : (
+        <PageHeader
+          title="AI 사전검토 리포트"
+          subtitle={report !== null && evaluatedKr ? evaluatedKr : undefined}
+        />
+      )}
       <Stack gap="lg">
 
         {error && (
@@ -395,17 +405,60 @@ export default function SessionReportPage() {
             <div className={withPlan ? 'report-overview report-overview--plan' : 'report-overview'}>
               <section aria-labelledby="report-verdict">
                 <Stack gap="md">
-                  <Group gap="xs" align="center" wrap="nowrap">
-                    <Box component="span" display="inline-flex" c={`${tone}.7`} aria-hidden>
-                      {verdict?.icon ?? <IconHelpCircle size={24} />}
-                    </Box>
-                    <Title order={2} id="report-verdict">
-                      <VisuallyHidden>사전검토 결과: </VisuallyHidden>
-                      {verdict?.label ?? result.verdict ?? '판정'}
-                    </Title>
-                  </Group>
+                  <Stack gap="xs">
+                    <Text size="sm" fw={600} c="var(--jippin-brand-copy)">
+                      AI 사전검토 리포트{evaluatedKr ? ` · ${evaluatedKr}` : ''}
+                    </Text>
+                    <Group gap="xs" align="center" wrap="nowrap">
+                      <Box component="span" display="inline-flex" c={`${tone}.7`} aria-hidden>
+                        {verdict?.icon ?? <IconHelpCircle size={24} />}
+                      </Box>
+                      <Title order={1} id="report-verdict" className="report-verdict">
+                        <VisuallyHidden>사전검토 결과: </VisuallyHidden>
+                        {verdict?.label ?? result.verdict ?? '판정'}
+                      </Title>
+                    </Group>
+                  </Stack>
                   {result.user_message && <Text>{result.user_message}</Text>}
+                  {/* 다음 행동은 결론 바로 아래에 둔다 — 도면과 견적 아래로 밀려 모바일에서
+                      두 화면을 내려야 보였다. */}
+                  <Stack gap="xs">
+                    <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
+                      <LeadCtaButton
+                        cta="report_bottom"
+                        fromSession={sessionId}
+                        size="md"
+                        mih={48}
+                        color="coral"
+                        radius="md"
+                      >
+                        전문가 상담 신청하기
+                      </LeadCtaButton>
+                      <Button
+                        variant="outline"
+                        color="jippin"
+                        radius="md"
+                        size="md"
+                        mih={48}
+                        onClick={handleIssuePdf}
+                        loading={pdfLoading}
+                        leftSection={<IconFileDownload size={18} aria-hidden />}
+                      >
+                        PDF 리포트 받기
+                      </Button>
+                    </SimpleGrid>
+                    {pdfError && (
+                      <Alert color="danger" variant="light" radius="md" py="xs">
+                        {pdfError}
+                      </Alert>
+                    )}
+                  </Stack>
                   <Stack gap="xs" className="report-facts">
+                    {addressLine && (
+                      <FactRow label="검토한 집">
+                        <Text fw={600} ta="right">{addressLine}</Text>
+                      </FactRow>
+                    )}
                     <FactRow label="대상 벽체·창호">
                       <Text fw={600}>
                         {sessionFailed
@@ -415,9 +468,32 @@ export default function SessionReportPage() {
                             : '선택 정보 없음'}
                       </Text>
                     </FactRow>
+                    {targets.length > 0 && (
+                      <ol className="report-targets" aria-label="검토한 곳">
+                        {targets.map(({ number, label, id }) => {
+                          const where = id ? placeNameOf(session?.selected_region_evidence?.[id]) : undefined;
+                          return (
+                            <li key={number}>
+                              <span className="plan-number">{number}</span>
+                              <span>
+                                <strong>{label}</strong>
+                                {where ? ` · ${where}` : withPlan ? ' · 아래 도면의 같은 번호' : ''}
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    )}
                     <FactRow label="행위허가">
                       <Text fw={600} ta="right">{permit}</Text>
                     </FactRow>
+                    {facilities.length > 0 && (
+                      <FactRow label="필요 시설">
+                        <Text fw={600} ta="right">
+                          <a href="#report-facilities" className="report-jump">{facilities.length}가지 · 아래에서 확인</a>
+                        </Text>
+                      </FactRow>
+                    )}
                     <FactRow label="추가 확인">
                       <Text fw={600}>{additionalChecks.length ? `${additionalChecks.length}건` : '없음'}</Text>
                     </FactRow>
@@ -447,42 +523,34 @@ export default function SessionReportPage() {
                 </div>
               )}
 
-              <Stack gap="xs">
-                <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
-                  <Button
-                    color="jippin"
-                    radius="md"
-                    size="md"
-                    mih={44}
-                    onClick={handleIssuePdf}
-                    loading={pdfLoading}
-                    leftSection={<IconFileDownload size={18} aria-hidden />}
-                  >
-                    PDF 리포트 받기
-                  </Button>
-                  <LeadCtaButton
-                    cta="report_bottom"
-                    fromSession={sessionId}
-                    size="md"
-                    mih={44}
-                    color="coral"
-                    radius="md"
-                  >
-                    전문가 상담 신청하기
-                  </LeadCtaButton>
-                </SimpleGrid>
-                {pdfError && (
-                  <Alert color="danger" variant="light" radius="md" py="xs">
-                    {pdfError}
-                  </Alert>
-                )}
-              </Stack>
             </div>
 
             {report.estimate && result.verdict !== 'DENY' && (
               <section aria-labelledby="estimated-cost" className="report-estimate">
                 <Title order={3} id="estimated-cost" mb="sm">예상 견적</Title>
                 <EstimateBody estimate={report.estimate} />
+              </section>
+            )}
+
+            {/* 결론이 '필요 시설을 확인해 주세요'라고 안내하므로 접어 두지 않고 같은 이름으로 보여 준다. */}
+            {facilities.length > 0 && (
+              <section aria-labelledby="report-facilities-title" id="report-facilities" className="report-facilities">
+                <Title order={3} id="report-facilities-title" mb="sm">필요 시설</Title>
+                <List listStyleType="none" spacing="sm">
+                  {facilities.map((f, i) => (
+                    <List.Item key={i} style={{ wordBreak: 'keep-all' }}>
+                      <Text component="span" fw={600}>
+                        {f.label}
+                      </Text>
+                      {f.measurement_basis ? (
+                        <Text component="span" c="var(--jippin-brand-copy)">
+                          {' '}
+                          — {f.measurement_basis}
+                        </Text>
+                      ) : null}
+                    </List.Item>
+                  ))}
+                </List>
               </section>
             )}
 
@@ -548,28 +616,6 @@ export default function SessionReportPage() {
                 </Accordion.Item>
               )}
 
-              {facilities.length > 0 && (
-                <Accordion.Item value="facilities">
-                  <Accordion.Control>필요 안전시설</Accordion.Control>
-                  <Accordion.Panel>
-                    <List listStyleType="none" spacing="sm">
-                      {facilities.map((f, i) => (
-                        <List.Item key={i} style={{ wordBreak: 'keep-all' }}>
-                          <Text component="span" fw={600}>
-                            {f.label}
-                          </Text>
-                          {f.measurement_basis ? (
-                            <Text component="span" c="dimmed">
-                              {' '}
-                              — {f.measurement_basis}
-                            </Text>
-                          ) : null}
-                        </List.Item>
-                      ))}
-                    </List>
-                  </Accordion.Panel>
-                </Accordion.Item>
-              )}
             </Accordion>
           </>
         )}

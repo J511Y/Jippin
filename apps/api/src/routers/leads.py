@@ -129,5 +129,6 @@ async def search_addresses(
         keyword=keyword,
         page=page,
         per_page=per_page,
+        prefer_buildings=True,
     )
     return AddressSearchResponse.model_validate(result)

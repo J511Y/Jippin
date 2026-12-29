@@ -31,6 +31,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useMemo,
   useState,
   type CSSProperties,
   type ReactNode
@@ -192,8 +193,27 @@ function normalizeDecision(value: string): JudgmentDecision {
 type VerdictInfo = {
   criteria: string[];
   reason: string | null;
+  /** 리포트의 '추가 확인'과 같은 목록·같은 순서. 건수가 리포트와 어긋나지 않게 한다. */
   checks: string[];
+  facilities: string[];
+  /** 리포트 예상 견적의 합계 한 줄. 견적이 없거나 어려움 판정이면 null. */
+  estimate: string | null;
 };
+
+function won(amount: number) {
+  return amount >= 10000 && amount % 10000 === 0
+    ? `${(amount / 10000).toLocaleString('ko-KR')}만원` : `${amount.toLocaleString('ko-KR')}원`;
+}
+
+/** 리포트의 '예상 합계'와 같은 값. 별도 견적 항목이 있으면 리포트처럼 소계임을 밝힌다. */
+export function estimateLine(report: Pick<SessionReportResponse, 'estimate'>, verdict: unknown): string | null {
+  const estimate = report.estimate;
+  const total = estimate?.total_range;
+  if (!estimate || verdict === 'DENY' || !total || !(total.max > 0)) return null;
+  const partial = (estimate.items ?? []).some((item) => item.amount_min == null);
+  const range = total.max > total.min ? `${won(total.min)}~${won(total.max)}` : won(total.min);
+  return `예상 견적 ${range}${partial ? ' (별도 견적 항목 제외)' : ''}`;
+}
 
 const RULE: Record<JudgmentDecision, string> = {
   possible: 'ALLOW', conditional: 'WARN', not_possible: 'DENY', needs_expert: 'HOLD'
@@ -226,15 +246,25 @@ function verdictInfo(
     criteria: [...new Set([...readable(result.reasons), ...criteria])],
     reason: typeof result.user_message === 'string' && result.user_message.includes('확인되지 않아')
       ? result.user_message : null,
-    checks: [...readable(result.additional_checks), ...facilities.map((name) => `필요 시설 · ${name}`)]
+    checks: [...new Set(readable(result.additional_checks))],
+    facilities: [...new Set(facilities)],
+    estimate: estimateLine(report, result.verdict)
   };
 }
 
-function BeforeWork({ checks }: { checks: string[] }) {
+function BeforeWork({ checks, loading }: { checks: string[]; loading: boolean }) {
+  // 리포트의 목록을 받는 동안에는 자리만 잡아 둔다. 카드에 실린 일부 목록을 먼저 보여 주면
+  // 잠시 뒤 건수와 순서가 바뀌어 리포트와 다른 내용처럼 보인다.
+  if (loading) return (
+    <div className="verdict-checks" aria-busy="true">
+      <Text fw={600} size="md">시공 전에 확인할 일</Text>
+      <Text size="sm" c="var(--jippin-brand-copy)" role="status">확인할 일을 정리하고 있어요.</Text>
+    </div>
+  );
   if (!checks.length) return null;
   return (
     <div className="verdict-checks">
-      <Text fw={600} size="md">시공 전에 확인할 일</Text>
+      <Text fw={600} size="md">시공 전에 확인할 일 {checks.length}건</Text>
       <ol>
         {checks.slice(0, 3).map((check) => <li key={check}>{check}</li>)}
       </ol>
@@ -308,6 +338,8 @@ function Judgment({ payload }: { payload: JudgmentSummaryPayload }) {
     targets: PlanTarget[];
     info: VerdictInfo | null;
   } | null>(null);
+  // 리포트 보강을 시도해 끝냈는지(성공·실패 모두). 끝나기 전에는 확인할 일의 자리만 잡는다.
+  const [settled, setSettled] = useState(false);
   const snapshot = actions?.session;
   const prefillAddress = leadAddressOf(snapshot && snapshot.id === sessionIdForKey ? snapshot.address : undefined)
     ?? originalAddress;
@@ -346,6 +378,8 @@ function Judgment({ payload }: { payload: JudgmentSummaryPayload }) {
         if (info) setVerified({ targets, info });
       } catch {
         /* 부가 정보 조회 실패 시 카드 원문을 유지한다. 클릭 시 최신 선택을 다시 확인한다. */
+      } finally {
+        if (!ignore) setSettled(true);
       }
     })();
     return () => {
@@ -354,9 +388,21 @@ function Judgment({ payload }: { payload: JudgmentSummaryPayload }) {
   }, [decision, folded, payload.asset_id, payload.rule_backed, preview, selectionChanged,
     sessionIdForKey, staleFloorplan, stampedSelectionKey]);
   const stale = staleFloorplan || staleSelection || selectionChanged;
-  const current = stale ? null : verified;
+  // 호스트가 가진 세션이 이 카드와 같은 선택·같은 도면이면 검토한 곳을 첫 화면부터 보여 준다.
+  // 카드가 뜬 뒤 세션을 다시 읽어 오는 동안 위치가 비어 보이던 것을 막는다.
+  const known = useMemo(() => !snapshot || snapshot.id !== sessionIdForKey || !payload.rule_backed ||
+    stampedSelectionKey === undefined || snapshotKey !== stampedSelectionKey || snapshot.floorplan_needs_refresh ||
+    !payload.asset_id || snapshot.selected_floorplan_asset_id !== payload.asset_id
+    ? [] : selectedTargetsOf(snapshot.judgment_schema, snapshot.selected_region_evidence),
+  [snapshot, sessionIdForKey, payload.rule_backed, payload.asset_id, stampedSelectionKey, snapshotKey]);
+  const current = stale ? null : verified ?? (known.length ? { targets: known, info: null } : null);
   const criteria = current?.info?.criteria ?? [];
-  const checks = [...new Set([...readable(payload.risks), ...(current?.info?.checks ?? [])])];
+  // 리포트를 읽었으면 리포트의 '추가 확인'을 그대로 쓴다(같은 건수·같은 순서). 카드에 실려 온
+  // 목록(payload.risks)은 리포트를 읽지 못했을 때만 쓴다 — 둘을 합치면 리포트보다 많아진다.
+  const checks = current?.info ? current.info.checks : [...new Set(readable(payload.risks))];
+  const facilities = current?.info?.facilities ?? [];
+  const awaitingChecks = !stale && !settled && !current?.info && !folded && !preview &&
+    payload.rule_backed === true && !!payload.asset_id && !!sessionIdForKey && stampedSelectionKey !== undefined;
   const reason = decision === 'conditional' &&
     payload.summary === '공사 전 필요한 조치와 예상 견적을 리포트에서 확인해 주세요.'
     ? current?.info?.reason ?? payload.summary : payload.summary;
@@ -500,7 +546,9 @@ function Judgment({ payload }: { payload: JudgmentSummaryPayload }) {
             {current.targets.map(({ label, number, detail }) => (
               <li key={number} className="plan-target">
                 <span className="plan-number">{number}</span>
-                {label}{detail && <small>{detail}</small>}
+                {/* 이름은 한 덩어리로 둔다 — 좁은 화면에서 '창호'가 한 글자씩 꺾였다. */}
+                <span className="verdict-targets__name">{label}</span>
+                {detail && <small>{detail}</small>}
               </li>
             ))}
           </ol>
@@ -517,7 +565,19 @@ function Judgment({ payload }: { payload: JudgmentSummaryPayload }) {
             </details>
           )}
         </div>
-        {!stale && <BeforeWork checks={checks} />}
+        {!stale && <BeforeWork checks={checks} loading={awaitingChecks} />}
+        {!stale && facilities.length > 0 && (
+          <Text size="sm" className="verdict-facilities">
+            <strong>필요 시설</strong> <span>{facilities.join(' · ')}</span>
+          </Text>
+        )}
+        {!stale && reportHref && current?.info?.estimate && (
+          // 금액은 리포트의 합계 그대로다. 항목과 전제는 리포트에 있다.
+          <Text size="sm" className="verdict-estimate">
+            {current.info.estimate} · 참고용이에요.{' '}
+            <Link href={reportHref} onClick={(e) => void handleReportClick(e)}>리포트에서 항목 보기</Link>
+          </Text>
+        )}
 
         {stale ? (
           <Text size="sm" c="var(--jippin-brand-copy)">

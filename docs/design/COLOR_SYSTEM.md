@@ -75,6 +75,7 @@
 |---|---|---|---|
 | `form.disabledSurface` | `#F0F0F0` | 비활성 입력 배경 | disabled `TextInput`/`PhoneInput` 배경 |
 | `form.disabledText` | `#1C1C1C` | 비활성 입력 텍스트·placeholder | prefill 된 이름·연락처, 주소검색 결과 표시 |
+| `form.controlBorder` | `#768891` | 조작하는 컨트롤의 외곽선 | 사전검토 대화의 입력창·주소 입력·동·호수 입력·확인 질문의 선택 줄과 입력란 |
 
 > Mantine 기본 disabled 입력은 `opacity:0.6` 으로 텍스트를 흐리게 처리한다. 본 토큰을 적용할 때는 `opacity` 를 1 로 되돌려 대비를 확보한다(`apps/web/app/globals.css`). 대비: `form.disabledText #1C1C1C` on `form.disabledSurface #F0F0F0` ≈ 15:1 (WCAG AA·AAA 통과, `§6.1`).
 
@@ -132,9 +133,17 @@
 - **회색(미확정)을 초록(비내력)으로 승격하지 않는다.** 이 구분이 오버레이 색의 존재 이유다 —
   도면만으로 판단을 보류한 벽에 '철거 가능' 인상을 주면 안 된다. 과거 어휘(v3)에서 두 의미가
   뒤바뀐 채 렌더되던 사고가 있었다(ADR-0010 §배경).
-- **색 단독 금지**(§6.2): "선택 가능/불가"를 색만이 아니라 **선 모양**(선택 가능 = 점선 →
-  선택됨 = 흰 실선)과 **범례 라벨**로 함께 인코딩한다. 적록색맹 사용자가 내력(빨강)/비내력
-  (초록)을 색만으로 구분하게 두지 않는다.
+- **색 단독 금지**(§6.2): 종류와 "선택 가능/불가"를 색만이 아니라 **선 모양**과 **범례 라벨**로
+  함께 인코딩한다. 적록색맹 사용자가 내력(빨강)/비내력(초록)을 색만으로 구분하게 두지 않는다.
+  색 값은 위 표 그대로이고, 모양만 아래처럼 가른다.
+  - 비내력벽 후보 = **긴 파선** · 미확정 벽 = **둥근 점선** · 창호 = **가운데가 빈 두 줄**
+  - 내력벽 후보(선택 불가) = **빗금 채움 + 실선 테두리**
+  - 선택됨 = `brand.primary` **굵은 실선 + 채움**, 그리고 번호 핀. 다른 판독보다 항상 위에 그린다.
+- **도면 위 대비**: 도면 사진은 밝기가 제각각이라 선 색만으로는 대비가 모자란다. 모든 판독 선
+  아래에 **흰 테**를 깔고 도면 이미지를 살짝 흐리게(불투명도 0.8) 둔다. 키보드 초점은
+  **흰 바깥 고리 + `brand.professional` 안쪽 고리** 두 겹으로 그린다.
+- **내력벽 후보에 거의 다 덮인 판독은 고르는 대상에서 뺀다.** 고객 눈에는 내력벽으로 보이는
+  자리를 '고를 수 있는 곳'으로 세거나 누르게 두지 않는다(이미 고른 곳은 계속 보여 준다).
 - 어휘는 항상 **후보/추정/검토 필요**로 쓴다. '철거 가능 확정'·'내력벽 확정'은 금지
   ([`TYPOGRAPHY.md`](TYPOGRAPHY.md) 안전 어휘).
 
@@ -248,12 +257,15 @@ colors: {
   },
   form: {
     disabledSurface: '#F0F0F0',
-    disabledText: '#1C1C1C'
+    disabledText: '#1C1C1C',
+    controlBorder: '#768891'
   }
 }
 ```
 
-> CSS 변수로의 마이그레이션(예: `--brand-primary`) 은 후속 이슈에서 다룬다. 본 이슈 범위에서는 정적 HEX 매핑으로 충분하다. 단, 비활성 입력 토큰(`form.*`) 은 Mantine 전역 CSS 오버라이드(`globals.css`)에서 참조하기 위해 `mantine-theme.ts` 의 `jippinCssVariablesResolver` 가 `--jippin-form-disabled-surface` / `--jippin-form-disabled-text` 로도 노출한다.
+> **컨트롤 외곽선(2026-12).** `brand.border #D9E3E1` 은 흰 바탕 대비가 1.3:1 이라 카드 테두리·구분선에는 맞지만, 입력란의 경계로는 알아보기 어렵다(WCAG 1.4.11 비텍스트 대비 3:1 미달). 입력란·선택 줄처럼 **조작하는 컨트롤의 외곽선**에는 `form.controlBorder` 를 쓴다. 대비: 흰색 위 3.7:1 · `brand.surface #F7FBFA` 위 3.5:1. 카드·구분선·장식 경계는 계속 `brand.border` 다. 오류 상태의 외곽선은 `status.danger` 가 우선한다. 결정 기록: [`decisions/0003`](decisions/0003-form-control-border-token.md).
+
+> CSS 변수로의 마이그레이션(예: `--brand-primary`) 은 후속 이슈에서 다룬다. 본 이슈 범위에서는 정적 HEX 매핑으로 충분하다. 단, 비활성 입력 토큰(`form.*`) 은 Mantine 전역 CSS 오버라이드(`globals.css`)에서 참조하기 위해 `mantine-theme.ts` 의 `jippinCssVariablesResolver` 가 `--jippin-form-disabled-surface` / `--jippin-form-disabled-text` / `--jippin-form-control-border` 로도 노출한다.
 
 ### 7.2 메타데이터 / 브라우저 chrome
 

@@ -31,7 +31,7 @@ export const PRECHECK_WALL_SELECT_EVENT = 'precheck_wall_select';
 export const PRECHECK_REPORT_VIEW_EVENT = 'precheck_report_view';
 
 // 세션 진입 방식만 구분한다. 검색어와 선택한 주소는 분석 도구에 전송하지 않는다.
-export function trackPrecheckSessionStart(entry: 'example' | 'typed' | 'address'): void {
+export function trackPrecheckSessionStart(entry: 'example' | 'typed' | 'address' | 'upload'): void {
   pushToDataLayer({ event: PRECHECK_SESSION_START_EVENT, entry });
 }
 

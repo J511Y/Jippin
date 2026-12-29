@@ -33,7 +33,7 @@ const pollSeconds = [5, 10, 15, 15, 15, 15, 15, 15, 15] as const;
 type Props = {
   sessionId: string;
   revision: string;
-  addressOptions?: { road_address: string; apartment_name?: string }[];
+  addressOptions?: { road_address: string; apartment_name?: string; buildings?: string }[];
   disabled: boolean;
   selecting: boolean;
   onConfirm: (token: string) => Promise<void>;
@@ -193,7 +193,7 @@ export function WorkFloorplans({ sessionId, revision, addressOptions, disabled, 
   }
   if (status === 'failed' || status === 'offline') {
     return (
-      <Stack gap="md" className="chat-plan__lookup">
+      <Stack gap="md" className="chat-plan__lookup" data-plan-result>
         <Title order={2}>첨부 상태를 확인해 주세요</Title>
         {result.pendingChoice ? <Text fw={600}>선택한 도면 {result.pendingChoice}</Text> : null}
         <Text role="alert">{guidance[status]}</Text>
@@ -214,16 +214,18 @@ export function WorkFloorplans({ sessionId, revision, addressOptions, disabled, 
       connector_busy: '도면 저장소에 요청이 밀렸어요. 잠시 뒤 다시 찾거나 직접 올려 주세요.',
       preparing: guidance.unavailable
     })[result.delay_reason];
+    // 결과를 제목에서 먼저 말하고, 다음에 할 일을 본문에 둔다. 제목이 '올릴까요?'로 시작하면
+    // 조회가 끝났는지, 도면이 없다는 것인지 알 수 없다.
     const message = missing
-      ? target + ' 준공도면은 아직 등록돼 있지 않아요. 갖고 계신 평면도를 올리면 바로 이어서 검토할 수 있어요.'
+      ? '갖고 계신 평면도 사진을 올리면 바로 이어서 검토할 수 있어요.'
       : delayedSearch
         ? cause || guidance.unavailable
         : guidance[status];
-    const heading = missing ? '평면도를 직접 올릴까요?' : ask ? '전문가에게 물어볼까요?'
+    const heading = missing ? target + ' 준공도면은 아직 등록돼 있지 않아요' : ask ? '전문가에게 물어볼까요?'
       : delayedSearch ? '다시 찾거나 직접 올려 주세요'
         : status === 'expired' ? '미리보기를 다시 열어 주세요' : '준공도면을 다시 찾아 주세요';
     return (
-      <Stack className="chat-plan__lookup" gap="md">
+      <Stack className="chat-plan__lookup" gap="md" data-plan-result>
         <Title order={2}>{heading}</Title>
         <Text role={missing ? 'status' : 'alert'}>{message}</Text>
         <div className="chat-plan__answers">
@@ -245,18 +247,20 @@ export function WorkFloorplans({ sessionId, revision, addressOptions, disabled, 
         </div>
         {missing ? (
           // 도면이 없어서 주소로 찾은 고객이다. 올리기 화면까지 들어가야 보이던 길을 여기서도 연다.
-          <button type="button" className="chat-inline-link" disabled={locked}
+          <button type="button" className="chat-inline-link" data-flush disabled={locked}
             onClick={() => void actions?.sendMessage(NO_PLAN_HELP_MESSAGE)}>
             평면도가 없어요 — 전문가에게 물어보기
           </button>
         ) : (
-          <button type="button" className="chat-inline-link" disabled={locked} onClick={editUnit}>동·호수 수정</button>
+          <button type="button" className="chat-inline-link" data-flush disabled={locked} onClick={editUnit}>동·호수 수정</button>
         )}
       </Stack>
     );
   }
 
   return (
+    <>
+    <span hidden data-plan-result />
     <WorkPlanChoices
       candidates={candidates}
       location={location || address?.road_address || address?.jibun_address || '입력한 주소'}
@@ -276,5 +280,6 @@ export function WorkFloorplans({ sessionId, revision, addressOptions, disabled, 
         }
       }}
     />
+    </>
   );
 }
