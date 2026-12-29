@@ -114,7 +114,7 @@ describe('현재 워크 첨부와 대화 복원', () => {
       fireEvent.load(image);
       expect(frame.querySelector('polygon')?.getAttribute('points')).toBe('1,3 99,4 98,8');
       const uncertain = screen.getByText('미확정 벽').closest('li');
-      expect(uncertain?.textContent).toContain('추가 확인');
+      expect(uncertain?.textContent).toContain('전문가 확인');
       expect(uncertain?.querySelector('[data-kind="uncertain"]')).toBeTruthy();
       expect(screen.queryByText('비내력벽 후보')).toBeNull();
       expect(view.container.querySelectorAll('.plan-selection')).toHaveLength(1);

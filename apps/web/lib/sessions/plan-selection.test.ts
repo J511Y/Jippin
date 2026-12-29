@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { overlayObjectsOf } from '@/components/report/ReportFloorplan';
+
 import sample from './__fixtures__/overlay-sample-plan-1.json';
 import {
   coveredPlanTargets,
@@ -206,5 +208,38 @@ describe('고른 곳 설명', () => {
     expect(targets[0]?.detail).toBe('도면 판독 위치 · 거실과 주방 사이');
     expect(targets[1]?.detail).toBe('도면에서 또렷하게 읽히지 않아 추가 확인이 필요해요');
     expect(JSON.stringify(targets)).not.toMatch(/점수|0\.\d/);
+  });
+});
+
+describe('expertCheckWallIds', () => {
+  const judgment = {
+    wall_objects: [
+      { id: 'sure', wall_type: 'NON_LOAD_BEARING' },
+      { id: 'doubt', wall_type: 'NON_LOAD_BEARING' },
+      { id: 'rc', wall_type: 'LOAD_BEARING' },
+      { id: 'unread', wall_type: 'NON_LOAD_BEARING' }
+    ],
+    vlm_supplement: {
+      region_assessments: [
+        { region_id: 'sure', assessment: 'NON_LOAD_BEARING' },
+        { region_id: 'doubt', assessment: 'UNCERTAIN' },
+        { region_id: 'rc', assessment: 'LOAD_BEARING' }
+      ]
+    }
+  };
+
+  it('판독이 달리 본 비내력벽 후보만 고른다 — 판독이 없는 후보와 내력벽 후보는 그대로다', async () => {
+    const { expertCheckWallIds } = await import('./plan-selection');
+    expect([...expertCheckWallIds(judgment)]).toEqual(['doubt']);
+    expect(expertCheckWallIds({ ...judgment, vlm_supplement: null }).size).toBe(0);
+    expect(expertCheckWallIds(null).size).toBe(0);
+  });
+
+  it('리포트 도면도 그 벽을 미확정 벽으로 그린다', () => {
+    const pts = [{ x: 1, y: 1 }, { x: 2, y: 2 }];
+    const withCoords = { ...judgment, wall_objects: judgment.wall_objects.map((w) => ({ ...w, coords: pts })) };
+    expect(Object.fromEntries(overlayObjectsOf(withCoords).map((o) => [o.id, o.wallType]))).toEqual({
+      sure: 'NON_LOAD_BEARING', doubt: 'UNKNOWN', rc: 'LOAD_BEARING', unread: 'NON_LOAD_BEARING'
+    });
   });
 });
