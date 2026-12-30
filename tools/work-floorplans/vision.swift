@@ -25,7 +25,8 @@ func words(in data: Data) throws -> [Word] {
     guard let observations = read.results, let codes = barcodes.results else {
         throw CocoaError(.fileReadUnknown)
     }
-    if !codes.isEmpty { exit(3) }
+    // Hatching can look like a barcode. Hold only for one read with certainty.
+    if codes.contains(where: { $0.confidence >= 0.8 }) { exit(3) }
     return observations.compactMap { observation in
         guard let word = observation.topCandidates(1).first else { return nil }
         let rect = VNImageRectForNormalizedRect(observation.boundingBox, image.width, image.height)

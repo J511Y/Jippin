@@ -330,10 +330,33 @@ def digest(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _decode(raw: bytes, formats: list[str]) -> Image.Image:
+_PIXELS = 24_000_000
+
+
+def _decode(raw: bytes, formats: list[str], *, shrink: bool = False) -> Image.Image:
     with Image.open(BytesIO(raw), formats=formats) as original:
-        if original.width * original.height > 24_000_000:
-            raise ValueError("pixel budget")
+        step = 1
+        if original.width * original.height > _PIXELS:
+            # A phone photo of a sheet is often 48MP or more. Read it at a
+            # fixed fraction instead of refusing a perfectly good drawing.
+            # The same bytes always give the same step, so a recipe replays.
+            step = next(
+                (
+                    n
+                    for n in (2, 4, 8)
+                    if -(-original.width // n) * -(-original.height // n) <= _PIXELS
+                ),
+                0,
+            )
+            if not shrink or not step:
+                raise ValueError("pixel budget")
+            if original.format in ("JPEG", "MPO"):
+                # Decode at the reduced size where the decoder can, so the
+                # full frame is never held. Ask for the size rounded down:
+                # an odd side rounded up would leave the frame at full size.
+                original.draft("RGB", (original.width // step, original.height // step))
+                if original.width * original.height <= _PIXELS:
+                    step = 1
         if original.format == "PNG":
             if original.n_frames != 1 or original.mode not in (
                 "1",
@@ -357,6 +380,8 @@ def _decode(raw: bytes, formats: list[str]) -> Image.Image:
             img.paste(rgba, mask=rgba.getchannel("A"))
         else:
             img = original.convert("RGB")
+        if step > 1:
+            img = img.reduce(step)
         img.info.clear()
         return img
 
@@ -364,7 +389,7 @@ def _decode(raw: bytes, formats: list[str]) -> Image.Image:
 def source_image(raw: bytes) -> Image.Image:
     """Work-side originals. All derived images still go through JPEG validation."""
     try:
-        return _decode(raw, ["JPEG", "PNG"])
+        return _decode(raw, ["JPEG", "PNG"], shrink=True)
     except (Image.DecompressionBombError, SyntaxError, OSError) as exc:
         raise ValueError("unsupported sheet") from exc
 

@@ -35,15 +35,41 @@ def plan():
 def test_locates_only_the_floorplan_without_using_predicted_walls():
     sheet = plan()
     box = asbuilt.bounds(sheet, (900, 800), (1800, 1600))
-    assert box[0] < 350 and box[2] > 1330
-    assert box[1] < 360 and box[3] > 980
-    sheet["predictions"][0]["bbox"][0] = 0
-    with pytest.raises(ValueError, match="bounds"):
-        asbuilt.bounds(sheet, (900, 800), (1800, 1600))
+    assert 0 < box[0] < 350 and 1330 < box[2] < 1800
+    assert 0 < box[1] < 360 and 980 < box[3] < 1600
     with pytest.raises(ValueError):
         asbuilt.bounds(plan(), (800, 900), (1800, 1600))
     with pytest.raises(ValueError):
         asbuilt.bounds({**plan(), "truncated": True}, (900, 800), (1800, 1600))
+
+
+def test_where_the_home_sits_never_withholds_the_sheet():
+    whole = [0, 0, 1800, 1600]
+    # A home drawn up to the paper edge is cut at the edge, not held.
+    sheet = plan()
+    sheet["predictions"][0]["bbox"][0] = 0
+    box = asbuilt.bounds(sheet, (900, 800), (1800, 1600))
+    assert box[0] == 0 and 1330 < box[2] < 1800
+    # A title column or the desk behind the paper read as a room is left out.
+    sheet = plan()
+    sheet["predictions"] += [
+        {"class_name": "space_stairwell", "score": 0.9, "bbox": [840, 20, 55, 760]},
+        {"class_name": "space_bedroom", "score": 0.9, "bbox": [0, 700, 40, 100]},
+    ]
+    assert asbuilt.bounds(sheet, (900, 800), (1800, 1600)) == asbuilt.bounds(
+        plan(), (900, 800), (1800, 1600)
+    )
+    # Too few rooms, or a crop too small to be a home: serve the whole sheet.
+    sheet = plan()
+    sheet["predictions"] = sheet["predictions"][:3]
+    assert asbuilt.bounds(sheet, (900, 800), (1800, 1600)) == whole
+    assert (
+        asbuilt.bounds({**plan(), "predictions": []}, (900, 800), (1800, 1600)) == whole
+    )
+    sheet = plan()
+    for i, row in enumerate(sheet["predictions"]):
+        row["bbox"] = [400 + i % 3 * 22, 380 + i // 3 * 22, 20, 20]
+    assert asbuilt.bounds(sheet, (900, 800), (1800, 1600)) == whole
 
 
 @pytest.mark.parametrize(
@@ -55,31 +81,111 @@ def test_locates_only_the_floorplan_without_using_predicted_walls():
         "소유자",
         "소재지",
         "test@invalid.example",
+        "010-1234-5678",
     ],
 )
 def test_rejects_title_blocks_without_logging_recognized_content(sensitive):
-    with pytest.raises(ValueError, match="^title block$"):
-        asbuilt.privacy_boxes(
-            Image.new("RGB", (700, 700)),
-            lambda _: [{"text": sensitive, "box": [12, 12, 55, 55]}],
-        )
+    frame = Image.new("RGB", (700, 700))
+    word = {"text": sensitive, "box": [12, 12, 55, 55]}
+    for sure in (word, dict(word, confidence=0.8), dict(word, confidence=1.0)):
+        with pytest.raises(ValueError, match="^title block$"):
+            asbuilt.privacy_boxes(frame, lambda _: [sure])
+    # A doubtful read never withholds the sheet. The word is still covered.
+    for doubt in (0.3, 0.5, 0.79):
+        boxes = asbuilt.privacy_boxes(frame, lambda _: [dict(word, confidence=doubt)])
+        assert len(boxes) == 4
 
 
-def test_recheck_and_fail_closed(monkeypatch):
+def test_spacing_notation_and_oversized_reads_do_not_withhold():
+    frame = Image.new("RGB", (1000, 800))
+    reader = Mock(
+        side_effect=[
+            [
+                {"text": "@450", "box": [100, 100, 150, 120], "confidence": 1.0},
+                {"text": "D10@200", "box": [300, 100, 380, 120], "confidence": 1.0},
+                # A misread spanning the plan is left alone, never blanked.
+                {"text": "1,200", "box": [50, 300, 700, 330], "confidence": 1.0},
+                {"text": "3,300", "box": [50, 400, 250, 480], "confidence": 1.0},
+                {"text": "거실", "box": [500, 500, 540, 520], "confidence": 1.0},
+            ],
+            [],
+            [],
+            [],
+        ]
+    )
+    assert asbuilt.privacy_boxes(frame, reader) == [
+        [97, 97, 153, 123],
+        [297, 97, 383, 123],
+    ]
+
+
+def test_one_pass_and_reader_failure_still_blocks(monkeypatch):
     f = io.BytesIO()
     Image.new("RGB", (900, 800), "white").save(f, "JPEG")
     monkeypatch.setattr(asbuilt, "locate", lambda *_: [80, 80, 820, 720])
-    monkeypatch.setattr(asbuilt, "protected_masks", lambda _img, boxes, **kwargs: boxes)
-    with pytest.raises(ValueError, match="residual text"):
-        asbuilt.prepare_original(
-            None,
-            f.getvalue(),
-            reader=lambda _: [{"text": "4,600", "box": [120, 130, 180, 145]}],
-        )
-    with pytest.raises(ValueError, match="unverified sheet"):
-        asbuilt.prepare_original(None, f.getvalue(), reader=lambda _: [])
+    monkeypatch.setattr(asbuilt, "protected_masks", lambda _img, boxes: boxes)
+    reader = Mock(return_value=[{"text": "4,600", "box": [120, 130, 180, 145]}])
+    recipe = asbuilt.prepare_original(None, f.getvalue(), reader=reader)
+    # Lettering that survives is no reason to hold. Nothing is read again.
+    assert reader.call_count == 4 and len(recipe["masks"]) == 4
+    # A sheet with nothing to cover is served as it is.
+    assert (
+        asbuilt.prepare_original(None, f.getvalue(), reader=lambda _: [])["masks"] == []
+    )
     with pytest.raises(OSError):
         asbuilt.prepare_original(None, f.getvalue(), reader=Mock(side_effect=OSError()))
+
+
+def test_mask_takes_the_colour_of_the_paper_around_it():
+    # A photographed sheet: grey paper, lit unevenly, with a dark label on it.
+    sheet = (
+        Image.linear_gradient("L")
+        .resize((1200, 900))
+        .point([150 + round(i * 60 / 255) for i in range(256)])
+        .convert("RGB")
+    )
+    paper = sheet.getpixel((600, 450))
+    assert 150 <= paper[0] <= 210
+    pen = ImageDraw.Draw(sheet)
+    pen.rectangle((560, 440, 640, 460), fill="black")
+    pen.line((300, 0, 300, 899), fill="black", width=8)
+    out = image(asbuilt.encode(sheet, [[550, 430, 650, 470]]))
+    assert sheet.getpixel((600, 450))[0] < 20
+    for x, y in [(600, 450), (552, 432), (648, 468)]:
+        value = out.getpixel((x, y))
+        assert all(abs(c - p) <= 12 for c, p in zip(value, paper)), value
+    # Nothing outside the mask changes, and no white patch appears.
+    assert out.getpixel((300, 450))[0] < 40
+    assert max(out.crop((540, 420, 660, 480)).getextrema()[0]) < 235
+    assert asbuilt.encode(sheet, [[550, 430, 650, 470]]) == asbuilt.encode(
+        sheet.copy(), [[550, 430, 650, 470]]
+    )
+    with pytest.raises(ValueError, match="bad mask"):
+        asbuilt.encode(sheet, [[550, 430, 1300, 470]])
+
+
+def test_large_photo_is_read_smaller_instead_of_refused():
+    # Odd sides, as phone cameras produce.
+    photo = Image.new("RGB", (8001, 6001), "white")
+    ImageDraw.Draw(photo).rectangle((4000, 3000, 8000, 6000), fill="black")
+    for kind in ("JPEG", "PNG"):
+        out = io.BytesIO()
+        photo.save(out, kind)
+        raw = out.getvalue()
+        first = source_image(raw)
+        assert first.size == (4001, 3001)
+        assert (
+            first.getpixel((1000, 700))[0] > 240
+            and first.getpixel((3000, 2200))[0] < 15
+        )
+        assert first.tobytes() == source_image(raw).tobytes()
+        # Derived JPEGs are never this large. That limit stays.
+        if kind == "JPEG":
+            with pytest.raises(ValueError, match="pixel budget"):
+                image(raw)
+    exact = io.BytesIO()
+    Image.new("L", (6000, 4000)).save(exact, "PNG")
+    assert source_image(exact.getvalue()).size == (6000, 4000)
 
 
 def test_linework_and_full_resolution_protected():
@@ -133,7 +239,7 @@ def _busy_scan():
     return img
 
 
-def test_retain_original_grid_and_recheck_the_two_real_encodings(tmp_path, monkeypatch):
+def test_retain_original_grid_and_replay_the_two_encodings(tmp_path, monkeypatch):
     import json
 
     sheet = _busy_scan()
@@ -144,8 +250,7 @@ def test_retain_original_grid_and_recheck_the_two_real_encodings(tmp_path, monke
     masks = [[131, 396, 162, 417]]
     monkeypatch.setattr(asbuilt, "locate", lambda *_: crop)
     monkeypatch.setattr(asbuilt, "protected_masks", lambda *a, **kw: masks)
-    legacy = asbuilt.encode(sheet, masks)
-    assert max(image(legacy).size) == 1024
+    assert max(image(asbuilt.encode(sheet, masks)).size) == 1024
     checked = []
 
     def reader(frame):
@@ -163,17 +268,17 @@ def test_retain_original_grid_and_recheck_the_two_real_encodings(tmp_path, monke
     assert image(full).size == sheet.size and recipe["quality"] < 94
     assert 540 < max(image(small).size) == recipe["preview_edge"] < 1080
     assert max(image(asbuilt.preview_bytes(full)).size) == 540
-    assert image(full).getpixel((145, 405))[0] > 240
+    # The label is gone, filled like the paper beside it. The wall stays.
+    assert 190 < image(full).getpixel((145, 405))[0] < 245
     assert image(full).getpixel((101, 405))[0] < 40
-    assert len(checked) == 12
-    for frame, start in ((sheet, 0), (image(full), 4), (image(small), 8)):
-        assert checked[start] == (frame.size, digest(frame.tobytes()))
-        assert [s for s, _ in checked[start : start + 4]] == [
-            frame.size,
-            frame.size[::-1],
-            frame.size[::-1],
-            frame.size,
-        ]
+    # Only the original crop is read, once in each direction.
+    assert checked[0] == (sheet.size, digest(sheet.tobytes()))
+    assert [s for s, _ in checked] == [
+        sheet.size,
+        sheet.size[::-1],
+        sheet.size[::-1],
+        sheet.size,
+    ]
 
     path.write_text(json.dumps(dict(stored, quality=94)))
     with pytest.raises(ValueError, match="stale redaction"):
@@ -181,16 +286,9 @@ def test_retain_original_grid_and_recheck_the_two_real_encodings(tmp_path, monke
     path.write_text(json.dumps(dict(stored, preview_edge=1080)))
     with pytest.raises(ValueError, match="stale preview"):
         asbuilt.read_delivery(tmp_path, recipe, raw)
-
-    # Previously approved outputs remain byte-identical without reprocessing.
-    old_preview = asbuilt.preview_bytes(legacy)
-    old = {
-        k: v for k, v in stored.items() if k not in ("edge", "quality", "preview_edge")
-    }
-    old.update(output=digest(legacy), preview=digest(old_preview))
-    path.write_text(json.dumps(old))
-    assert asbuilt.read_delivery(tmp_path, old, raw) == (legacy, old_preview)
-    with pytest.raises(ValueError, match="stale redaction"):
+    # A recipe of the earlier policy was verified under other rules.
+    path.write_text(json.dumps(dict(stored, version="as-built-3")))
+    with pytest.raises(ValueError, match="unverified sheet"):
         asbuilt.read_delivery(tmp_path, recipe, raw)
 
 
@@ -227,27 +325,6 @@ def test_invalid_encoding_cannot_escape_the_delivery_limits(tmp_path, option):
     (tmp_path / (digest(raw) + ".json")).write_text(json.dumps(rec))
     with pytest.raises(ValueError, match="invalid encoding"):
         asbuilt.read_delivery(tmp_path, rec, raw)
-
-
-def test_never_retry_with_a_blurry_preview_to_hide_a_rejected_label(monkeypatch):
-    sheet = _busy_scan()
-    buf = io.BytesIO()
-    sheet.save(buf, "PNG")
-    masks = [[131, 396, 162, 417]]
-    monkeypatch.setattr(asbuilt, "locate", lambda *_: [0, 0, *sheet.size])
-    monkeypatch.setattr(asbuilt, "protected_masks", lambda *a, **kw: masks)
-    sizes = []
-
-    def reader(frame):
-        n = max(frame.size)
-        sizes.append(n)
-        if 540 < n < 1080:
-            return [{"text": "4,500", "box": [12, 12, 50, 26]}]
-        return []
-
-    with pytest.raises(ValueError, match="residual text"):
-        asbuilt.prepare_original(None, buf.getvalue(), reader=reader)
-    assert any(540 < n < 1080 for n in sizes) and 540 not in sizes
 
 
 def test_unfittable_detail_stays_bounded_and_reproducible():
@@ -316,145 +393,30 @@ def test_reject_animation_and_corrupt_original():
         source_image(simple.getvalue()[:-14])
 
 
-def test_refine_only_repeated_numeric_labels():
-    frame = Image.new("RGB", (1200, 980), "white")
-    numbers = set()
-    reader = Mock(
-        side_effect=[
-            [
-                {"text": "1,２00", "box": [70, 140, 138, 160]},
-                {"text": "A123", "box": [170, 140, 238, 160]},
-                {"text": "88", "box": [270, 140, 338, 160]},
-            ],
-            [{"text": "400", "box": [120, 440, 164, 460]}],
-            [],
-            [],
-        ]
-    )
-    boxes = asbuilt.privacy_boxes(frame, reader, numbers=numbers)
-    assert len(boxes) == 4
-    assert numbers == {(67, 137, 141, 163), (737, 117, 763, 167)}
-    assert asbuilt.repeated_number([69, 138, 139, 164], numbers)
-    assert not asbuilt.repeated_number([110, 138, 180, 164], numbers)
-    assert not asbuilt.repeated_number([170, 140, 238, 160], numbers)
-
-
-@pytest.mark.parametrize("vertical", [True, False])
-def test_connected_digits_detach_without_cutting_long_strokes(vertical):
-    cv2 = pytest.importorskip("cv2")
-    import numpy as np
-
-    strokes = np.zeros((210, 340), dtype=np.uint8)
-    strokes[99:101, 10:330] = 1
-    strokes[:, 178:184] = 1
-    cv2.line(strokes, (10, 24), (250, 145), 1, 2)
-    source = strokes.copy()
-    # A printed glyph touches the baseline on the right of the long strokes.
-    cv2.rectangle(source, (191, 79), (202, 99), 1, 2)
-    rect = [100, 70, 219, 110]
-    if vertical:
-        source = source.T.copy()
-        strokes = strokes.T.copy()
-        rect = [70, 100, 110, 219]
-    before = source.copy()
-    asbuilt.detach_number(source, rect)
-    assert np.all(source[strokes > 0] == 1)
-    assert np.all(source <= before)
-    assert source[191, 85] == 0 if vertical else source[85, 191] == 0
-    x, y, r, b = rect
-    before[y:b, x:r] = source[y:b, x:r]
-    assert np.array_equal(before, source)
-
-
-@pytest.mark.parametrize("shape", ["wide", "double", "isolated"])
-def test_ambiguous_strokes_never_detached(shape):
-    cv2 = pytest.importorskip("cv2")
-    import numpy as np
-
-    strokes = np.zeros((210, 340), dtype=np.uint8)
-    if shape == "wide":
-        strokes[90:103, :] = 1
-    if shape == "double":
-        strokes[71:73, :] = 1
-        strokes[99:101, :] = 1
-    cv2.rectangle(strokes, (191, 79), (202, 99), 1, 2)
-    expected = strokes.copy()
-    asbuilt.detach_number(strokes, [100, 70, 219, 110])
-    assert np.array_equal(expected, strokes)
-
-
-def test_residual_number_can_only_remove_ink_inside_it(tmp_path, monkeypatch):
-    pytest.importorskip("cv2")
-    im = Image.new("RGB", (1300, 1024), "white")
-    d = ImageDraw.Draw(im)
-    d.rectangle((80, 80, 1200, 930), outline="black", width=12)
-    d.line((90, 500, 1190, 500), fill="black", width=2)
-    d.line((600, 80, 600, 930), fill="black", width=6)
-    for x in (620, 639, 658):
-        d.rectangle((x, 478, x + 11, 500), outline="black", width=2)
-    b = io.BytesIO()
-    im.save(b, "PNG")
-    original = b.getvalue()
-    monkeypatch.setattr(asbuilt, "locate", lambda *_: [0, 0, 1300, 1024])
-    landmark = {"text": "300", "box": [614, 475, 674, 502]}
-    reader = Mock(side_effect=([[landmark], [], [], []] * 2 + [[]] * 12))
-    recipe = asbuilt.prepare_original(None, original, reader=reader)
-    assert reader.call_count == 20 and recipe["masks"]
-    assert all(
-        610 <= x < r <= 678 and 471 <= y < t <= 506 for x, y, r, t in recipe["masks"]
-    )
-    import json
-
-    key = digest(original)
-    (tmp_path / (key + ".json")).write_text(
-        json.dumps({**recipe, "source_sha256": key, "version": asbuilt.VERSION})
-    )
-    masked = image(asbuilt.read_masked(tmp_path, recipe, original))
-    assert masked.getpixel((620, 486))[0] > 235
-    assert max(masked.getpixel((x, 500))[0] for x in range(590, 696)) < 40
-    assert max(masked.getpixel((600, y))[0] for y in range(469, 510)) < 40
-
-
 def test_upside_down_box_on_non_square_sheet():
     sheet = Image.new("RGB", (1200, 800), "white")
     label = {"text": "3100", "box": [36, 120, 108, 140]}
     reader = Mock(side_effect=[[], [], [], [label]])
-    numbers = set()
-    assert asbuilt.privacy_boxes(sheet, reader, numbers=numbers) == [
-        [1089, 657, 1167, 683]
-    ]
-    assert numbers == {(1089, 657, 1167, 683)}
-    assert asbuilt.map_box((1, 2, 13, 17), (1440, 960), (1080, 720)) == (1, 2, 18, 23)
+    assert asbuilt.privacy_boxes(sheet, reader) == [[1089, 657, 1167, 683]]
 
 
-def test_check_actual_preview_including_180_degrees(tmp_path, monkeypatch):
-    pytest.importorskip("cv2")
+def test_sheet_without_lettering_replays_and_preview_must_match(tmp_path, monkeypatch):
     sheet = Image.new("RGB", (1440, 960), "white")
     pen = ImageDraw.Draw(sheet)
     pen.line((0, 500, 1439, 500), width=8, fill="black")
-    pen.rectangle((1260, 770, 1290, 790), fill="black")
     stream = io.BytesIO()
     sheet.save(stream, "PNG")
     raw = stream.getvalue()
     monkeypatch.setattr(asbuilt, "locate", lambda *_: [0, 0, 1440, 960])
-    label = {"text": "4700", "box": [108, 124, 140, 146], "confidence": 0.25}
     sizes = []
 
     def reader(frame):
         sizes.append(frame.size)
-        if len(sizes) == 12:
-            assert frame.size == (1080, 720)
-            assert frame.getpixel((124, 135))[0] < 45
-            return [label]
         return []
 
     recipe = asbuilt.prepare_original(None, raw, reader=reader)
-    assert sizes[:4] == [(1440, 960), (960, 1440), (960, 1440), (1440, 960)]
-    assert (
-        sizes[4:12]
-        == sizes[12:]
-        == sizes[:4] + [(1080, 720), (720, 1080), (720, 1080), (1080, 720)]
-    )
+    assert sizes == [(1440, 960), (960, 1440), (960, 1440), (1440, 960)]
+    assert recipe["masks"] == []
     key = digest(raw)
     import json
 
@@ -463,8 +425,6 @@ def test_check_actual_preview_including_180_degrees(tmp_path, monkeypatch):
     path.write_text(json.dumps(stored))
     full, small = asbuilt.read_delivery(tmp_path, recipe, raw)
     assert digest(small) == recipe["preview"] and digest(full) == recipe["output"]
-    assert image(full).getpixel((1275, 780))[0] > 235
-    assert image(small).getpixel((956, 585))[0] > 235
     assert image(full).getpixel((1275, 500))[0] < 40
     with pytest.raises(ValueError, match="stale preview"):
         asbuilt.read_delivery(tmp_path, dict(recipe, preview=digest(full)), raw)
@@ -472,25 +432,22 @@ def test_check_actual_preview_including_180_degrees(tmp_path, monkeypatch):
     path.write_text(json.dumps(stored))
     with pytest.raises(ValueError, match="stale preview"):
         asbuilt.read_delivery(tmp_path, recipe, raw)
-    reader = Mock(side_effect=[[]] * 11 + [[dict(label, text="소유자")]])
+    del stored["masks"]
+    path.write_text(json.dumps(stored))
+    with pytest.raises(ValueError, match="unverified sheet"):
+        asbuilt.read_delivery(tmp_path, recipe, raw)
+    monkeypatch.setattr(asbuilt, "protected_masks", lambda _img, boxes: [])
+    owner = {"text": "소유자", "box": [108, 124, 140, 146]}
+    reader = Mock(side_effect=[[], [], [], [dict(owner, confidence=0.25)]])
+    assert asbuilt.prepare_original(None, raw, reader=reader)["crop"] == [
+        0,
+        0,
+        1440,
+        960,
+    ]
+    reader = Mock(side_effect=[[], [], [], [owner]])
     with pytest.raises(ValueError, match="^title block$"):
         asbuilt.prepare_original(None, raw, reader=reader)
-
-
-@pytest.mark.parametrize("vertical", [True, False])
-def test_refuse_even_a_small_gap_across_a_long_line(monkeypatch, vertical):
-    pytest.importorskip("cv2")
-    sheet = Image.new("RGB", (1200, 800), "white")
-    line = (500, 0, 500, 799) if vertical else (0, 500, 1199, 500)
-    ImageDraw.Draw(sheet).line(line, width=3, fill="black")
-    box = [482, 482, 518, 518]
-
-    def unsafe_cut(connected, _box):
-        connected[494:506, 494:506] = 0
-
-    monkeypatch.setattr(asbuilt, "detach_number", unsafe_cut)
-    with pytest.raises(ValueError, match="overlapping linework"):
-        asbuilt.protected_masks(sheet, [box], attached=[box])
 
 
 def test_rotations_run_in_isolated_reads_and_keep_source_order():

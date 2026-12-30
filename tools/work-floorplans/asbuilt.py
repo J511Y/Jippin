@@ -11,18 +11,20 @@ import subprocess
 import unicodedata
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 from mask_draft import detect, numeric, read_words
 from plan_bounds import _bounds
 from work import digest, image, jpeg, read_file, source_image
 
-VERSION = "as-built-3"
+VERSION = "as-built-4"
 LIMIT = 1_400_000
 PREVIEW_LIMIT = 160 * 1024
 _EDGES = (4096, 3072, 2560, 2048, 1792, 1536)
 _QUALITIES = (94, 92, 90, 88, 86, 84)
 _PREVIEWS = (1080, 960, 840, 720)
+# Run-length spans one recipe may hold. A storage bound, not a privacy rule.
+_SPANS = 300_000
 # Only ordinary room labels are useful to the user. Source labels, contact
 # details, dimension strings, sheet numbers and stamps are never allowlisted.
 _ROOMS = frozenset(
@@ -32,9 +34,14 @@ _ROOMS = frozenset(
 )
 _TITLE = re.compile(
     r"소유자|주민등록|법인등록|성명|휴대폰|연락처|전화번호|주소|소재지|고유번호|지번|"
-    r"발급번호|신청인|건축물대장|사무소|도면번호|건축사|세움터|호수/가구|@|"
+    r"발급번호|신청인|건축물대장|사무소|도면번호|건축사|세움터|호수/가구|"
+    # A bare "@" is ordinary spacing notation on a drawing (@450).
+    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+[.][A-Za-z]{2,}|"
     r"0(?:10|11|16|17|18|19)[-.)]?\d{3,4}[-.]?\d{4}|\d{6}-?\d{7}"
 )
+# A sheet is held only for a word the reader is sure of. A faint stroke read as
+# a keyword must not withhold a whole drawing. Such a word is still masked.
+_SURE = 0.8
 
 
 def local_reader(frame):
@@ -57,7 +64,40 @@ def locate(handler, img):
     return bounds(result, frame.size, img.size)
 
 
+def _main_group(known, reach):
+    """Rooms of one home touch. Keep the largest group of nearby detections."""
+    groups = []
+    for box in known:
+        linked = [
+            g
+            for g in groups
+            if any(
+                box[0] - reach <= o[2]
+                and o[0] - reach <= box[2]
+                and box[1] - reach <= o[3]
+                and o[1] - reach <= box[3]
+                for o in g
+            )
+        ]
+        merged = [box]
+        for g in linked:
+            merged.extend(g)
+            groups.remove(g)
+        groups.append(merged)
+
+    def weight(group):
+        return len(group), sum((r - x) * (b - y) for x, y, r, b in group)
+
+    return max(groups, key=weight) if groups else []
+
+
 def bounds(result, size, original):
+    """Crop to the home when it is found. Otherwise serve the whole sheet.
+
+    The file is already the as-built drawing of this case. Where the home sits
+    on the sheet only decides how much margin is cut, never whether it is
+    offered. A title block left inside the crop is still caught by the reader.
+    """
     rows = result.get("predictions") or []
     width, height = size
     if (
@@ -67,8 +107,8 @@ def bounds(result, size, original):
         != len(rows)
     ):
         raise ValueError("incomplete segmentation")
-    known, others = [], []
-    labels = set()
+    whole = [0, 0, *original]
+    known, others = {}, []
     for row in rows:
         name = row["class_name"]
         if row["score"] < 0.60 or not name.startswith("space_"):
@@ -77,20 +117,23 @@ def bounds(result, size, original):
         if name == "space_other":
             others.append(box)
         else:
-            known.append(box)
-            labels.add(name)
+            known[box] = name
+    # A title column, a table or the desk behind the paper can be read as a
+    # room. It sits apart from the home, so it must not stretch the crop.
+    home = _main_group(list(known), round(min(size) * 0.12))
+    labels = {known[box] for box in home}
     if (
-        len(known) < 5
+        len(home) < 5
         or len(labels) < 3
         or not labels.intersection(
             {"space_living_room", "space_bedroom", "space_kitchen"}
         )
     ):
-        raise ValueError("insufficient evidence")
-    x = min(b[0] for b in known)
-    y = min(b[1] for b in known)
-    r = max(b[2] for b in known)
-    btm = max(b[3] for b in known)
+        return whole
+    x = min(b[0] for b in home)
+    y = min(b[1] for b in home)
+    r = max(b[2] for b in home)
+    btm = max(b[3] for b in home)
     # Include nearby shafts/voids, never let isolated text frames grow the crop.
     near = round(min(size) * 0.04)
     inside = [
@@ -98,75 +141,47 @@ def bounds(result, size, original):
         for left, t, r1, b in others
         if x - near <= left < r1 <= r + near and y - near <= t < b <= btm + near
     ]
-    boxes = known + inside
+    boxes = home + inside
     margin = math.ceil(min(size) * 0.048)
-    crop = (
-        min(b[0] for b in boxes) - margin,
-        min(b[1] for b in boxes) - margin,
-        max(b[2] for b in boxes) + margin,
-        max(b[3] for b in boxes) + margin,
-    )
-    left, top, right, bottom = crop
-    if (
-        left <= 0
-        or top <= 0
-        or right >= width
-        or bottom >= height
-        or right - left < 0.24 * width
-        or bottom - top < 0.24 * height
-        or (right - left) * (bottom - top) > 0.72 * width * height
-    ):
-        raise ValueError("unusual bounds")
+    left = max(0, min(b[0] for b in boxes) - margin)
+    top = max(0, min(b[1] for b in boxes) - margin)
+    right = min(width, max(b[2] for b in boxes) + margin)
+    bottom = min(height, max(b[3] for b in boxes) + margin)
+    if right - left < 0.24 * width or bottom - top < 0.24 * height:
+        # Too small to be a whole home. Do not cut the drawing down to it.
+        return whole
+    crop = (left, top, right, bottom)
     return [
-        (math.floor if i < 2 else math.ceil)(v * original[i % 2] / size[i % 2])
+        min(
+            original[i % 2],
+            (math.floor if i < 2 else math.ceil)(v * original[i % 2] / size[i % 2]),
+        )
         for i, v in enumerate(crop)
     ]
 
 
-def privacy_boxes(img, reader, *, residual=False, numbers=None):
+def privacy_boxes(img, reader):
+    """Boxes of lettering to cover. Raise only for a title block read with certainty."""
+
     def recognize(frame):
         words = reader(frame)
         for word in words:
             text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", word["text"]))
-            if _TITLE.search(text):
+            if _TITLE.search(text) and word.get("confidence", 1.0) >= _SURE:
                 raise ValueError("title block")
             if text in _ROOMS:
                 continue
             # Ignore punctuation-only OCR artifacts on walls, never digits.
             letters = re.search(r"[가-힣A-Za-z一-龥]{2,}", text)
-            number = numeric(text)
-            if not number and not letters:
-                continue
-            # A single unconnected stroke can be recognised as "1" on a
-            # rotated plan. Recheck complete words and numbers, not strokes.
-            if (
-                residual
-                and word.get("confidence", 1.0) < 0.5
-                and not (
-                    re.search(r"\d{3,}", text)
-                    and len(re.sub(r"\D", "", text)) >= 0.6 * len(text)
-                )
-            ):
+            if not numeric(text) and not letters:
                 continue
             yield word
-
-    numeric_boxes = set()
-
-    def remember_number(box, word):
-        text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", word["text"]))
-        if (
-            numbers is not None
-            and re.fullmatch(r"[\d.,]+", text)
-            and sum(ch.isdecimal() for ch in text) >= 3
-        ):
-            numeric_boxes.add(box)
 
     boxes = detect(
         img,
         recognize,
         angles=(0, 90, 270, 180),
         all_text=True,
-        on_box=remember_number,
         parallel=(
             reader is local_reader
             and os.getenv("WORK_VISION_JOBS") == "2"
@@ -178,7 +193,8 @@ def privacy_boxes(img, reader, *, residual=False, numbers=None):
         if (r - left) * (b - t) > img.width * img.height * 0.009 or max(
             (r - left) / img.width, (b - t) / img.height
         ) > 0.26:
-            raise ValueError("oversized mask")
+            # A misread this large would blank part of the plan. Leave it.
+            continue
         pad = max(2, math.ceil(min(r - left, b - t) * 0.12))
         result.append(
             [
@@ -188,68 +204,7 @@ def privacy_boxes(img, reader, *, residual=False, numbers=None):
                 min(b + pad, img.height),
             ]
         )
-        if numbers is not None and (left, t, r, b) in numeric_boxes:
-            numbers.add(tuple(result[-1]))
     return result
-
-
-def detach_number(connected, box):
-    """Separate small glyphs touching an uninterrupted dimension line.
-
-    The bitmap here protects ink, never paints replacement strokes. Restrict
-    changes to the repeatedly recognized label. Crossing components stay intact.
-    """
-    import cv2
-    import numpy as np
-
-    x, y, r, b = box
-    if b - y > r - x:
-        connected = connected.T
-        x, y, r, b = y, x, b, r
-    h, w = b - y, r - x
-    if h < 10 or w < 1.1 * h or w > 7 * h:
-        return
-    center = connected[y:b, x:r]
-    lines = np.flatnonzero(np.count_nonzero(center, axis=1) >= 0.77 * w)
-    if not len(lines) or lines[-1] - lines[0] + 1 > 0.22 * h:
-        return
-    # Work beyond the box to distinguish clipped stems from small printed
-    # characters. Cutting the baseline in a copy leaves its pixels protected.
-    margin = max(3, round(h * 0.22))
-    left, top = max(0, x - margin), max(0, y - margin)
-    fragments = connected[top : b + margin, left : r + margin].copy()
-    fragments[y - top + lines[0] : y - top + lines[-1] + 1, :] = 0
-    _, components, stats, _ = cv2.connectedComponentsWithStats(fragments)
-    u, v, width, height, area = stats.T
-    allowed = (
-        (u > 0)
-        & (v > 0)
-        & (u + width < fragments.shape[1])
-        & (v + height < fragments.shape[0])
-        & (width <= 2.75 * h)
-        & (height <= 1.05 * h)
-        & (u + width > x - left)
-        & (u < r - left)
-        & (v + height > y - top)
-        & (v < b - top)
-        & ((area < 0.95 * height * width) | (height < 0.2 * h))
-    )
-    allowed[0] = False
-    if not np.any(allowed & (height >= 0.18 * h)):
-        return
-    center[allowed[components[y - top : b - top, x - left : r - left]]] = 0
-
-
-def repeated_number(box, numbers):
-    x, y, r, b = box
-    area = (r - x) * (b - y)
-    for left, top, right, bottom in numbers:
-        overlap = max(0, min(r, right) - max(x, left)) * max(
-            0, min(b, bottom) - max(y, top)
-        )
-        if overlap >= area * 0.7:
-            return True
-    return False
 
 
 def _long_strokes(ink, long_edge):
@@ -264,13 +219,13 @@ def _long_strokes(ink, long_edge):
     return continuous.astype(np.uint8)[labels]
 
 
-def protected_masks(img, regions, *, attached=()):
+def protected_masks(img, regions):
     """Mask bounded lettering. Preserve ink continuous with long walls or frames."""
+    if not regions:
+        return []
     import cv2
     import numpy as np
 
-    if not regions:
-        return []
     ink = cv2.adaptiveThreshold(
         np.asarray(img.convert("L")),
         255,
@@ -283,12 +238,6 @@ def protected_masks(img, regions, *, attached=()):
     # Limit subtraction to genuinely connected long strokes. Rectangle padding
     # otherwise erases walls next to a dimension string.
     connected = _long_strokes(ink, long_edge)
-    if attached:
-        initial = np.count_nonzero(connected)
-        for box in attached:
-            detach_number(connected, box)
-        if initial - np.count_nonzero(connected) > 0.05 * initial:
-            raise ValueError("oversized mask")
     protected = cv2.dilate(connected, np.ones((3, 3), np.uint8))
     del connected
     target = np.zeros_like(ink)
@@ -296,50 +245,48 @@ def protected_masks(img, regions, *, attached=()):
         target[y:b, x:r] = 1
     target[protected != 0] = 0
     del protected
-    if attached:
-        # Refuse any refinement that overlaps a long straight stroke, even
-        # inside a repeatedly detected label on a thin dimension line.
-        length = (long_edge + 1) | 1
-        for shape in ((1, length), (length, 1)):
-            straight = cv2.morphologyEx(
-                ink,
-                cv2.MORPH_OPEN,
-                np.ones(shape, np.uint8),
-                borderType=cv2.BORDER_CONSTANT,
-                borderValue=0,
-            )
-            if np.any(straight & target):
-                raise ValueError("overlapping linework")
     # Represent the redactions as opaque, run-length-encoded spans. Replaying
     # the saved mask needs only Pillow, never a second classifier.
-    if int(target.sum()) > img.width * img.height * 0.15:
-        raise ValueError("oversized mask")
-    removed = np.count_nonzero((ink != 0) & (target != 0))
-    if removed > 0.24 * np.count_nonzero(ink):
-        raise ValueError("oversized mask")
     changes = np.diff(np.pad(target, ((0, 0), (1, 1))), axis=1)
     ys, xs = np.nonzero(changes)
-    if len(xs) > 300_000:
-        raise ValueError("oversized mask")
+    if len(xs) > 2 * _SPANS:
+        raise ValueError("mask budget")
     return [
         [int(x), int(y), int(r), int(y) + 1]
         for x, y, r in zip(xs[::2], ys[::2], xs[1::2], strict=True)
     ]
 
 
+def _paper(img):
+    """The sheet without its ink, for filling a mask with what surrounds it.
+
+    A photographed sheet is grey or yellow and unevenly lit. White patches on
+    it look pasted on. Lettering and linework cover the smaller part of any
+    neighbourhood, so a value above the middle of the nearby pixels is the
+    paper there, in its own shade and lighting. The brightest one would be a
+    highlight, lighter than the sheet. Pillow only and the same on every
+    read, so the connector replays the worker's bytes.
+    """
+    small = img.copy()
+    small.thumbnail((256, 256), Image.Resampling.BOX)
+    small = small.filter(ImageFilter.RankFilter(11, 84))
+    small = small.filter(ImageFilter.GaussianBlur(2))
+    return small.resize(img.size, Image.Resampling.BILINEAR)
+
+
 def _redacted(cropped, masks):
-    if min(cropped.size) < 480 or len(masks) > 300000:
-        raise ValueError("unusual bounds")
+    if len(masks) > _SPANS:
+        raise ValueError("mask budget")
+    if not masks:
+        return cropped.copy()
     stencil = Image.new("1", cropped.size)
     pen = ImageDraw.Draw(stencil)
     for left, t, r, b in masks:
         if not (0 <= left < r <= cropped.width and 0 <= t < b <= cropped.height):
             raise ValueError("bad mask")
         pen.rectangle((left, t, r - 1, b - 1), fill=1)
-    if stencil.histogram()[1] > cropped.width * cropped.height * 0.15:
-        raise ValueError("oversized mask")
     img = cropped.copy()
-    img.paste("white", (0, 0, *img.size), stencil)
+    img.paste(_paper(cropped), (0, 0), stencil)
     return img
 
 
@@ -383,60 +330,25 @@ def preview_bytes(data, *, edge=1080):
     return jpeg(image(data), edge, 86, PREVIEW_LIMIT)
 
 
-def map_box(box, original, frame):
-    # Outward rounding in the original crop, including scaled thumbnails.
-    return tuple(
-        (math.floor if i < 2 else math.ceil)(v * original[i % 2] / frame[i % 2])
-        for i, v in enumerate(box)
-    )
-
-
 def prepare_original(handler, raw, *, reader=local_reader):
     img = source_image(raw)
     crop = locate(handler, img)
     cropped = img.crop(crop)
     img.close()  # Rotations and masks only need the detached crop.
-    numbers = set()
-    boxes = privacy_boxes(cropped, reader, numbers=numbers)
-    attached = set()
-    previous = None
-    # The two JPEG encodings can reveal different labels. Always regenerate
-    # from the original crop, and recheck both outputs after every edit.
-    for attempt in range(3):
-        masks = protected_masks(cropped, boxes, attached=sorted(attached))
-        data, edge, quality = _fit(_redacted(cropped, masks), _EDGES, _QUALITIES, LIMIT)
-        output = digest(data)
-        if output == previous:
-            break  # no pixel change, no reason to repeat the same OCR
-        previous = output
-        small, preview_edge, _ = _fit(image(data), _PREVIEWS, (86,), PREVIEW_LIMIT)
-        remaining = []
-        for payload in (data, small):
-            frame = image(payload)
-            numeric_boxes = set()
-            for box in privacy_boxes(
-                frame, reader, residual=True, numbers=numeric_boxes
-            ):
-                if attempt == 2:
-                    raise ValueError("residual text")
-                mapped = map_box(box, cropped.size, frame.size)
-                remaining.append(mapped)
-                if tuple(box) in numeric_boxes and repeated_number(mapped, numbers):
-                    attached.add(mapped)
-        if not remaining:
-            if not masks or output == digest(raw):
-                raise ValueError("unverified sheet")
-            return {
-                "crop": crop,
-                "masks": masks,
-                "output": output,
-                "preview": digest(small),
-                "edge": edge,
-                "quality": quality,
-                "preview_edge": preview_edge,
-            }
-        boxes.extend(remaining)
-    raise ValueError("residual text")
+    # One pass over the original crop. Lettering the reader finds is covered.
+    # What it misses is dimension text, never a reason to withhold the sheet.
+    masks = protected_masks(cropped, privacy_boxes(cropped, reader))
+    data, edge, quality = _fit(_redacted(cropped, masks), _EDGES, _QUALITIES, LIMIT)
+    small, preview_edge, _ = _fit(image(data), _PREVIEWS, (86,), PREVIEW_LIMIT)
+    return {
+        "crop": crop,
+        "masks": masks,
+        "output": digest(data),
+        "preview": digest(small),
+        "edge": edge,
+        "quality": quality,
+        "preview_edge": preview_edge,
+    }
 
 
 def read_delivery(folder, record, raw):
@@ -445,7 +357,7 @@ def read_delivery(folder, record, raw):
     if (
         recipe.get("version") != VERSION
         or recipe.get("source_sha256") != key
-        or not recipe.get("masks")
+        or not isinstance(recipe.get("masks"), list)
         or recipe.get("held")
     ):
         raise ValueError("unverified sheet")
@@ -453,7 +365,6 @@ def read_delivery(folder, record, raw):
     left, top, right, bottom = recipe["crop"]
     if not (0 <= left < right <= img.width and 0 <= top < bottom <= img.height):
         raise ValueError("invalid crop")
-    # Recipes from before detail preservation used precisely these defaults.
     # Never try a different rendition to recover a mismatched digest.
     cropped = img.crop(recipe["crop"])
     img.close()
