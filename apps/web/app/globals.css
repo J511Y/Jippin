@@ -764,17 +764,13 @@ a[data-faq-row]:focus-visible {
   background: var(--mantine-color-gray-1);
 }
 
-/* 입력창 위 한 줄 — 왼쪽 '맨 아래로', 오른쪽 '답변 멈추기'. 대화 위에 띄우지 않고 도크 안에서
-   자리를 차지해 카드의 글과 버튼을 가리지 않는다. */
+/* 입력창 위 한 줄 — '맨 아래로'. 대화 위에 띄우지 않고 도크 안에서 자리를 차지해 카드의
+   글과 버튼을 가리지 않는다. */
 .chat-composer__bar {
   display: flex;
   align-items: center;
   gap: var(--mantine-spacing-xs);
   padding-bottom: var(--mantine-spacing-xs);
-}
-
-.chat-composer__bar .chat-composer__stop {
-  margin-left: auto;
 }
 
 .chat-composer__bar .mantine-Button-root {
@@ -783,6 +779,7 @@ a[data-faq-row]:focus-visible {
   font-weight: 600;
 }
 
+/* 답변 중에 글을 적어 둔 동안 — 언제 보낼 수 있는지와, 그 옆의 멈추기. */
 .chat-composer__hold {
   padding: 0 var(--mantine-spacing-xs) var(--mantine-spacing-xs);
   color: var(--jippin-brand-ink);
@@ -2270,13 +2267,37 @@ body:has(.chat-shell[data-full-plan]) {
   backdrop-filter: blur(8px);
 }
 
+/* 입력창 아래 — 법적 고지와 compact 사업자 표기. 강조하지 않는다(COLOR_SYSTEM §5). */
 .chat-dock__foot {
-  display: flex;
-  align-items: center;
-  justify-content: center;
   padding-block: calc(var(--mantine-spacing-xs) / 2);
   text-align: center;
   word-break: keep-all;
+}
+
+.chat-dock__foot p,
+.chat-dock__foot a {
+  font-size: var(--jippin-fz-legal);
+  line-height: 1.15rem;
+  color: var(--jippin-notice-legal);
+}
+
+.chat-dock__foot a {
+  position: relative;
+  white-space: nowrap;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* 보이는 글은 작게, 누르는 영역은 위아래로 넓힌다(옆 링크와 겹치지 않게 좌우는 조금만). */
+.chat-dock__foot a::after {
+  content: '';
+  position: absolute;
+  inset: -13px -4px;
+}
+
+/* 등록번호·전화번호는 하이픈에서 줄이 갈리지 않게 한다. */
+.chat-legal__num {
+  white-space: nowrap;
 }
 
 
@@ -2542,17 +2563,19 @@ body:has(.chat-shell[data-full-plan]) {
   gap: var(--mantine-spacing-xs);
 }
 
-/* 도면 분석을 기다리는 동안 — 보통 걸리는 시간, 지난 시간, 올린 도면. */
+/* 도면 분석을 기다리는 동안 — 보통 걸리는 시간, 지난 시간, 올린 도면. 안내 카드는 단계
+   이름 옆이 아니라 그 아랫줄에, 글 머리에 맞춰 둔다(넓은 화면에서 옆에 붙어 한 줄이 됐다). */
 .chat-activity__list li[data-wait] {
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
 }
 
 .chat-wait {
   display: flex;
   align-items: center;
   gap: var(--mantine-spacing-sm);
-  flex-basis: 100%;
-  margin: calc(var(--mantine-spacing-xs) / 2) 0 var(--mantine-spacing-xs);
+  grid-column: 2;
+  margin: 0 0 var(--mantine-spacing-xs);
   padding: var(--mantine-spacing-sm);
   border: 1px solid var(--jippin-brand-border);
   border-radius: var(--mantine-radius-lg);

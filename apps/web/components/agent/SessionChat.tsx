@@ -33,7 +33,7 @@ import { createSession, getSession, warmupSegmentation, type SessionResponse } f
 import type { WorkAddressChoice } from '@/lib/sessions/work-floorplans';
 import { USAGE_GUIDE_URLS } from '@/lib/site';
 
-import { ChatLegal } from './ChatLegal';
+import { ChatFootnote, ChatLegal } from './ChatLegal';
 import { MessageComposer } from './MessageComposer';
 import { MessageThread } from './MessageThread';
 import { PlanAddressLookup } from './PlanAddressLookup';
@@ -141,8 +141,6 @@ function Conversation({
   // 리포트는 대화 스크롤과 독립적으로 유지한다. 맨 아래로 이동하는 버튼만 스크롤을 따른다.
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const columnRef = useRef<HTMLDivElement | null>(null);
-  // 모바일에서 대화 아래에 두는 사업자·법적 고지. 대화의 '끝'에는 넣지 않는다.
-  const legalRef = useRef<HTMLDivElement | null>(null);
   const following = useRef(true);
   // 우리가 마지막으로 옮겨 둔 자리. 스크롤 이벤트가 고객의 움직임인지 가르는 기준이다.
   const expectedTop = useRef<number | null>(null);
@@ -153,7 +151,7 @@ function Conversation({
   const viewOf = useCallback((el: HTMLElement): ScrollView => ({
     scrollTop: el.scrollTop,
     clientHeight: el.clientHeight,
-    end: el.scrollHeight - (legalRef.current?.offsetHeight ?? 0)
+    end: el.scrollHeight
   }), []);
   const recomputeAtBottom = useCallback(() => {
     if (scrollBeforePlan.current !== null) return;
@@ -461,7 +459,6 @@ function Conversation({
                 <FollowUpQuestions last={last} session={sessionRow} send={send} />
               )}
             </Box>
-            <ChatLegal ref={legalRef} />
           </Box>
 
           <Box className="chat-dock">
@@ -518,11 +515,7 @@ function Conversation({
                 // 주소가 없다고 주소부터 요구하지 않는다. 일반 질문도 바로 받을 수 있다.
                 placeholder={busy ? '다음 질문을 미리 적어 두세요' : '궁금한 점을 적어 주세요'}
               />
-              <div className="chat-dock__foot">
-                <Text size="xs" c="var(--jippin-brand-copy)">
-                  시공 전에는 전문가 확인이 필요해요.
-                </Text>
-              </div>
+              <ChatFootnote />
             </Box>
           </Box>
         </Box>
