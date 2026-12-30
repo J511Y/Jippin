@@ -513,7 +513,9 @@ function Conversation({
                 initialValue={pendingFirstMessage?.draft}
                 recoverText={error && last?.role === 'user' ? last.content : undefined}
                 // 주소가 없다고 주소부터 요구하지 않는다. 일반 질문도 바로 받을 수 있다.
-                placeholder={busy ? '다음 질문을 미리 적어 두세요' : '궁금한 점을 적어 주세요'}
+                // 올린 평면도를 확인하는 동안에는 입력창이 잠겨 있으니 미리 적으라고 하지 않는다.
+                placeholder={uploadPending ? '평면도 확인이 끝나면 적을 수 있어요'
+                  : busy ? '다음 질문을 미리 적어 두세요' : '궁금한 점을 적어 주세요'}
               />
               <ChatFootnote />
             </Box>

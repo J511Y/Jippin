@@ -601,6 +601,8 @@ describe('사전검토 대화', () => {
     });
     await waitFor(() => expect(mocks.uploadSessionFloorplan).toHaveBeenCalled());
     await waitFor(() => expect(input().disabled).toBe(true));
+    // 잠긴 입력창은 미리 적으라고 하지 않고, 언제 적을 수 있는지 알린다.
+    expect(input().placeholder).toBe('평면도 확인이 끝나면 적을 수 있어요');
     // 올리는 사이 앞선 답변이 도착해 대화가 길어져도 카드는 남아 있어야 한다.
     mocks.history.mockReturnValue([{ id: 'late', role: 'assistant', content: '앞선 질문의 답변이에요.' }]);
     rerender(<SessionChat sessionId="s" initialSession={empty} />);
