@@ -374,7 +374,9 @@ def read_delivery(folder, record, raw):
         edge=recipe.get("edge", 4096),
         quality=recipe.get("quality", 94),
     )
-    if not (digest(data) == recipe["output"] == record["output"] != key):
+    # A sheet with nothing to cover can already be the very bytes we would
+    # send. The recipe, not a difference from the source, is the approval.
+    if not (digest(data) == recipe["output"] == record["output"]):
         raise ValueError("stale redaction")
     preview = preview_bytes(data, edge=recipe.get("preview_edge", 1080))
     if not (digest(preview) == recipe.get("preview") == record.get("preview")):

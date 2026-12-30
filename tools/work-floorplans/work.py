@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import threading
 import unicodedata
 from dataclasses import dataclass
 from io import BytesIO
@@ -331,32 +332,53 @@ def digest(raw: bytes) -> str:
 
 
 _PIXELS = 24_000_000
+_OPENING = threading.Lock()
+
+
+def _open(raw: bytes, formats: list[str], shrink: bool):
+    if not shrink:
+        return Image.open(BytesIO(raw), formats=formats)
+    # Opening reads only the header. Pillow's own guard there would refuse a
+    # 200MP phone photo before it can be read at a quarter of its size. The
+    # budget in _decode bounds every frame that is actually decoded.
+    with _OPENING:
+        limit = Image.MAX_IMAGE_PIXELS
+        Image.MAX_IMAGE_PIXELS = _PIXELS * 64
+        try:
+            return Image.open(BytesIO(raw), formats=formats)
+        finally:
+            Image.MAX_IMAGE_PIXELS = limit
 
 
 def _decode(raw: bytes, formats: list[str], *, shrink: bool = False) -> Image.Image:
-    with Image.open(BytesIO(raw), formats=formats) as original:
+    with _open(raw, formats, shrink) as original:
         step = 1
         if original.width * original.height > _PIXELS:
             # A phone photo of a sheet is often 48MP or more. Read it at a
             # fixed fraction instead of refusing a perfectly good drawing.
             # The same bytes always give the same step, so a recipe replays.
+            # Only a JPEG can be decoded smaller. Anything else is decoded in
+            # full first, so it may be at most four times the budget.
+            scaled = original.format in ("JPEG", "MPO")
             step = next(
                 (
                     n
-                    for n in (2, 4, 8)
+                    for n in ((2, 4, 8) if scaled else (2,))
                     if -(-original.width // n) * -(-original.height // n) <= _PIXELS
                 ),
                 0,
             )
             if not shrink or not step:
                 raise ValueError("pixel budget")
-            if original.format in ("JPEG", "MPO"):
-                # Decode at the reduced size where the decoder can, so the
-                # full frame is never held. Ask for the size rounded down:
-                # an odd side rounded up would leave the frame at full size.
+            if scaled:
+                # Ask for the size rounded down: an odd side rounded up would
+                # leave the frame at full size.
                 original.draft("RGB", (original.width // step, original.height // step))
                 if original.width * original.height <= _PIXELS:
                     step = 1
+                elif step > 2:
+                    # The decoder could not reduce it. Never hold such a frame.
+                    raise ValueError("pixel budget")
         if original.format == "PNG":
             if original.n_frames != 1 or original.mode not in (
                 "1",

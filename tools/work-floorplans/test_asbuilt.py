@@ -186,6 +186,46 @@ def test_large_photo_is_read_smaller_instead_of_refused():
     exact = io.BytesIO()
     Image.new("L", (6000, 4000)).save(exact, "PNG")
     assert source_image(exact.getvalue()).size == (6000, 4000)
+    # A 200MP phone photo is beyond Pillow's own opening guard. It is still
+    # read, at a quarter of its size, and the guard is left as it was.
+    guard = Image.MAX_IMAGE_PIXELS
+    huge = io.BytesIO()
+    Image.new("L", (16384, 12288), 200).save(huge, "JPEG")
+    assert source_image(huge.getvalue()).size == (4096, 3072)
+    assert Image.MAX_IMAGE_PIXELS == guard
+    with pytest.raises(Image.DecompressionBombError):
+        image(huge.getvalue())
+    # A PNG cannot be decoded smaller, so it is never held in full past 96MP.
+    wide = io.BytesIO()
+    Image.new("1", (10000, 10000)).save(wide, "PNG")
+    with pytest.raises(ValueError, match="pixel budget"):
+        source_image(wide.getvalue())
+
+
+def test_sheet_that_is_already_the_delivery_bytes_is_delivered(tmp_path, monkeypatch):
+    import json
+
+    sheet = Image.new("RGB", (1200, 900), "white")
+    ImageDraw.Draw(sheet).rectangle((200, 150, 1000, 750), outline="black", width=6)
+    # Someone saved an earlier delivery back as the as-built file. Encoding
+    # it again settles on bytes that the encoder reproduces exactly.
+    raw = asbuilt.encode(sheet, [])
+    for _ in range(40):
+        again = asbuilt.encode(image(raw), [])
+        if again == raw:
+            break
+        raw = again
+    assert asbuilt.encode(image(raw), []) == raw
+    monkeypatch.setattr(asbuilt, "locate", lambda *_: [0, 0, 1200, 900])
+    recipe = asbuilt.prepare_original(None, raw, reader=lambda _: [])
+    key = digest(raw)
+    assert recipe["masks"] == [] and recipe["output"] == key
+    stored = dict(recipe, source_sha256=key, version=asbuilt.VERSION)
+    (tmp_path / (key + ".json")).write_text(json.dumps(stored))
+    full, small = asbuilt.read_delivery(tmp_path, recipe, raw)
+    assert full == raw and digest(small) == recipe["preview"]
+    with pytest.raises(ValueError, match="stale redaction"):
+        asbuilt.read_delivery(tmp_path, dict(recipe, output=digest(small)), raw)
 
 
 def test_linework_and_full_resolution_protected():
