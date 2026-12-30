@@ -8,9 +8,9 @@
  * 전송 즉시 비운다. 답변 중에도 다음 질문은 작성할 수 있다.
  *
  * 답변 중에는 둥근 보내기 버튼이 같은 자리에서 '멈추기'로 바뀐다(다른 대화형 서비스와 같은
- * 익숙한 자리). 다만 입력창에 적은 글이 있으면 버튼은 '보내기'로 남는다 — 질문을 적고
- * 보내려던 고객이 답변을 멈추게 되지 않게. 그때는 초안을 그대로 두고 답변이 끝나면 보낼 수
- * 있다고 알리며, 멈추기는 그 안내 옆에 둔다.
+ * 익숙한 자리). 입력창에 글을 적어 두었어도 답변 중에는 멈추기다 — 멈추는 길이 한 자리에
+ * 항상 있게. 그때는 초안을 그대로 두고 답변이 끝나면 보낼 수 있다고 알린다. Enter 는 답변 중에
+ * 아무 일도 하지 않으므로, 글을 적다 Enter 를 눌러 답변이 멈추는 일은 없다.
  *
  * Enter 정책: 데스크톱은 Enter=전송 / Shift+Enter=줄바꿈. 터치 기기(hover:none 또는
  * pointer:coarse)는 Enter=줄바꿈이고 전송은 버튼으로만 한다 — 모바일 소프트 키보드의
@@ -104,10 +104,9 @@ export function MessageComposer({
   const canStop = busy && !!onStop;
   // 대화 중에는 답변을 기다리는 동안에도 보내기 버튼을 눌러 볼 수 있다(안내로 답한다).
   const waiting = busy && variant === 'dock';
-  // 적은 글이 없을 때만 보내기 자리를 멈추기로 쓴다. 글이 있으면 안내 옆에서 멈춘다.
-  const drafted = Boolean(value.trim());
-  const holding = waiting && drafted;
-  const stopHere = canStop && variant === 'dock' && !drafted;
+  // 답변 중에는 보내기 자리가 항상 멈추기다. 적어 둔 글은 답변이 끝난 뒤 보낸다고 알린다.
+  const holding = waiting && Boolean(value.trim());
+  const stopHere = canStop && variant === 'dock';
   const exampleDisabled = busy || disabled || Boolean(value.trim());
 
   const submit = useCallback(() => {
@@ -280,14 +279,9 @@ export function MessageComposer({
       ) : null}
       {bar}
       {holding ? (
-        <div className="chat-composer__hold">
-          <Text role="status" size="sm">답변이 끝나면 보낼 수 있어요.</Text>
-          {canStop && (
-            <UnstyledButton className="chat-composer__hold-stop" disabled={stopping} onClick={onStop}>
-              {stopping ? '멈추는 중' : '답변 멈추기'}
-            </UnstyledButton>
-          )}
-        </div>
+        <Text className="chat-composer__hold" role="status" size="sm">
+          답변이 끝나면 보낼 수 있어요.
+        </Text>
       ) : null}
       <div className="chat-composer__row">
         {onAttach && (
