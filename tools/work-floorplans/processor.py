@@ -41,16 +41,14 @@ def version(row):
 
 
 _HOLD_GROUPS = {
-    "insufficient evidence": "confidence",
+    # Where the home sits on the sheet, lettering the reader missed and how
+    # much was covered no longer hold a drawing. See asbuilt.bounds.
     "pixel budget": "bounds",
     "unsupported sheet": "quality",
     "invalid structure": "quality",
-    "overlapping linework": "quality",
-    "unusual bounds": "bounds",
     "incomplete segmentation": "quality",
+    "mask budget": "quality",
     "title block": "privacy",
-    "residual text": "privacy",
-    "oversized mask": "privacy",
     "unverified sheet": "privacy",
     "bad mask": "privacy",
     "oversize": "bounds",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import threading
 import unicodedata
 from dataclasses import dataclass
 from io import BytesIO
@@ -330,10 +331,54 @@ def digest(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _decode(raw: bytes, formats: list[str]) -> Image.Image:
-    with Image.open(BytesIO(raw), formats=formats) as original:
-        if original.width * original.height > 24_000_000:
-            raise ValueError("pixel budget")
+_PIXELS = 24_000_000
+_OPENING = threading.Lock()
+
+
+def _open(raw: bytes, formats: list[str], shrink: bool):
+    if not shrink:
+        return Image.open(BytesIO(raw), formats=formats)
+    # Opening reads only the header. Pillow's own guard there would refuse a
+    # 200MP phone photo before it can be read at a quarter of its size. The
+    # budget in _decode bounds every frame that is actually decoded.
+    with _OPENING:
+        limit = Image.MAX_IMAGE_PIXELS
+        Image.MAX_IMAGE_PIXELS = _PIXELS * 64
+        try:
+            return Image.open(BytesIO(raw), formats=formats)
+        finally:
+            Image.MAX_IMAGE_PIXELS = limit
+
+
+def _decode(raw: bytes, formats: list[str], *, shrink: bool = False) -> Image.Image:
+    with _open(raw, formats, shrink) as original:
+        step = 1
+        if original.width * original.height > _PIXELS:
+            # A phone photo of a sheet is often 48MP or more. Read it at a
+            # fixed fraction instead of refusing a perfectly good drawing.
+            # The same bytes always give the same step, so a recipe replays.
+            # Only a JPEG can be decoded smaller. Anything else is decoded in
+            # full first, so it may be at most four times the budget.
+            scaled = original.format in ("JPEG", "MPO")
+            step = next(
+                (
+                    n
+                    for n in ((2, 4, 8) if scaled else (2,))
+                    if -(-original.width // n) * -(-original.height // n) <= _PIXELS
+                ),
+                0,
+            )
+            if not shrink or not step:
+                raise ValueError("pixel budget")
+            if scaled:
+                # Ask for the size rounded down: an odd side rounded up would
+                # leave the frame at full size.
+                original.draft("RGB", (original.width // step, original.height // step))
+                if original.width * original.height <= _PIXELS:
+                    step = 1
+                elif step > 2:
+                    # The decoder could not reduce it. Never hold such a frame.
+                    raise ValueError("pixel budget")
         if original.format == "PNG":
             if original.n_frames != 1 or original.mode not in (
                 "1",
@@ -357,6 +402,8 @@ def _decode(raw: bytes, formats: list[str]) -> Image.Image:
             img.paste(rgba, mask=rgba.getchannel("A"))
         else:
             img = original.convert("RGB")
+        if step > 1:
+            img = img.reduce(step)
         img.info.clear()
         return img
 
@@ -364,7 +411,7 @@ def _decode(raw: bytes, formats: list[str]) -> Image.Image:
 def source_image(raw: bytes) -> Image.Image:
     """Work-side originals. All derived images still go through JPEG validation."""
     try:
-        return _decode(raw, ["JPEG", "PNG"])
+        return _decode(raw, ["JPEG", "PNG"], shrink=True)
     except (Image.DecompressionBombError, SyntaxError, OSError) as exc:
         raise ValueError("unsupported sheet") from exc
 

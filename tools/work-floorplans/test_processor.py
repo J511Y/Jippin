@@ -299,7 +299,7 @@ def test_worker_spreads_coverage_and_avoids_repeating_held_redaction(
     def infer(model, data):
         calls[data] += 1
         if data == b"hold":
-            raise ValueError("insufficient evidence")
+            raise ValueError("title block")
         return {"output": work.digest(data), "preview": work.digest(b"thumbnail")}
 
     monkeypatch.setattr(processor, "prepare_original", infer)
@@ -312,7 +312,7 @@ def test_worker_spreads_coverage_and_avoids_repeating_held_redaction(
     assert step(1)["held"] == 1
     duplicate = step(2)
     assert duplicate["held"] == 1
-    assert duplicate["deferred_groups"] == {"confidence": 2}
+    assert duplicate["deferred_groups"] == {"privacy": 2}
     assert step(3)["available"] == 2
     assert step(100000)["held"] == 0
     assert calls[b"hold"] == 1
