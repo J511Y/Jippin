@@ -47,8 +47,11 @@ def test_new_requests_use_the_new_price_from_2027() -> None:
 
 
 def test_fractional_lengths_round_to_whole_won() -> None:
-    result = pricing.fire_quote(material="glass", length_m=2.37, on=date(2026, 6, 1))
+    result = pricing.fire_quote(
+        material="glass", length_m=2.37, with_other_material=True, on=date(2026, 6, 1)
+    )
     assert _amounts(result) == [338_910, 391_050]
+    assert result["minimum_note"] is None
     assert all(isinstance(amount, int) for amount in _amounts(result))
 
 
@@ -68,3 +71,20 @@ def test_rejects_unknown_material_and_detector_count() -> None:
         ]
         == "DETECTOR_COUNT_OUT_OF_RANGE"
     )
+
+
+def test_short_lengths_are_billed_at_the_minimum() -> None:
+    # 한 품목만 시공하면 3m 보다 짧아도 3m 요금.
+    alone = pricing.fire_quote(material="glass", length_m=2.5, on=date(2027, 1, 1))
+    assert _amounts(alone) == [429_000, 495_000]
+    assert alone["length_m"] == 2.5
+    assert alone["billed_length_m"] == 3.0
+    assert "3m" in alone["minimum_note"]
+    # 방화판과 방화유리를 함께 시공하면 품목마다 최소 1.5m.
+    together = pricing.fire_quote(
+        material="panel", length_m=1, with_other_material=True, on=date(2027, 1, 1)
+    )
+    assert _amounts(together) == [75_000, 82_500]
+    assert together["billed_length_m"] == 1.5
+    exact = pricing.fire_quote(material="panel", length_m=3, on=date(2027, 1, 1))
+    assert exact["minimum_note"] is None

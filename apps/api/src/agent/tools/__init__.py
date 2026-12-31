@@ -530,14 +530,23 @@ def build_tools(
 
     @tool
     async def estimate_fire_cost(
-        material: Literal["panel", "glass"], length_m: float, detector_count: int = 0
+        material: Literal["panel", "glass"],
+        length_m: float,
+        detector_count: int = 0,
+        with_other_material: bool = False,
     ) -> dict[str, Any]:
         """방화판(panel)·방화유리(glass) 시공 예상 금액을 계산한다. length_m 은 설치 구간의
         창 길이(m) — mm 로 들었으면 1000 으로 나눈다(4500 → 4.5). 길이를 모르면 부르지 말고
         고객에게 길이를 묻는다. detector_count 는 화재감지기 개수(모르면 0).
+        시공은 최소 3m 요금이라 더 짧으면 3m 로 계산된다 — 결과에 minimum_note 가 있으면
+        그 내용을 함께 알린다. 한 집에 방화판과 방화유리를 둘 다 시공해 품목마다 따로 부를
+        때만 with_other_material=true(품목별 최소 1.5m).
         접수 시기별 금액이 모두 오니, 금액은 직접 셈하지 말고 이 결과의 숫자만 말한다."""
         return pricing.fire_quote(
-            material=material, length_m=length_m, detector_count=detector_count
+            material=material,
+            length_m=length_m,
+            detector_count=detector_count,
+            with_other_material=with_other_material,
         )
 
     @tool
