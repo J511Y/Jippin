@@ -42,19 +42,34 @@ def test_allow_with_permit_and_fire_panel_matches_contract() -> None:
     EstimateResult.model_validate(est)  # 계약 정본 shape 검증
 
     codes = [i["code"] for i in est["items"]]
-    assert codes == ["PERMIT_AGENCY", "RESIDENT_CONSENT", "FIRE_PANEL"]
-    # 동의서 단가 165,000원 + 방화판 120~240k + 행위허가 330k.
-    assert est["total_range"]["min"] == 330_000 + 165_000 + 120_000
+    assert codes == [
+        "PERMIT_AGENCY",
+        "RESIDENT_CONSENT",
+        "FIRE_PANEL",
+        "FIRE_GLASS_OPTION",
+    ]
+    # 동의서 단가 165,000원 + 방화판 150~240k(2.4m 도 최소 3m 요금) + 행위허가 330k.
+    # 방화유리 선택 행은 안내용이라 합계에 들어가지 않는다.
+    assert est["total_range"]["min"] == 330_000 + 165_000 + 150_000
     assert est["total_range"]["max"] == 330_000 + 165_000 + 240_000
     assert est["total_range"]["currency"] == "KRW"
     # 계약 명명 필드 — 행위허가/방화판 MoneyRange.
     assert est["permit_agency_fee_estimate"]["min"] == 330_000
     assert est["fire_panel_estimate"] == {
         "currency": "KRW",
-        "min": 120_000,
+        "min": 150_000,
         "max": 240_000,
-        "basis": "가로 길이 2.4~4.8m 가정 × 50,000원/m",
+        "basis": "가로 길이 2.4~4.8m 가정 × 50,000원/m (최소 3m 요금)",
     }
+    # 방화판 대신 방화유리로 시공할 때의 금액을 함께 보여 준다.
+    option = est["items"][3]
+    assert option["label"] == "방화유리 시공 (방화판 대신 선택 시)"
+    assert option["unit_amount"] == 143_000
+    assert option["amount_min"] == 143_000 * 3
+    assert option["amount_max"] == int(143_000 * 4.8)
+    assert est["fire_glass_estimate"]["min"] == 143_000 * 3
+    assert any("방화유리를 선택하면" in a for a in est["assumptions"])
+    assert any("3m 요금" in a for a in est["assumptions"])
     # 길이 전제가 assumptions 로 명시된다.
     assert any("2.4" in a for a in est["assumptions"])
     # 미산정 항목이 없으므로 상담 필수는 아니다.
@@ -126,9 +141,12 @@ def test_fire_glass_range_and_unpriced_items_require_consultation() -> None:
     by_code = {i["code"]: i for i in est["items"]}
     # 방화유리는 m당 143,000원 — 길이 전제(2.4~4.8m)로 범위 산정.
     assert by_code["FIRE_GLASS"]["unit_amount"] == 143_000
-    assert by_code["FIRE_GLASS"]["amount_min"] == int(143_000 * 2.4)
+    assert by_code["FIRE_GLASS"]["amount_min"] == 143_000 * 3  # 최소 3m 요금
     assert by_code["FIRE_GLASS"]["amount_max"] == int(143_000 * 4.8)
-    assert est["fire_glass_estimate"]["min"] == int(143_000 * 2.4)
+    assert est["fire_glass_estimate"]["min"] == 143_000 * 3
+    # 방화유리가 필수인 집에는 선택 행을 따로 두지 않는다.
+    assert "FIRE_GLASS_OPTION" not in by_code
+    assert not any("방화유리를 선택하면" in a for a in est["assumptions"])
     # 방화문·화재감지기는 현장/별도 견적(금액 미산정) → 합산 제외 + 상담 권고.
     for code in ("FIRE_DOOR", "FIRE_DETECTOR"):
         assert by_code[code]["amount_min"] is None
@@ -188,8 +206,10 @@ def test_fire_unit_prices_follow_the_day_the_estimate_is_made() -> None:
     by_code = {i["code"]: i for i in est["items"]}
     assert by_code["FIRE_PANEL"]["unit_amount"] == 55_000
     assert by_code["FIRE_GLASS"]["unit_amount"] == 165_000
-    assert est["fire_panel_estimate"]["min"] == int(55_000 * 2.4)
-    assert est["fire_panel_estimate"]["basis"].endswith("× 55,000원/m")
+    assert est["fire_panel_estimate"]["min"] == 55_000 * 3
+    assert "× 55,000원/m" in est["fire_panel_estimate"]["basis"]
     assert est["fire_glass_estimate"]["max"] == int(165_000 * 4.8)
-    assert est["fire_glass_estimate"]["basis"].endswith("× 165,000원/m")
+    assert "× 165,000원/m" in est["fire_glass_estimate"]["basis"]
+    # 둘 다 필수로 나온 판정이면 둘 다 합계에 들어간다.
+    assert est["total_range"]["min"] == 55_000 * 3 + 165_000 * 3
     assert est["policy_version"] == "2027-01"

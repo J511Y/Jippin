@@ -25,7 +25,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
-from .pricing import fire_period
+from .pricing import MIN_BILLED_M, billed_length_m, fire_period
 
 #: estimate-result.schema.json 의 ``schema_version`` const.
 ESTIMATE_RESULT_SCHEMA_VERSION = "1.1.0"
@@ -49,7 +49,26 @@ _FIRE_GUARD_LENGTH_MAX_M = 4.8
 # 구간의 상한은 '미만'이다. 300세대 이상은 별도 산정한다.
 _CONSENT_TIERS = ((120, 165_000), (180, 220_000), (240, 275_000), (300, 330_000))
 
-_LENGTH_ASSUMPTION = f"방화판·방화유리 길이 {_FIRE_GUARD_LENGTH_MIN_M}~{_FIRE_GUARD_LENGTH_MAX_M}m 기준이에요."
+_LENGTH_ASSUMPTION = (
+    f"방화판·방화유리 길이 {_FIRE_GUARD_LENGTH_MIN_M}~{_FIRE_GUARD_LENGTH_MAX_M}m 기준이에요. "
+    f"{MIN_BILLED_M:g}m보다 짧아도 {MIN_BILLED_M:g}m 요금이 적용돼요."
+)
+_GLASS_OPTION_ASSUMPTION = "합계는 방화판 기준이에요. 방화유리를 선택하면 방화판 금액 대신 방화유리 금액이 들어가요."
+
+#: 방화판 대신 고를 수 있는 방화유리 금액 — 안내용 행이라 합계에 넣지 않는다.
+_FIRE_GLASS_OPTION_CODE = "FIRE_GLASS_OPTION"
+
+
+def _fire_guard_range(unit_price: int) -> tuple[int, int, str]:
+    """길이 전제 × m당 단가 → (최소, 최대, 산정 기준). 최소 청구 길이를 적용한다."""
+
+    low = int(unit_price * billed_length_m(_FIRE_GUARD_LENGTH_MIN_M))
+    high = int(unit_price * billed_length_m(_FIRE_GUARD_LENGTH_MAX_M))
+    basis = (
+        f"가로 길이 {_FIRE_GUARD_LENGTH_MIN_M}~{_FIRE_GUARD_LENGTH_MAX_M}m 가정 "
+        f"× {unit_price:,}원/m (최소 {MIN_BILLED_M:g}m 요금)"
+    )
+    return low, high, basis
 
 
 def consent_fee(dong_households: int | None) -> int | None:
@@ -102,7 +121,10 @@ def compute_estimate(
     - 행위허가 대행(기본 패키지) 330,000원(정액) — permit_required 일 때.
     - 입주민 동의서 대행은 발급 표제부 해당 동의 세대수 구간별 정액.
     - 방화판·방화유리 시공은 m당 단가 × 길이 2.4~4.8m 전제 범위 — FIRE_PANEL /
-      FIRE_GLASS 필요 시. 단가는 ``on``(기본 오늘, 한국 시간)에 접수하는 현장의 값이다.
+      FIRE_GLASS 필요 시. 단가는 ``on``(기본 오늘, 한국 시간)에 접수하는 현장의 값이고,
+      3m 보다 짧은 길이는 3m 요금으로 본다.
+    - 방화판이 필요한 집은 방화유리로 바꿔 시공할 수 있어, 방화유리 금액을 안내용 행
+      (FIRE_GLASS_OPTION)으로 함께 싣는다. 합계에는 방화판 금액만 넣는다.
     - 방화문(AUTOMATIC_DOOR_CLOSER)·화재감지기(FIRE_DETECTOR)는 현장/별도 견적
       항목(금액 미산정) — variance_notes + consultation_required=true.
     """
@@ -162,13 +184,9 @@ def compute_estimate(
 
     fire_guard_used = False
     if "FIRE_PANEL" in codes:
-        panel_min = int(panel_unit * _FIRE_GUARD_LENGTH_MIN_M)
-        panel_max = int(panel_unit * _FIRE_GUARD_LENGTH_MAX_M)
+        panel_min, panel_max, panel_basis = _fire_guard_range(panel_unit)
         named_ranges["fire_panel_estimate"] = _money_range(
-            panel_min,
-            panel_max,
-            f"가로 길이 {_FIRE_GUARD_LENGTH_MIN_M}~{_FIRE_GUARD_LENGTH_MAX_M}m 가정 "
-            f"× {panel_unit:,}원/m",
+            panel_min, panel_max, panel_basis
         )
         items.append(
             _item(
@@ -182,14 +200,26 @@ def compute_estimate(
             )
         )
         fire_guard_used = True
+        if "FIRE_GLASS" not in codes:
+            option_min, option_max, option_basis = _fire_guard_range(glass_unit)
+            named_ranges["fire_glass_estimate"] = _money_range(
+                option_min, option_max, option_basis
+            )
+            items.append(
+                _item(
+                    _FIRE_GLASS_OPTION_CODE,
+                    "방화유리 시공 (방화판 대신 선택 시)",
+                    amount_min=option_min,
+                    amount_max=option_max,
+                    unit_amount=glass_unit,
+                    unit="원/m",
+                    note="합계에는 넣지 않았어요 · 실측 후 확정",
+                )
+            )
     if "FIRE_GLASS" in codes:
-        glass_min = int(glass_unit * _FIRE_GUARD_LENGTH_MIN_M)
-        glass_max = int(glass_unit * _FIRE_GUARD_LENGTH_MAX_M)
+        glass_min, glass_max, glass_basis = _fire_guard_range(glass_unit)
         named_ranges["fire_glass_estimate"] = _money_range(
-            glass_min,
-            glass_max,
-            f"가로 길이 {_FIRE_GUARD_LENGTH_MIN_M}~{_FIRE_GUARD_LENGTH_MAX_M}m 가정 "
-            f"× {glass_unit:,}원/m",
+            glass_min, glass_max, glass_basis
         )
         items.append(
             _item(
@@ -205,6 +235,8 @@ def compute_estimate(
         fire_guard_used = True
     if fire_guard_used:
         assumptions.append(_LENGTH_ASSUMPTION)
+    if any(item["code"] == _FIRE_GLASS_OPTION_CODE for item in items):
+        assumptions.append(_GLASS_OPTION_ASSUMPTION)
 
     if "AUTOMATIC_DOOR_CLOSER" in codes:
         items.append(
@@ -228,7 +260,11 @@ def compute_estimate(
     if not items:
         return None
 
-    priced = [i for i in items if isinstance(i.get("amount_min"), int)]
+    priced = [
+        i
+        for i in items
+        if isinstance(i.get("amount_min"), int) and i["code"] != _FIRE_GLASS_OPTION_CODE
+    ]
     total_min = sum(i["amount_min"] for i in priced)
     total_max = sum(
         i["amount_max"] if isinstance(i.get("amount_max"), int) else i["amount_min"]
