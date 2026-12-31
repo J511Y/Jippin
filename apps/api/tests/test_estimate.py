@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,7 @@ def test_allow_with_permit_and_fire_panel_matches_contract() -> None:
             verdict="ALLOW", permit_required=True, facility_codes=["FIRE_PANEL"]
         ),
         heading_households=76,
+        on=date(2026, 12, 31),
     )
     assert est is not None
     EstimateResult.model_validate(est)  # 계약 정본 shape 검증
@@ -57,7 +59,7 @@ def test_allow_with_permit_and_fire_panel_matches_contract() -> None:
     assert any("2.4" in a for a in est["assumptions"])
     # 미산정 항목이 없으므로 상담 필수는 아니다.
     assert est["consultation_required"] is False
-    assert est["policy_version"]
+    assert est["policy_version"] == "2026-12"
     assert est["source_url"] == "/faq?category=cost"
     assert est["vat_included"] is True
 
@@ -116,7 +118,8 @@ def test_fire_glass_range_and_unpriced_items_require_consultation() -> None:
             verdict="ALLOW",
             permit_required=True,
             facility_codes=["FIRE_GLASS", "AUTOMATIC_DOOR_CLOSER", "FIRE_DETECTOR"],
-        )
+        ),
+        on=date(2026, 12, 31),
     )
     assert est is not None
     EstimateResult.model_validate(est)
@@ -168,3 +171,25 @@ def test_malformed_input_returns_none() -> None:
     assert compute_estimate(None) is None
     assert compute_estimate({}) is None
     assert compute_estimate({"verdict": "ALLOW"}) is None  # permit 없음 → 항목 0
+
+
+def test_fire_unit_prices_follow_the_day_the_estimate_is_made() -> None:
+    # 2027-01-01 접수분부터 방화판 55,000원/m, 방화유리 165,000원/m.
+    est = compute_estimate(
+        _rule_result(
+            verdict="ALLOW",
+            permit_required=False,
+            facility_codes=["FIRE_PANEL", "FIRE_GLASS"],
+        ),
+        on=date(2027, 1, 1),
+    )
+    assert est is not None
+    EstimateResult.model_validate(est)
+    by_code = {i["code"]: i for i in est["items"]}
+    assert by_code["FIRE_PANEL"]["unit_amount"] == 55_000
+    assert by_code["FIRE_GLASS"]["unit_amount"] == 165_000
+    assert est["fire_panel_estimate"]["min"] == int(55_000 * 2.4)
+    assert est["fire_panel_estimate"]["basis"].endswith("× 55,000원/m")
+    assert est["fire_glass_estimate"]["max"] == int(165_000 * 4.8)
+    assert est["fire_glass_estimate"]["basis"].endswith("× 165,000원/m")
+    assert est["policy_version"] == "2027-01"

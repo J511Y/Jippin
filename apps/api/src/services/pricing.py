@@ -33,6 +33,13 @@ def today_kst() -> date:
     return datetime.now(_KST).date()
 
 
+def fire_period(on: date | None = None) -> tuple[date, int, int]:
+    """그 날 새로 접수하는 현장에 적용되는 (단가 시작일, 방화판 m당, 방화유리 m당)."""
+
+    day = on or today_kst()
+    return max((period for period in _PERIODS if period[0] <= day), key=lambda p: p[0])
+
+
 def _applies(index: int) -> str:
     start = _PERIODS[index][0]
     if index + 1 < len(_PERIODS):
