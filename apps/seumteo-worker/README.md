@@ -2,7 +2,7 @@
 
 세움터(eais.go.kr) 건축물대장 발급 자동화 워커. **CODEF 대체**(ADR-0009).
 Playwright headless Chromium 으로 로그인·발급·CLIP 리포트 추출·PDF 저장을 수행하고,
-CODEF 와 동형(同型)인 결과를 apps/api(jippin)에 돌려준다.
+CODEF 와 동형(同型)인 결과를 apps/api(jippin)에 돌려준다. 우리집 체크·사전검토 세션·워크 파트너 API(ADR-0012)가 함께 쓴다.
 
 - apps/api 는 화면 진입 시 Flycast `GET /healthz`로 worker 기동을 확인한 뒤(상시 가동 — 꺼져 있으면 이 요청이 깨운다),
   토큰 보호 `POST /readyz`로 **세움터 로그인 세션까지** 확인하고 `.internal:8080`으로
@@ -27,9 +27,21 @@ apps/api (app="jippin")                     apps/seumteo-worker (app="jippin-seu
    결과 = ExclusivePartResult/BuildingHeadingResult ◀────────  결과(JSON, CODEF 동형) + pdf_base64
 ```
 
+## HTTP 계약
+
+| 엔드포인트 | 용도 |
+|---|---|
+| `GET /healthz` | 프로세스·브라우저 상태. 브라우저가 죽어 있으면 다시 띄우고 503 을 낸다 |
+| `POST /readyz` | 토큰 보호. 세움터 로그인 세션까지 확인한다 |
+| `POST /jobs/building-register` | 전유부 또는 표제부 한 건 발급 |
+| `POST /jobs/building-register-bundle` | 전유부 + 표제부를 한 잡에서 발급. api 의 `SEUMTEO_BUNDLE_ENABLED`(기본 꺼짐)를 켜야 쓰이고, 워커가 이 경로를 모르면 api 가 단건 두 번으로 돌아간다 |
+
+- `SEUMTEO_WORKER_TOKEN` 을 설정하면 `Authorization: Bearer` 로 확인한다.
+- 발급 실패는 HTTP 200 + `{ ok: false, category }` 로 돌려준다 (`auth` · `not_found` · `invalid` · `upstream` · `needs_input`).
+
 ## 발급 플로우 (실측 엔드포인트 계약)
 
-`<세움터-계정ID>` 계정으로 「여의대방로43나길 25 104동 504호」를 끝까지 발급하며 네트워크를 캡처해 도출.
+`<세움터-계정ID>` 계정으로 실제 집합건물 한 호를 끝까지 발급하며 네트워크를 캡처해 도출.
 2~8 은 로그인 세션 위 in-page fetch(JSON), 1(로그인)과 9(발급)만 DOM 상호작용(리포트 뷰어 param 이 클라이언트측 AES).
 
 **로그인은 능동 인증 확인 기반이다** (SPA 폼 유무 휴리스틱 폐지 — 2026-07-09 수정):
@@ -41,7 +53,7 @@ apps/api (app="jippin")                     apps/seumteo-worker (app="jippin-seu
 | # | 단계 | 엔드포인트 | 요지 |
 |---|---|---|---|
 | 1 | 로그인 | 로그인 페이지 `goto` + DOM 폼(`#membId`/`#pwd`) → 검증 `POST /cba/CBAAZA02R01` | 캡차·인증서 없음. 위 절차 참조 |
-| 2 | 주소검색 | `POST search.eais.go.kr/bldrgstmst/_search` (ES) | `multi_match(jibunAddr, roadAddr^3)` → `mgmUpperBldrgstPk` |
+| 2 | 주소검색 | `POST search.eais.go.kr/bldrgstmst/_search` (ES) | 지번 주소로 먼저 찾고 필지가 정확히 맞는 건물만 쓴다. 지번으로 동을 못 정하면 도로명 검색으로 넘어간다 → `mgmUpperBldrgstPk` |
 | 3 | 동목록 | `POST search.eais.go.kr/bldrgsttitle/_search` | `filter mgmUpperBldrgstPk` → 표제부PK |
 | 4 | 호목록 | `POST search.eais.go.kr/bldrgstexpos/_search` | `filter 표제부PK` → 전유부PK, recapTitlePk |
 | 5 | 조회 | `POST /bci/BCIAAA02R01`·`/bci/BCIAAA02R04` | 위치코드(sigunguCd/bjdongCd/mnnm/slno)·전유면적 |
@@ -75,6 +87,15 @@ apps/api (app="jippin")                     apps/seumteo-worker (app="jippin-seu
 
 관련 회귀 테스트는 `tests/test_register_detail_parsing.py`에 있다. 집핀 API와 별개로 이 워커를 배포해야 새로 발급한 표제부의 세대수가 전달된다.
 
+## 테스트
+
+```bash
+cd apps/seumteo-worker
+pip install -r requirements.txt
+python -m unittest discover -s tests -t .
+```
+
+CI 는 이 테스트를 돌리지 않는다. 워커를 고쳤으면 직접 실행한다.
 
 ## 로컬 PoC (배포 없이 실주소 검증)
 
@@ -88,8 +109,8 @@ python -m playwright install chromium
 python login.py
 
 # 이후 발급 검증은 저장된 세션을 재사용한다. (storage_state 없으면 SEUMTER_ID/PASSWORD 폴백)
-python poc.py "서울특별시 영등포구 여의대방로43나길 25" 104동 504호 exclusive
-python poc.py "서울특별시 영등포구 여의대방로43나길 25" 104동 "" heading
+python poc.py "<도로명주소>" <동> <호> exclusive
+python poc.py "<도로명주소>" <동> "" heading
 # 위반건축물(노란딱지) 케이스 주소로도 반드시 검증(위반 검출 확인)
 
 # 로그인된 탭을 그대로 재사용해 발급·CLIP 추출까지 사람이 지켜보며 검증할 때:
@@ -129,8 +150,8 @@ fly secrets set -a jippin SEUMTEO_ENABLED=true SEUMTEO_WORKER_URL=http://jippin-
 
 ## PoC 검증 체크리스트 (실주소로 확인 후 조정)
 
-2차 실측(용인 기흥더샵프라임뷰)으로 아래 2건은 **발견·수정 완료**:
-- ✅ **`untClsfCd` 건물별 가변**(삼환=1020/기흥더샵=1118) — ES `_source.untClsfCd` 읽어 R01/R04 threading. 하드코딩 시 R01 빈 결과.
+2차 실측(다른 단지)으로 아래 2건은 **발견·수정 완료**:
+- ✅ **`untClsfCd` 건물별 가변**(실측 두 단지가 1020 / 1118 로 달랐다) — ES `_source.untClsfCd` 읽어 R01/R04 threading. 하드코딩 시 R01 빈 결과.
 - ✅ **in-page fetch `credentials:'same-origin'`** — `'include'` 면 교차출처 ES 가 CORS 실패.
 
 나머지는 헤드리스 실환경에서 확인·튜닝한다:
@@ -143,11 +164,14 @@ fly secrets set -a jippin SEUMTEO_ENABLED=true SEUMTEO_WORKER_URL=http://jippin-
 
 ## 파일
 
-- `src/main.py` — FastAPI + Playwright lifespan, `POST /jobs/building-register`
+- `src/main.py` — FastAPI + Playwright lifespan, 위 HTTP 계약
+- `src/serve.py` — 컨테이너 진입점 (`python -m src.serve`). IPv4·IPv6 를 함께 받아 Fly 사설망과 헬스체크를 모두 지원
 - `src/browser.py` — 로그인 세션 상주 브라우저 매니저(능동 세션 검증 + keep-alive + CLIP init script 주입)
 - `src/flow.py` — 1~9 단계 오케스트레이션(in-page fetch + DOM 발급)
 - `src/clip.py` — CLIP Report 텍스트/위반/PDF 추출
+- `src/timing.py` — 단계별 소요 시간 기록(개인정보 없음)
 - `src/models.py`·`src/config.py` — HTTP 계약·설정
+- `tests/` — 건물 매칭·묶음 발급·변동사항·위반 판정·접수번호 매칭 회귀 테스트
 - `poc.py` — 로컬 단건 검증
 - `login.py` — 사람이 1회 직접 로그인해 storage_state 저장(로컬 세션 재사용용)
 - `attended_poc.py` — 로그인한 탭을 그대로 재사용하는 유인(attended) 발급 검증
