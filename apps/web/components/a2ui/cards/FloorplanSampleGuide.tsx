@@ -42,7 +42,7 @@ export const FLOORPLAN_SAMPLES: readonly FloorplanSample[] = [
     width: 1600,
     height: 1127,
     label: '예시 1 · 인쇄 도면을 찍은 사진',
-    alt: '인쇄된 단위세대 평면도를 찍은 사진. 벽 두께와 치수, 방 이름이 또렷하고 도면 전체가 들어와 있다.',
+    alt: '인쇄된 단위세대 평면도를 찍은 사진. 벽 두께와 방 이름이 또렷하고 도면 전체가 들어와 있다.',
     description:
       '벽 두께와 방 이름이 선명하고 도면 전체가 보여요.'
   },
